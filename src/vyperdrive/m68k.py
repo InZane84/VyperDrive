@@ -1,6 +1,7 @@
 import ctypes
 from typing import Any, Callable, Optional
-from unicorn import Uc, UC_ARCH_M68K, UC_MODE_BIG_ENDIAN
+from unicorn import Uc, UC_ARCH_M68K, UC_MODE_BIG_ENDIAN, UC_HOOK_INTR
+from unicorn.unicorn import UcError
 from unicorn.m68k_const import (
     UC_M68K_REG_D0, UC_M68K_REG_D1, UC_M68K_REG_D2, UC_M68K_REG_D3,
     UC_M68K_REG_D4, UC_M68K_REG_D5, UC_M68K_REG_D6, UC_M68K_REG_D7,
@@ -43,6 +44,25 @@ class M68K:
         # Initialize Unicorn M68K fallback backend
         self.uc: Uc = Uc(UC_ARCH_M68K, UC_MODE_BIG_ENDIAN)
         self._map_memory_to_unicorn()
+        self._pending_exception: Optional[int] = None
+        self.uc.hook_add(UC_HOOK_INTR, self._on_cpu_exception)
+
+    def _on_cpu_exception(self, uc: Uc, intno: int, user_data: Any) -> None:
+     """Captures M68K CPU exception vector number (TRAP, Line-A/F) when Unicorn halts."""
+     self._pending_exception = intno
+     uc.emu_stop()
+
+    def _dispatch_m68k_exception(self, vector_num: int) -> None:
+        self.a[7] = (self.a[7] - 4) & 0xFFFFFFFF
+        self.bus.write32(self.a[7], self.pc)
+        self.a[7] = (self.a[7] - 2) & 0xFFFFFFFF
+        self.bus.write16(self.a[7], self.sr)
+        self.sr |= 0x2000
+        vector_addr = (vector_num & 0xFF) * 4
+        self.pc = self.bus.read32(vector_addr)
+        self.cycles += 34
+        self._sync_to_unicorn()
+
 
     def _map_memory_to_unicorn(self) -> None:
         # Zero-copy map Cartridge ROM (0x000000 - 0x3FFFFF, 4 MB, Read + Exec = 5)
@@ -165,11 +185,21 @@ class M68K:
             # 2. Batch-execute remaining scanline cycles in Unicorn C-engine
             remaining_cycles = target_cycles - self.cycles
             instr_budget = max(1, remaining_cycles // 8)
-
+            self._pending_exception = None
             self._sync_to_unicorn()
-            self.uc.emu_start(self.pc, 0x000000, count=instr_budget)
-            self._sync_from_unicorn()
-            self.cycles += instr_budget * 8
+            try:
+                self.uc.emu_start(self.pc, 0x000000, count=instr_budget)
+                self._sync_from_unicorn()
+                self.cycles += instr_budget * 8
+            except UcError as e:
+                self._sync_from_unicorn()
+                if self._pending_exception is not None:
+                    self._dispatch_m68k_exception(self._pending_exception)
+                else:
+                    bad_op = self.bus.read16(self.pc)
+                    raise RuntimeError(
+                        f"Unicorn halted at PC=0x{self.pc:06X} (Opcode=0x{bad_op:04X}): {e}"
+                    ) from e
 
     def _execute_opcode(self, op: int) -> int:
         # Sample core instructions needed for Genesis boot sequences:
