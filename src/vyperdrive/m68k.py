@@ -103,6 +103,23 @@ class M68K:
         for mirror_base in range(0xFFE00000, 0x100000000, 0x10000):
             self.uc.mem_map_ptr(mirror_base, 0x10000, 7, self._ram_ptr)
 
+        # 3. Zero-copy map 64 KB Work RAM across 0xE00000 - 0xFFFFFF & 0xFFE00000 - 0xFFFFFFFF (RWX = 7)
+        self._ram_ptr = self.bus.ram.ctypes.data_as(ctypes.c_void_p)
+        for mirror_base in range(0xE00000, 0x1000000, 0x10000):
+            self.uc.mem_map_ptr(mirror_base, 0x10000, 7, self._ram_ptr)
+        for mirror_base in range(0xFFE00000, 0x100000000, 0x10000):
+            self.uc.mem_map_ptr(mirror_base, 0x10000, 7, self._ram_ptr)
+
+        # 24-bit bus wrap guard at 0x01000000 (ignores out-of-bounds post-increment writes)
+        self.uc.mmio_map(
+            0x01000000,
+            0x10000,
+            lambda uc, off, sz, ud: self.bus.read8(off) if sz == 1 else (self.bus.read16(off) if sz == 2 else self.bus.read32(off)),
+            None,
+            lambda uc, off, sz, val, ud: None,
+            None,
+        )
+
     def _sram_read_cb(self, uc: Uc, offset: int, size: int, user_data: Any) -> int:
         addr = self._sram_base + offset
         if size == 1:
@@ -137,20 +154,20 @@ class M68K:
         else:
             self.bus.write32(addr, value)
 
-    def _sync_to_unicorn(self, sync_sr: bool = False) -> None:
+    def _sync_to_unicorn(self, sync_sr: bool = True) -> None:
         for i in range(8):
-            self.uc.reg_write(D_REGS[i], self.d[i] & 0xFFFFFFFF)
-            self.uc.reg_write(A_REGS[i], self.a[i] & 0xFFFFFFFF)
-        self.uc.reg_write(UC_M68K_REG_PC, self.pc & 0xFFFFFFFF)
+            self.uc.reg_write(UC_M68K_REG_D0 + i, self.d[i])
+            self.uc.reg_write(UC_M68K_REG_A0 + i, self.a[i])
+        self.uc.reg_write(UC_M68K_REG_PC, self.pc)
         if sync_sr:
-            self.uc.reg_write(UC_M68K_REG_SR, self.sr & 0xFFFF)
+            self.uc.reg_write(UC_M68K_REG_SR, self.sr)
 
     def _sync_from_unicorn(self) -> None:
         for i in range(8):
-            self.d[i] = int(self.uc.reg_read(D_REGS[i])) & 0xFFFFFFFF
-            self.a[i] = int(self.uc.reg_read(A_REGS[i])) & 0xFFFFFFFF
-        self.pc = int(self.uc.reg_read(UC_M68K_REG_PC)) & 0xFFFFFFFF
-        self.sr = int(self.uc.reg_read(UC_M68K_REG_SR)) & 0xFFFF
+            self.d[i] = self.uc.reg_read(UC_M68K_REG_D0 + i) & 0xFFFFFFFF
+            self.a[i] = self.uc.reg_read(UC_M68K_REG_A0 + i) & 0xFFFFFFFF
+        self.pc = self.uc.reg_read(UC_M68K_REG_PC) & 0xFFFFFFFF
+        self.sr = self.uc.reg_read(UC_M68K_REG_SR) & 0xFFFF
 
     def reset(self) -> None:
         # M68K Reset Vector: Longword 0 = Initial SSP, Longword 1 = Initial PC
@@ -239,7 +256,7 @@ class M68K:
                 break
             # 3. Batch-execute remaining scanline cycles in Unicorn C-engine
             self._pending_exception = None
-            self._sync_to_unicorn(sync_sr=False)
+            self._sync_to_unicorn(sync_sr=True)
             try:
                 self.uc.emu_start(self.pc, 0xFFFFFFFF, timeout=0, count=95)
                 self._sync_from_unicorn()
