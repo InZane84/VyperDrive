@@ -51,19 +51,16 @@ class VDP:
 
     def write_control(self, value: int):
         value &= 0xFFFF
-        if not self.control_latch:
-            # Check if this is a VDP Register Write (bits 15-14 == 10)
-            if (value & 0xC000) == 0x8000:
-                reg_idx = (value >> 8) & 0x1F
-                reg_val = value & 0xFF
-                if reg_idx < 24:
-                    if reg_val == 0x93 and not getattr(self, "_logged_93", False):
-                        self._logged_93 = True
-                        print(f"[VDP DEBUG] Reg {reg_idx} <- 0x{reg_val:02X} (raw=0x{value:04X})")
-                    self.regs[reg_idx] = reg_val
-                self.control_latch = False
-                return
+        # VDP Register Write (bits 15-14 == 10) always executes and clears the control latch
+        if (value & 0xC000) == 0x8000:
+            reg_idx = (value >> 8) & 0x1F
+            reg_val = value & 0xFF
+            if reg_idx < 24:
+                self.regs[reg_idx] = reg_val
+            self.control_latch = False
+            return
 
+        if not self.control_latch:
             # First word of 32-bit VRAM/CRAM/VSRAM address setup
             self.address_reg = (self.address_reg & 0xC000) | (value & 0x3FFF)
             self.control_code = (self.control_code & 0x3C) | (

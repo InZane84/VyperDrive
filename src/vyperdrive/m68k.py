@@ -63,15 +63,19 @@ class M68K:
         self, uc: Uc, access: int, address: int, size: int, value: int, user_data: Any
     ) -> bool:
         masked = address & 0xFFFFFF
-        if (address >> 24) != 0 and masked < 0x400000:
+        if (address >> 24) != 0:
             page_32 = address & ~0xFFF
             page_24 = masked & ~0xFFF
-            uc.mem_map(page_32, 0x1000, 5)
-            rom_slice = bytes(self.bus.rom[page_24 : page_24 + 0x1000])
-            if len(rom_slice) < 0x1000:
-                rom_slice = rom_slice.ljust(0x1000, b"\x00")
-            uc.mem_write(page_32, rom_slice)
-            return True
+            if masked < 0x400000:
+                uc.mem_map(page_32, 0x1000, 5)
+                rom_slice = bytes(self.bus.rom[page_24 : page_24 + 0x1000])
+                if len(rom_slice) < 0x1000:
+                    rom_slice = rom_slice.ljust(0x1000, b"\x00")
+                uc.mem_write(page_32, rom_slice)
+                return True
+            if masked >= 0xE00000:
+                uc.mem_map_ptr(page_32, 0x1000, 3, self._ram_ptr + (page_24 & 0xFFFF))
+                return True
         return False
 
         # Hook M68K CPU exceptions (TRAP, Line-A, Line-F) so Unicorn dispatches via vector table
