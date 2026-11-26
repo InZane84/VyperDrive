@@ -285,13 +285,24 @@ class M68K:
                 self.cycles = target_cycles
             except UcError as e:
                 self._sync_from_unicorn()
+                halted_op = self.bus.read16(self.pc)
+                if halted_op == 0x4E73:  # RTE (Return from Exception)
+                    self.sr = self.bus.read16(self.a[7]) | 0x2000
+                    self.pc = self.bus.read32(self.a[7] + 2) & 0xFFFFFF
+                    self.a[7] = (self.a[7] + 6) & 0xFFFFFFFF
+                    self.cycles = target_cycles
+                    return
+                if halted_op == 0x4E72:  # STOP #imm
+                    self.sr = self.bus.read16(self.pc + 2) | 0x2000
+                    self.pc = (self.pc + 4) & 0xFFFFFF
+                    self.cycles = target_cycles
+                    return
                 if self._pending_exception is not None:
                     self._dispatch_m68k_exception(self._pending_exception)
                 else:
-                    bad_op = self.bus.read16(self.pc)
                     a_regs = " ".join(f"A{i}=0x{self.a[i]:08X}" for i in range(8))
                     raise RuntimeError(
-                        f"Unicorn halted at PC=0x{self.pc:06X} (Opcode=0x{bad_op:04X}) [{a_regs}]: {e}"
+                        f"Unicorn halted at PC=0x{self.pc:06X} (Opcode=0x{halted_op:04X}) [{a_regs}]: {e}"
                     ) from e
 
     def _execute_opcode(self, op: int) -> int:
