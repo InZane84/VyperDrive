@@ -98,6 +98,8 @@ class M68K:
         #self.uc.mem_map_ptr(0xE00000, 0x10000, 7, self._ram_ptr)
         for mirror_base in range(0xE00000, 0x1000000, 0x10000):
             self.uc.mem_map_ptr(mirror_base, 0x10000, 7, self._ram_ptr)
+        for mirror_base in range(0xFFE00000, 0x100000000, 0x10000):
+            self.uc.mem_map_ptr(mirror_base, 0x10000, 7, self._ram_ptr)
 
     def _sram_read_cb(self, uc: Uc, offset: int, size: int, user_data: Any) -> int:
         addr = 0x400000 + offset
