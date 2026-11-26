@@ -30,6 +30,14 @@ class VDP:
         self.status &= ~0x0080
         return status
 
+    def enter_vblank(self) -> None:
+        # Set V-Blank active (bit 3 = 0x0008) and V-Interrupt Pending (bit 7 = 0x0080)
+        self.status |= 0x0088
+
+    def exit_vblank(self) -> None:
+        # Clear V-Blank active flag (bit 3 = 0x0008)
+        self.status &= ~0x0008
+
     def write_control(self, value: int):
         value &= 0xFFFF
         if not self.control_latch:

@@ -22,6 +22,10 @@ class MegaDriveEmulator:
     def run_frame(self):
         CYCLES_PER_LINE = 488
 
+        # Exit V-Blank at start of active display (Scanline 0)
+        self.vdp.exit_vblank()
+
+
         # 1. Active Display (Scanlines 0 - 223)
         for line in range(224):
             target_cycles = self.cpu.cycles + CYCLES_PER_LINE
@@ -32,7 +36,10 @@ class MegaDriveEmulator:
                 self.cpu.trigger_interrupt(4)
 
         # 2. Enter V-Blank (Scanline 224)
-        self.vdp.status |= 0x0080  # Set V-Blank flag
+
+        self.vdp.enter_vblank
+        # Set V-Blank flag
+        #self.vdp.status |= 0x0080  
         # V-Blank IRQ (Level 6) if enabled in VDP Reg 1 (bit 5)
         if self.vdp.regs[1] & 0x20:
             self.cpu.trigger_interrupt(6)
