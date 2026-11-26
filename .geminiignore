@@ -6,3 +6,5 @@ __pycache__/
 *.smd
 !README.md
 !GEMINI.md
+*.png
+uv.lock
