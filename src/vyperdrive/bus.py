@@ -1,0 +1,97 @@
+import numpy as np
+
+
+class MegaDriveBus:
+
+    def __init__(self, rom_bytes: bytes, vdp):
+        self.vdp = vdp
+        self.vdp.bus = self
+        # Pad ROM to at least 4 MB for safe out-of-bounds reads
+        rom_arr = np.frombuffer(rom_bytes, dtype=np.uint8)
+        self.rom = np.zeros(max(0x400000, len(rom_arr)), dtype=np.uint8)
+        self.rom[: len(rom_arr)] = rom_arr
+
+        # 64 KB M68K Work RAM (0xFF0000 - 0xFFFFFF)
+        self.ram = np.zeros(0x10000, dtype=np.uint8)
+
+        # 8 KB Z80 Sound RAM (0xA00000 - 0xA01FFF)
+        self.z80_ram = np.zeros(0x2000, dtype=np.uint8)
+        self.z80_bus_req = 0
+        self.z80_reset = 0
+
+        # Controller state (Active Low: 1 = unpressed, 0 = pressed)
+        self.pad1_state = 0xFF
+
+    def read8(self, addr: int) -> int:
+        addr &= 0xFFFFFF  # 24-bit address bus
+
+        # 0x000000 - 0x3FFFFF: Cartridge ROM
+        if addr < 0x400000:
+            return int(self.rom[addr])
+
+        # 0xA00000 - 0xA0FFFF: Z80 Address Space
+        if 0xA00000 <= addr <= 0xA0FFFF:
+            return int(self.z80_ram[addr & 0x1FFF])
+
+        # 0xA10000 - 0xA1001F: System I/O & Joypads
+        if 0xA10000 <= addr <= 0xA1001F:
+            reg = addr & 0x1F
+            if reg in (0x00, 0x01):
+                return 0xA0  # Overseas (US/EU), NTSC, no expansion
+            if reg in (0x02, 0x03):
+                return self.pad1_state
+            return 0xFF
+
+        # 0xA11100: Z80 Bus Request Status
+        if addr == 0xA11100:
+            return 0x00 if self.z80_bus_req else 0x01
+
+        # 0xE00000 - 0xFFFFFF: 68K Work RAM (mirrored every 64 KB)
+        if addr >= 0xE00000:
+            return int(self.ram[addr & 0xFFFF])
+
+        return 0xFF
+
+    def write8(self, addr: int, val: int):
+        addr &= 0xFFFFFF
+        val &= 0xFF
+
+        if 0xA00000 <= addr <= 0xA0FFFF:
+            self.z80_ram[addr & 0x1FFF] = val
+        elif addr == 0xA11100:
+            self.z80_bus_req = val & 0x01
+        elif addr == 0xA11200:
+            self.z80_reset = val & 0x01
+        elif addr >= 0xE00000:
+            self.ram[addr & 0xFFFF] = val
+
+    # Big-Endian 16-bit and 32-bit bus helpers
+    def read16(self, addr: int) -> int:
+        addr &= 0xFFFFFF
+        if 0xC00000 <= addr <= 0xC0001F:
+            port = addr & 0x1E
+            if port in (0x04, 0x06):
+                return self.vdp.read_control()
+            return 0x0000
+        return (self.read8(addr) << 8) | self.read8(addr + 1)
+
+    def write16(self, addr: int, val: int):
+        addr &= 0xFFFFFF
+        val &= 0xFFFF
+        if 0xC00000 <= addr <= 0xC0001F:
+            port = addr & 0x1E
+            if port in (0x00, 0x02):
+                self.vdp.write_data(val)
+            elif port in (0x04, 0x06):
+                self.vdp.write_control(val)
+            return
+
+        self.write8(addr, (val >> 8) & 0xFF)
+        self.write8(addr + 1, val & 0xFF)
+
+    def read32(self, addr: int) -> int:
+        return (self.read16(addr) << 16) | self.read16(addr + 2)
+
+    def write32(self, addr: int, val: int):
+        self.write16(addr, (val >> 16) & 0xFFFF)
+        self.write16(addr + 2, val & 0xFFFF)

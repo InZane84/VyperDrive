@@ -1,0 +1,255 @@
+import ctypes
+from typing import Any, Callable, Optional
+from unicorn import Uc, UC_ARCH_M68K, UC_MODE_BIG_ENDIAN
+from unicorn.m68k_const import (
+    UC_M68K_REG_D0, UC_M68K_REG_D1, UC_M68K_REG_D2, UC_M68K_REG_D3,
+    UC_M68K_REG_D4, UC_M68K_REG_D5, UC_M68K_REG_D6, UC_M68K_REG_D7,
+    UC_M68K_REG_A0, UC_M68K_REG_A1, UC_M68K_REG_A2, UC_M68K_REG_A3,
+    UC_M68K_REG_A4, UC_M68K_REG_A5, UC_M68K_REG_A6, UC_M68K_REG_A7,
+    UC_M68K_REG_PC, UC_M68K_REG_SR,
+)
+
+D_REGS: tuple[int, ...] = (
+    UC_M68K_REG_D0, UC_M68K_REG_D1, UC_M68K_REG_D2, UC_M68K_REG_D3,
+    UC_M68K_REG_D4, UC_M68K_REG_D5, UC_M68K_REG_D6, UC_M68K_REG_D7,
+)
+A_REGS: tuple[int, ...] = (
+    UC_M68K_REG_A0, UC_M68K_REG_A1, UC_M68K_REG_A2, UC_M68K_REG_A3,
+    UC_M68K_REG_A4, UC_M68K_REG_A5, UC_M68K_REG_A6, UC_M68K_REG_A7,
+)
+
+
+class M68K:
+
+    def __init__(self, bus: Any):
+        self.bus: Any = bus
+        # 8 Data Registers (D0-D7) & 8 Address Registers (A0-A7, A7 = SP)
+        self.d: list[int] = [0] * 8
+        self.a: list[int] = [0] * 8
+        self.pc: int = 0
+        self.sr: int = 0x2700  # Supervisor mode, IRQ mask = 7
+        self.cycles: int = 0
+
+        # Neural Acceleration Profiler & Hook
+        self.block_hits: dict[int, int] = {}
+        self.neural_block_predictor: Optional[
+            Callable[
+                [list[int], list[int], int, int, Any],
+                Optional[tuple[list[int], list[int], int, int, int]],
+            ]
+        ] = None
+        self.hot_threshold: int = 50  # Offload block after 50 executions
+
+        # Initialize Unicorn M68K fallback backend
+        self.uc: Uc = Uc(UC_ARCH_M68K, UC_MODE_BIG_ENDIAN)
+        self._map_memory_to_unicorn()
+
+    def _map_memory_to_unicorn(self) -> None:
+        # Zero-copy map Cartridge ROM (0x000000 - 0x3FFFFF, 4 MB, Read + Exec = 5)
+        rom_ptr = self.bus.rom.ctypes.data_as(ctypes.c_void_p)
+        self.uc.mem_map_ptr(0x000000, 0x400000, 5, rom_ptr)
+
+        # MMIO Bridge for Z80, System I/O, and VDP (0xA00000 - 0xDFFFFF, 4 MB)
+        self.uc.mmio_map(
+            0xA00000,
+            0x400000,
+            self._mmio_read_cb,
+            None,
+            self._mmio_write_cb,
+            None,
+        )
+
+        # Zero-copy map 64 KB Work RAM (0xFF0000 - 0xFFFFFF) + mirror at 0xE00000 (RWX = 7)
+        ram_ptr = self.bus.ram.ctypes.data_as(ctypes.c_void_p)
+        self.uc.mem_map_ptr(0xFF0000, 0x10000, 7, ram_ptr)
+        self.uc.mem_map_ptr(0xE00000, 0x10000, 7, ram_ptr)
+
+    def _mmio_read_cb(self, uc: Uc, offset: int, size: int, user_data: Any) -> int:
+        addr = 0xA00000 + offset
+        if size == 1:
+            return self.bus.read8(addr)
+        if size == 2:
+            return self.bus.read16(addr)
+        return self.bus.read32(addr)
+
+    def _mmio_write_cb(self, uc: Uc, offset: int, size: int, value: int, user_data: Any) -> None:
+        addr = 0xA00000 + offset
+        if size == 1:
+            self.bus.write8(addr, value)
+        elif size == 2:
+            self.bus.write16(addr, value)
+        else:
+            self.bus.write32(addr, value)
+
+    def _sync_to_unicorn(self) -> None:
+        for i in range(8):
+            self.uc.reg_write(D_REGS[i], self.d[i] & 0xFFFFFFFF)
+            self.uc.reg_write(A_REGS[i], self.a[i] & 0xFFFFFFFF)
+        self.uc.reg_write(UC_M68K_REG_PC, self.pc & 0xFFFFFFFF)
+        self.uc.reg_write(UC_M68K_REG_SR, self.sr & 0xFFFF)
+
+    def _sync_from_unicorn(self) -> None:
+        for i in range(8):
+            self.d[i] = int(self.uc.reg_read(D_REGS[i])) & 0xFFFFFFFF
+            self.a[i] = int(self.uc.reg_read(A_REGS[i])) & 0xFFFFFFFF
+        self.pc = int(self.uc.reg_read(UC_M68K_REG_PC)) & 0xFFFFFFFF
+        self.sr = int(self.uc.reg_read(UC_M68K_REG_SR)) & 0xFFFF
+
+    def reset(self) -> None:
+        # M68K Reset Vector: Longword 0 = Initial SSP, Longword 1 = Initial PC
+        self.a[7] = self.bus.read32(0x000000)
+        self.pc = self.bus.read32(0x000004)
+        self.sr = 0x2700
+        self.cycles = 0
+        self._sync_to_unicorn()
+
+    def trigger_interrupt(self, level: int) -> None:
+        """Triggers hardware IRQ (Level 4 = H-Blank, Level 6 = V-Blank)."""
+        current_mask = (self.sr >> 8) & 0x07
+        if level <= current_mask and level != 7:
+            return
+
+        # Push PC and SR onto Supervisor Stack (A7)
+        self.a[7] = (self.a[7] - 4) & 0xFFFFFFFF
+        self.bus.write32(self.a[7], self.pc)
+        self.a[7] = (self.a[7] - 2) & 0xFFFFFFFF
+        self.bus.write16(self.a[7], self.sr)
+
+        # Update SR interrupt mask and jump to Autovector (24 + level) * 4
+        self.sr = (self.sr & 0xF8FF) | (level << 8) | 0x2000
+        vector_addr = (24 + level) * 4
+        self.pc = self.bus.read32(vector_addr)
+        self.cycles += 44
+        self._sync_to_unicorn()
+
+    def step_block_or_instruction(self) -> int:
+        """
+        Executes a neural superblock if PC is a verified hot-spot;
+        otherwise executes a single M68K instruction in Python (with Unicorn fallback).
+        """
+        entry_pc = self.pc
+        hits = self.block_hits.get(entry_pc, 0) + 1
+        self.block_hits[entry_pc] = hits
+
+        # Neural M68K Superblock Offload Hook
+        if self.neural_block_predictor is not None and hits >= self.hot_threshold:
+            result = self.neural_block_predictor(self.d, self.a, self.sr, self.pc, self.bus)
+            if result is not None:
+                # Apply predicted register/PC/RAM state if confidence >= 99.99%
+                self.d, self.a, self.sr, self.pc, consumed_cycles = result
+                self.cycles += consumed_cycles
+                self._sync_to_unicorn()
+                return consumed_cycles
+
+        # Fallback: Pure-Python Instruction Decode & Execute
+        opcode = self.bus.read16(self.pc)
+        self.pc = (self.pc + 2) & 0xFFFFFFFF
+        return self._execute_opcode(opcode)
+
+    def step_slice(self, target_cycles: int) -> None:
+        """Executes M68K instructions/blocks until self.cycles reaches target_cycles."""
+        while self.cycles < target_cycles:
+            entry_pc = self.pc
+            hits = self.block_hits.get(entry_pc, 0) + 1
+            self.block_hits[entry_pc] = hits
+
+            # 1. Neural M68K Superblock Offload Hook
+            if self.neural_block_predictor is not None and hits >= self.hot_threshold:
+                result = self.neural_block_predictor(self.d, self.a, self.sr, self.pc, self.bus)
+                if result is not None:
+                    self.d, self.a, self.sr, self.pc, consumed_cycles = result
+                    self.cycles += consumed_cycles
+                    self._sync_to_unicorn()
+                    continue
+
+            # 2. Batch-execute remaining scanline cycles in Unicorn C-engine
+            remaining_cycles = target_cycles - self.cycles
+            instr_budget = max(1, remaining_cycles // 8)
+
+            self._sync_to_unicorn()
+            self.uc.emu_start(self.pc, 0x000000, count=instr_budget)
+            self._sync_from_unicorn()
+            self.cycles += instr_budget * 8
+
+    def _execute_opcode(self, op: int) -> int:
+        # Sample core instructions needed for Genesis boot sequences:
+
+        # 0x4E71: NOP
+        if op == 0x4E71:
+            self.cycles += 4
+            return 4
+
+        # 0x4E75: RTS (Return from Subroutine)
+        if op == 0x4E75:
+            self.pc = self.bus.read32(self.a[7])
+            self.a[7] = (self.a[7] + 4) & 0xFFFFFFFF
+            self.cycles += 16
+            return 16
+
+        # 0x4E73: RTE (Return from Exception / Interrupt)
+        if op == 0x4E73:
+            self.sr = self.bus.read16(self.a[7])
+            self.a[7] = (self.a[7] + 2) & 0xFFFFFFFF
+            self.pc = self.bus.read32(self.a[7])
+            self.a[7] = (self.a[7] + 4) & 0xFFFFFFFF
+            self.cycles += 20
+            return 20
+
+        # 0x7000 - 0x7E00: MOVEQ #<data>, Dn
+        if (op & 0xF100) == 0x7000:
+            reg = (op >> 9) & 0x07
+            imm = op & 0xFF
+            # Sign-extend 8-bit immediate to 32-bit
+            if imm & 0x80:
+                imm |= 0xFFFFFF00
+            self.d[reg] = imm & 0xFFFFFFFF
+            self._set_nz_flags(self.d[reg], 32)
+            self.cycles += 4
+            return 4
+
+        # 0x6000 - 0x60FF: BRA (Branch Always)
+        if (op & 0xFF00) == 0x6000:
+            disp = op & 0xFF
+            if disp == 0x00:
+                disp = self._sign_extend16(self.bus.read16(self.pc))
+                self.pc = (self.pc + disp) & 0xFFFFFFFF
+            else:
+                disp = self._sign_extend8(disp)
+                self.pc = (self.pc + disp) & 0xFFFFFFFF
+            self.cycles += 10
+            return 10
+
+        # 0x46FC: MOVE #<imm>, SR (Used by Genesis games to enable V-Blank IRQs)
+        if op == 0x46FC:
+            self.sr = self.bus.read16(self.pc)
+            self.pc = (self.pc + 2) & 0xFFFFFFFF
+            self.cycles += 12
+            return 12
+
+        # Unimplemented opcode fallback: rewind PC by 2 bytes and execute 1 instruction in Unicorn
+        instr_pc = (self.pc - 2) & 0xFFFFFFFF
+        self.pc = instr_pc
+        self._sync_to_unicorn()
+        self.uc.emu_start(instr_pc, 0x000000, count=1)
+        self._sync_from_unicorn()
+
+        self.cycles += 8
+        return 8
+
+    def _set_nz_flags(self, val: int, bits: int) -> None:
+        msb = 1 << (bits - 1)
+        mask = (1 << bits) - 1
+        val &= mask
+        self.sr &= ~0x000F  # Clear N, Z, V, C
+        if val == 0:
+            self.sr |= 0x0004  # Z flag
+        if val & msb:
+            self.sr |= 0x0008  # N flag
+
+    @staticmethod
+    def _sign_extend8(v: int) -> int:
+        return v - 0x100 if (v & 0x80) else v
+
+    @staticmethod
+    def _sign_extend16(v: int) -> int:
+        return v - 0x10000 if (v & 0x8000) else v
