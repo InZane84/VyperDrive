@@ -108,6 +108,15 @@ if __name__ == "__main__":
                     print(f"D0: 0x{emu.cpu.d[0]:08X} | A1: 0x{emu.cpu.a[1]:08X} | A3: 0x{emu.cpu.a[3]:08X}")
                 if frame_num == 240:
                     print(f"VDP Regs: {[hex(int(r)) for r in emu.vdp.regs[:24]]}")
+                    pa_base = (int(emu.vdp.regs[2]) & 0x38) << 10
+                    pb_base = (int(emu.vdp.regs[4]) & 0x07) << 13
+                    pa_sample = [f"{(emu.vdp.vram[pa_base+i*2]<<8)|emu.vdp.vram[pa_base+i*2+1]:04X}" for i in range(32)]
+                    pb_sample = [f"{(emu.vdp.vram[pb_base+i*2]<<8)|emu.vdp.vram[pb_base+i*2+1]:04X}" for i in range(32)]
+                    t0_sample = [f"{emu.vdp.vram[i]:02X}" for i in range(64)]
+                    print(f"PA[0..31] @ 0x{pa_base:04X}: {' '.join(pa_sample)}")
+                    print(f"PB[0..31] @ 0x{pb_base:04X}: {' '.join(pb_sample)}")
+                    print(f"VRAM[0..63]: {' '.join(t0_sample)}")
+
             frame_num += 1
     finally:
         display.close()
