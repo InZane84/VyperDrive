@@ -54,16 +54,16 @@ class VDP:
 
     def write_control(self, value: int):
         value &= 0xFFFF
-        # VDP Register Write (bits 15-14 == 10) always executes and clears the control latch
-        if (value & 0xC000) == 0x8000:
-            reg_idx = (value >> 8) & 0x1F
-            reg_val = value & 0xFF
-            if reg_idx < 24:
-                self.regs[reg_idx] = reg_val
-            self.control_latch = False
-            return
-
         if not self.control_latch:
+            # VDP Register Write (bits 15-14 == 10) only executes on the first control word
+            if (value & 0xC000) == 0x8000:
+                reg_idx = (value >> 8) & 0x1F
+                reg_val = value & 0xFF
+                if reg_idx < 24:
+                    self.regs[reg_idx] = reg_val
+                self.control_latch = False
+                return
+
             # First word of 32-bit VRAM/CRAM/VSRAM address setup
             self.address_reg = (self.address_reg & 0xC000) | (value & 0x3FFF)
             self.control_code = (self.control_code & 0x3C) | (
@@ -83,7 +83,6 @@ class VDP:
             # Trigger DMA if CD5 (0x20) is set and DMA Enable (Reg 1, bit 4) is active
             if (self.control_code & 0x20) and (int(self.regs[1]) & 0x10):
                 self._execute_dma()
-
     def write_data(self, value: int):
         self.control_latch = False
         value &= 0xFFFF
