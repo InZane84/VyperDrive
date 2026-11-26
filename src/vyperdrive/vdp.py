@@ -10,11 +10,13 @@ class VDP:
         self.vsram = np.zeros(0x50, dtype=np.uint8)  # 80 B Vertical Scroll RAM
         self.regs = np.zeros(24, dtype=np.uint8)  # 24 VDP Control Registers
 
+        self.v_counter: int = 0
+
         # Internal VDP control port state
         self.control_latch = False
         self.control_code = 0  # 0=VRAM read, 1=VRAM write, 3=CRAM write, 5=VSRAM write
         self.address_reg = 0  # 16-bit internal VDP address pointer
-        self.status = 0x3400  # Default status (FIFO empty, NTSC)
+        self.status: int = 0x3600  # Bit 9 (0x0200) = FIFO Empty, NTSC
 
         # Bus reference & DMA state
         self.bus = None
@@ -22,6 +24,11 @@ class VDP:
 
         # Neural hook: attach your PyTorch/ONNX VDP model here later
         self.neural_renderer = None
+
+    def read_hv(self) -> int:
+        # Upper byte = V-counter (scanline 0-255), Lower byte = H-counter
+        return ((self.v_counter & 0xFF) << 8) | 0x00
+
 
     def read_control(self) -> int:
         self.control_latch = False

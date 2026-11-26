@@ -48,6 +48,18 @@ class MegaDriveBus:
                 return 0x00 if self.z80_bus_req else 0x01
             return 0x00
 
+        # 0xC00000 - 0xC0001F: VDP Status & HV Counter (8-bit reads)
+        if 0xC00000 <= addr <= 0xC0001F:
+            port = addr & 0x1F
+            if port in (0x04, 0x06):
+                return (self.vdp.read_control() >> 8) & 0xFF
+            if port in (0x05, 0x07):
+                return self.vdp.read_control() & 0xFF
+            if 0x08 <= port <= 0x0F:
+                hv = self.vdp.read_hv()
+                return (hv >> 8) & 0xFF if (port & 1) == 0 else (hv & 0xFF)
+            return 0x00
+
         # 0xE00000 - 0xFFFFFF: 68K Work RAM (mirrored every 64 KB)
         if addr >= 0xE00000:
             return int(self.ram[addr & 0xFFFF])
@@ -74,6 +86,8 @@ class MegaDriveBus:
             port = addr & 0x1E
             if port in (0x04, 0x06):
                 return self.vdp.read_control()
+            if 0x08 <= port <= 0x0E:
+                return self.vdp.read_hv()
             return 0x0000
         return (self.read8(addr) << 8) | self.read8(addr + 1)
 

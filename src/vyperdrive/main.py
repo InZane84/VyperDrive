@@ -34,6 +34,7 @@ class MegaDriveEmulator:
 
         # 1. Active Display (Scanlines 0 - 223)
         for line in range(224):
+            self.vdp.v_counter = line
             target_cycles = self.cpu.cycles + CYCLES_PER_LINE
             self.cpu.step_slice(target_cycles)
 
@@ -52,6 +53,7 @@ class MegaDriveEmulator:
 
         # 3. V-Blank Period (Scanlines 224 - 261)
         for line in range(224, 262):
+            self.vdp.v_counter = line
             target_cycles = self.cpu.cycles + CYCLES_PER_LINE
             self.cpu.step_slice(target_cycles)
 
@@ -86,6 +88,11 @@ if __name__ == "__main__":
                     f"D0: 0x{emu.cpu.d[0]:08X} | SR: 0x{emu.cpu.sr:04X} | "
                     f"VDP_ST: 0x{emu.vdp.status:04X} | VRAM: {vram_used} B"
                 )
+
+                if frame_num == 0:
+                    loop_ops = [f"{emu.bus.read16(emu.cpu.pc + i * 2):04X}" for i in range(8)]
+                    print(f"Loop @ 0x{emu.cpu.pc:06X}: {' '.join(loop_ops)}")
+                    print(f"VDP Regs: {[hex(int(r)) for r in emu.vdp.regs[:16]]}")
             frame_num += 1
     finally:
         display.close()
