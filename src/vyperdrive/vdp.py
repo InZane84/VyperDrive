@@ -88,9 +88,13 @@ class VDP:
         auto_inc = int(self.regs[15])
 
         target = self.control_code & 0x0F
-        if target == 0x01:  # VRAM Write (Big-Endian)
-            self.vram[addr & 0xFFFF] = (value >> 8) & 0xFF
-            self.vram[(addr + 1) & 0xFFFF] = value & 0xFF
+        if target == 0x01:  # VRAM Write (Big-Endian, byte-swapped on odd addr)
+            if addr & 1:
+                self.vram[addr & 0xFFFF] = value & 0xFF
+                self.vram[(addr ^ 1) & 0xFFFF] = (value >> 8) & 0xFF
+            else:
+                self.vram[addr & 0xFFFF] = (value >> 8) & 0xFF
+                self.vram[(addr + 1) & 0xFFFF] = value & 0xFF
         elif target == 0x03:  # CRAM Write
             cram_addr = addr & 0x7E
             self.cram[cram_addr] = (value >> 8) & 0xFF
@@ -164,8 +168,12 @@ class VDP:
 
                 addr = self.address_reg
                 if target == 0x01:  # VRAM
-                    self.vram[addr & 0xFFFF] = (word >> 8) & 0xFF
-                    self.vram[(addr + 1) & 0xFFFF] = word & 0xFF
+                    if addr & 1:
+                        self.vram[addr & 0xFFFF] = word & 0xFF
+                        self.vram[(addr ^ 1) & 0xFFFF] = (word >> 8) & 0xFF
+                    else:
+                        self.vram[addr & 0xFFFF] = (word >> 8) & 0xFF
+                        self.vram[(addr + 1) & 0xFFFF] = word & 0xFF
                 elif target == 0x03:  # CRAM
                     cram_addr = addr & 0x7E
                     self.cram[cram_addr] = (word >> 8) & 0xFF

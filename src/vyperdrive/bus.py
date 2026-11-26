@@ -17,6 +17,8 @@ class MegaDriveBus:
         # 64 KB M68K Work RAM (0xFF0000 - 0xFFFFFF)
         self.ram = np.zeros(0x10000, dtype=np.uint8)
 
+        self.sram = bytearray(0x10000)
+
         # 8 KB Z80 Sound RAM (0xA00000 - 0xA01FFF)
         self.z80_ram = np.zeros(0x2000, dtype=np.uint8)
         self.z80_bus_req = 0
@@ -29,9 +31,13 @@ class MegaDriveBus:
     def read8(self, addr: int) -> int:
         addr &= 0xFFFFFF  # 24-bit address bus
 
+        # 0x200000 - 0x20FFFF: Battery-backed Cartridge SRAM (e.g., Phantasy Star II)
+        if 0x200000 <= addr <= 0x20FFFF:
+            return int(self.sram[addr & 0xFFFF])
+
         # 0x000000 - 0x3FFFFF: Cartridge ROM
         if addr < 0x400000:
-            return int(self.rom[addr])
+            return int(self.rom[addr]) if addr < len(self.rom) else 0xFF
 
         # 0xA00000 - 0xA0FFFF: Z80 Address Space & YM2612 FM Synth
         if 0xA00000 <= addr <= 0xA0FFFF:
@@ -82,10 +88,37 @@ class MegaDriveBus:
 
         return 0xFF
 
+        # 0xA11100 - 0xA11101: Z80 Bus Request Status
+        if addr in (0xA11100, 0xA11101):
+            if addr == 0xA11100:
+                return 0x00 if self.z80_bus_req else 0x01
+            return 0x00
+
+        # 0xC00000 - 0xC0001F: VDP Status & HV Counter (8-bit reads)
+        if 0xC00000 <= addr <= 0xC0001F:
+            port = addr & 0x1F
+            if port in (0x04, 0x06):
+                return (self.vdp.read_control() >> 8) & 0xFF
+            if port in (0x05, 0x07):
+                return self.vdp.read_control() & 0xFF
+            if 0x08 <= port <= 0x0F:
+                hv = self.vdp.read_hv()
+                return (hv >> 8) & 0xFF if (port & 1) == 0 else (hv & 0xFF)
+            return 0x00
+
+        # 0xE00000 - 0xFFFFFF: 68K Work RAM (mirrored every 64 KB)
+        if addr >= 0xE00000:
+            return int(self.ram[addr & 0xFFFF])
+
+        return 0xFF
+
     def write8(self, addr: int, val: int):
         addr &= 0xFFFFFF
         val &= 0xFF
 
+        if 0x200000 <= addr <= 0x20FFFF:
+            self.sram[addr & 0xFFFF] = val
+            return
         if 0xA00000 <= addr <= 0xA0FFFF:
             self.z80_ram[addr & 0x1FFF] = val
         elif 0xA10000 <= addr <= 0xA1001F:
@@ -100,6 +133,7 @@ class MegaDriveBus:
             self.write16(addr & ~1, (val << 8) | val)
         elif addr >= 0xE00000:
             self.ram[addr & 0xFFFF] = val
+
 
     # Big-Endian 16-bit and 32-bit bus helpers
     def read16(self, addr: int) -> int:
