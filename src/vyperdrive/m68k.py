@@ -58,7 +58,7 @@ class M68K:
      self._pending_exception = intno
      uc.emu_stop()
 
-     def _on_instruction_step(self, uc: Uc, address: int, size: int, user_data: Any) -> None:
+    def _on_instruction_step(self, uc: Uc, address: int, size: int, user_data: Any) -> None:
         self._slice_instr_count += 1
         if self._slice_instr_count >= self._slice_instr_limit:
             uc.emu_stop()
