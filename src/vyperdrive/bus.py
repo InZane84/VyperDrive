@@ -121,6 +121,10 @@ class MegaDriveBus:
             if port in (0x00, 0x02):
                 self.vdp.write_data(val)
             elif port in (0x04, 0x06):
+                if (val & 0xC0FF) == 0x8093 and not getattr(self, "_logged_bus_93", False):
+                    self._logged_bus_93 = True
+                    cpu_pc = self.cpu.pc if getattr(self, "cpu", None) else 0
+                    print(f"[BUS DEBUG] write16(0x{addr:06X}, 0x{val:04X}) @ PC=0x{cpu_pc:06X}")
                 self.vdp.write_control(val)
             return
 

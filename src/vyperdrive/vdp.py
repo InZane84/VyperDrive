@@ -57,6 +57,9 @@ class VDP:
                 reg_idx = (value >> 8) & 0x1F
                 reg_val = value & 0xFF
                 if reg_idx < 24:
+                    if reg_val == 0x93 and not getattr(self, "_logged_93", False):
+                        self._logged_93 = True
+                        print(f"[VDP DEBUG] Reg {reg_idx} <- 0x{reg_val:02X} (raw=0x{value:04X})")
                     self.regs[reg_idx] = reg_val
                 self.control_latch = False
                 return
