@@ -40,3 +40,6 @@ weights/
 *.log
 .env
 .DS_Store
+
+# docs
+!docs/*.md
