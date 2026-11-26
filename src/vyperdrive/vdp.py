@@ -67,7 +67,7 @@ class VDP:
             self.control_latch = False
 
             # Trigger DMA if CD5 (0x20) is set and DMA Enable (Reg 1, bit 4) is active
-            if (self.control_code & 0x20) and (int(self.regs) & 0x10):
+            if (self.control_code & 0x20) and (int(self.regs[1]) & 0x10):
                 self._execute_dma()
 
     def write_data(self, value: int):
