@@ -73,7 +73,16 @@ class M68K:
         self.uc.mem_map(0x000000, 0x400000, 5)
         self.uc.mem_write(0x000000, bytes(self.bus.rom[:0x400000]))
 
-        # 2. MMIO Bridge for Z80, System I/O, and VDP (0xA00000 - 0xDFFFFF, 4 MB)
+        # 2. MMIO Bridge for SRAM/Unused (0x400000 - 0x9FFFFF) & Z80/IO/VDP (0xA00000 - 0xDFFFFF)
+        self.uc.mmio_map(
+            0x400000,
+            0x600000,
+            self._sram_read_cb,
+            None,
+            self._sram_write_cb,
+            None,
+        )
+        
         self.uc.mmio_map(
             0xA00000,
             0x400000,
@@ -85,8 +94,27 @@ class M68K:
 
         # 3. Zero-copy map 64 KB Work RAM (0xFF0000 - 0xFFFFFF) + mirror at 0xE00000 (RWX = 7)
         self._ram_ptr = self.bus.ram.ctypes.data_as(ctypes.c_void_p)
-        self.uc.mem_map_ptr(0xFF0000, 0x10000, 7, self._ram_ptr)
-        self.uc.mem_map_ptr(0xE00000, 0x10000, 7, self._ram_ptr)
+        #self.uc.mem_map_ptr(0xFF0000, 0x10000, 7, self._ram_ptr)
+        #self.uc.mem_map_ptr(0xE00000, 0x10000, 7, self._ram_ptr)
+        for mirror_base in range(0xE00000, 0x1000000, 0x10000):
+            self.uc.mem_map_ptr(mirror_base, 0x10000, 7, self._ram_ptr)
+
+    def _sram_read_cb(self, uc: Uc, offset: int, size: int, user_data: Any) -> int:
+        addr = 0x400000 + offset
+        if size == 1:
+            return self.bus.read8(addr)
+        if size == 2:
+            return self.bus.read16(addr)
+        return self.bus.read32(addr)
+
+    def _sram_write_cb(self, uc: Uc, offset: int, size: int, value: int, user_data: Any) -> None:
+        addr = 0x400000 + offset
+        if size == 1:
+            self.bus.write8(addr, value)
+        elif size == 2:
+            self.bus.write16(addr, value)
+        else:
+            self.bus.write32(addr, value)
 
     def _mmio_read_cb(self, uc: Uc, offset: int, size: int, user_data: Any) -> int:
         addr = 0xA00000 + offset
@@ -200,8 +228,9 @@ class M68K:
                     self._dispatch_m68k_exception(self._pending_exception)
                 else:
                     bad_op = self.bus.read16(self.pc)
+                    a_regs = " ".join(f"A{i}=0x{self.a[i]:08X}" for i in range(8))
                     raise RuntimeError(
-                        f"Unicorn halted at PC=0x{self.pc:06X} (Opcode=0x{bad_op:04X}): {e}"
+                        f"Unicorn halted at PC=0x{self.pc:06X} (Opcode=0x{bad_op:04X}) [{a_regs}]: {e}"
                     ) from e
 
     def _execute_opcode(self, op: int) -> int:
