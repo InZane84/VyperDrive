@@ -241,7 +241,7 @@ class M68K:
             self._pending_exception = None
             self._sync_to_unicorn(sync_sr=False)
             try:
-                self.uc.emu_start(self.pc, 0xFFFFFFFF, timeout=0, count=150)
+                self.uc.emu_start(self.pc, 0xFFFFFFFF, timeout=0, count=55)
                 self._sync_from_unicorn()
                 self.cycles = target_cycles
             except UcError as e:
