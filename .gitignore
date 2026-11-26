@@ -1,0 +1,42 @@
+# Virtual environments & uv cache
+.venv/
+.uv/
+
+# Python build & cache artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+dist/
+build/
+*.egg-info/
+
+# Emulator ROMs & Save States (Never commit copyrighted ROMs)
+*.bin
+*.md
+!README.md
+*.gen
+*.smd
+*.sms
+*.gg
+*.32x
+*.iso
+*.cue
+*.sav
+*.srm
+roms/
+saves/
+
+# Neural Network Weights & Checkpoints (Use Git LFS or HuggingFace/Releases instead)
+*.pt
+*.pth
+*.safetensors
+*.onnx
+*.pte
+checkpoints/
+weights/
+
+# Logs, Profiling & Local Env
+*.log
+.env
+.DS_Store
