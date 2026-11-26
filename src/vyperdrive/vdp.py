@@ -410,17 +410,21 @@ class VDP:
         screen_h: int,
     ) -> tuple[np.ndarray, np.ndarray]:
         """Renders Sprite Attribute Table (Reg 5 * 0x200) into (cram_idx, priority_mask)."""
-        sat_base = (int(self.regs[5]) & 0x7F) << 9
+        sat_base = (int(self.regs[5]) & (0x7E if screen_w == 320 else 0x7F)) << 9
         max_sprites = 80 if screen_w == 320 else 64
 
         spr_cram = np.zeros((screen_h, screen_w), dtype=np.uint8)
         spr_prio = np.zeros((screen_h, screen_w), dtype=bool)
         occupied = np.zeros((screen_h, screen_w), dtype=bool)
 
+        reg12 = int(self.regs[12])
+        interlace_mode = (reg12 >> 1) & 0x03
+        y_mask = 0x3FF if interlace_mode == 3 else 0x1FF
+
         idx = 0
         for _ in range(max_sprites):
             addr = (sat_base + idx * 8) & 0xFFF8
-            y_pos = (((int(self.vram[addr]) << 8) | int(self.vram[addr + 1])) & 0x03FF) - 128
+            y_pos = (((int(self.vram[addr]) << 8) | int(self.vram[addr + 1])) & y_mask) - 128
             size_byte = int(self.vram[addr + 2])
             link = int(self.vram[addr + 3]) & 0x7F
             attr = (int(self.vram[addr + 4]) << 8) | int(self.vram[addr + 5])
