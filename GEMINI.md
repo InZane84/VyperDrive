@@ -33,6 +33,9 @@ Always execute Python commands inside the `uv`-managed environment:
   - Mega Drive tiles are 8x8 pixels in **4bpp planar/packed nibble format** (32 bytes per tile, 4 bytes per row).
   - Vectorize tile decoding and framebuffer compositing with `numpy` rather than pure Python nested pixel loops whenever possible.
 
+## Authoritative Hardware References
+- **VDP Specification:** Before proposing or editing VDP registers, control/data port behavior, DMA transfers, nametables, scroll tables, or sprite attributes, read `docs/vdp_quickref.md` and cross-check every bitmask and quirk against it.
+
 ## Coding & Workflow Rules
 - **Python 3.14 Style:** Use modern type hints (`list[int]`, `dict[str, Any]`, `X | None`) and clean, readable modular design.
 - **No Unapproved Dependencies:** Do not modify `pyproject.toml` or `uv.lock` without asking first.

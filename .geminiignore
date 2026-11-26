@@ -8,3 +8,4 @@ __pycache__/
 !GEMINI.md
 *.png
 uv.lock
+!docs/vdp_quickref.md
