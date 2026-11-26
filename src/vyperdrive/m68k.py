@@ -183,11 +183,13 @@ class M68K:
             self.uc.reg_write(UC_M68K_REG_D0 + i, self.d[i])
             self.uc.reg_write(UC_M68K_REG_A0 + i, self.a[i])
         self.uc.reg_write(UC_M68K_REG_PC, self.pc)
-        
+
     def _sync_from_unicorn(self) -> None:
         for i in range(8):
             self.d[i] = self.uc.reg_read(UC_M68K_REG_D0 + i) & 0xFFFFFFFF
             self.a[i] = self.uc.reg_read(UC_M68K_REG_A0 + i) & 0xFFFFFFFF
+        if self.a[7] >= 0xFF000000:
+            self.a[7] = 0x00FF0000 | (self.a[7] & 0xFFFF)
         self.pc = self.uc.reg_read(UC_M68K_REG_PC) & 0xFFFFFFFF
         self.sr = self.uc.reg_read(UC_M68K_REG_SR) & 0xFFFF
 
