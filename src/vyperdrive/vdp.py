@@ -66,11 +66,15 @@ class VDP:
             )
             self.control_latch = False
 
+            # Trigger DMA if CD5 (0x20) is set and DMA Enable (Reg 1, bit 4) is active
+            if (self.control_code & 0x20) and (int(self.regs) & 0x10):
+                self._execute_dma()
+
     def write_data(self, value: int):
         self.control_latch = False
         value &= 0xFFFF
         addr = self.address_reg
-        auto_inc = self.regs[15]
+        auto_inc = int(self.regs[15])
 
         target = self.control_code & 0x0F
         if target == 0x01:  # VRAM Write (Big-Endian)
@@ -94,18 +98,18 @@ class VDP:
             self._execute_dma_fill(value)
 
     def _execute_dma(self):
-        dma_mode = (self.regs >> 6) & 0x03
+        dma_mode = (int(self.regs[23]) >> 6) & 0x03
 
         # Mode 2 (0b10): VRAM Fill waits for the next VDP data port write
         if dma_mode == 0x02:
             self.dma_fill_pending = True
             return
 
-        length = int(self.regs) | (int(self.regs) << 8)
+        length = int(self.regs[19]) | (int(self.regs[20]) << 8)
         if length == 0:
             length = 0x10000
 
-        auto_inc = int(self.regs)
+        auto_inc = int(self.regs[15])
         target = self.control_code & 0x0F
 
         # Mode 0 or 1 (0b00 / 0b01): 68K ROM/RAM -> VDP Memory Copy
@@ -115,9 +119,9 @@ class VDP:
 
             # 23-bit source address from Regs 21, 22, 23 (shifted left by 1)
             src_addr = (
-                int(self.regs)
-                | (int(self.regs) << 8)
-                | ((int(self.regs) & 0x7F) << 16)
+                int(self.regs[21])
+                | (int(self.regs[22]) << 8)
+                | ((int(self.regs[23]) & 0x7F) << 16)
             ) << 1
 
             for _ in range(length):
@@ -143,7 +147,7 @@ class VDP:
 
         # Mode 3 (0b11): VRAM-to-VRAM Copy
         elif dma_mode == 0x03:
-            src_addr = int(self.regs) | (int(self.regs) << 8)
+            src_addr = int(self.regs[21]) | (int(self.regs[22]) << 8)
             for _ in range(length):
                 byte_val = self.vram[src_addr & 0xFFFF]
                 self.vram[self.address_reg & 0xFFFF] = byte_val
@@ -151,11 +155,11 @@ class VDP:
                 self.address_reg = (self.address_reg + auto_inc) & 0xFFFF
 
     def _execute_dma_fill(self, fill_word: int):
-        length = int(self.regs) | (int(self.regs) << 8)
+        length = int(self.regs[19]) | (int(self.regs[20]) << 8)
         if length == 0:
             length = 0x10000
 
-        auto_inc = int(self.regs)
+        auto_inc = int(self.regs[15])
         fill_high = (fill_word >> 8) & 0xFF
 
         for _ in range(length):
