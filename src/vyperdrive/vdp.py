@@ -33,9 +33,10 @@ class VDP:
     def read_control(self) -> int:
         self.control_latch = False
         status = self.status
-        # Clear V-Blank flag on read (bit 7)
-        self.status &= ~0x0080
+        # Clear V-Blank flag on read (bit 7) and toggle H-Blank bit (0x0004) for raster polling loops
+        self.status = (self.status & ~0x0080) ^ 0x0004
         return status
+
 
     def enter_vblank(self) -> None:
         # Set V-Blank active (bit 3 = 0x0008) and V-Interrupt Pending (bit 7 = 0x0080)
@@ -245,9 +246,23 @@ class VDP:
             addrs = (hscroll_base + (lines * 4) + sub_offset) & 0xFFFE
             h_scroll = ((self.vram[addrs].astype(np.int32) << 8) | self.vram[addrs + 1].astype(np.int32)) & 0x03FF
 
-        # Vertical Scroll (VSRAM word 0 = Plane A, word 1 = Plane B)
-        v_addr = 2 if is_plane_b else 0
-        v_scroll = ((int(self.vsram[v_addr]) << 8) | int(self.vsram[v_addr + 1])) & 0x07FF
+        # Vertical Scroll: Full-screen (Reg 11 bit 2 == 0) vs Per-2-Cell / 16px columns (Reg 11 bit 2 == 1)
+        v_sub = 2 if is_plane_b else 0
+        if (int(self.regs[11]) & 0x04) == 0:
+            v_val = ((int(self.vsram[v_sub]) << 8) | int(self.vsram[v_sub + 1])) & 0x07FF
+            v_scroll = np.full(screen_w, v_val, dtype=np.int32)
+        else:
+            cell_cols = np.arange(screen_w, dtype=np.int32) >> 4  # 0..19 (each entry covers 16px)
+            v_addrs = (cell_cols * 4 + v_sub) % 0x50
+            v_scroll = (
+                (self.vsram[v_addrs].astype(np.int32) << 8) | self.vsram[v_addrs + 1].astype(np.int32)
+            ) & 0x07FF
+
+        # Compute source plane coordinates (note: Genesis H-scroll shifts plane RIGHT)
+        xs = np.arange(screen_w, dtype=np.int32)[None, :]
+        ys = lines[:, None]
+        src_x = (xs - h_scroll[:, None]) % plane_w_px
+        src_y = (ys + v_scroll[None, :]) % plane_h_px
 
         # Compute source plane coordinates (note: Genesis H-scroll shifts plane RIGHT)
         xs = np.arange(screen_w, dtype=np.int32)[None, :]
