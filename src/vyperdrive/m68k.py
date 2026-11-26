@@ -7,6 +7,7 @@ from unicorn import (
     UC_HOOK_INTR,
     UC_HOOK_MEM_FETCH_UNMAPPED,
     UC_HOOK_MEM_READ_UNMAPPED,
+    UC_HOOK_MEM_WRITE_UNMAPPED
 
     )
 from unicorn.unicorn import UcError
@@ -55,9 +56,15 @@ class M68K:
         self._map_memory_to_unicorn()
 
         self.uc.hook_add(
-            UC_HOOK_MEM_READ_UNMAPPED | UC_HOOK_MEM_FETCH_UNMAPPED,
+            UC_HOOK_MEM_READ_UNMAPPED
+            | UC_HOOK_MEM_WRITE_UNMAPPED
+            | UC_HOOK_MEM_FETCH_UNMAPPED,
             self._unmapped_mem_hook,
         )
+
+        # Hook M68K CPU exceptions (TRAP, Line-A, Line-F) so Unicorn dispatches via vector table
+        self._pending_exception: Optional[int] = None
+        self.uc.hook_add(UC_HOOK_INTR, self._on_cpu_exception)
 
     def _unmapped_mem_hook(
         self, uc: Uc, access: int, address: int, size: int, value: int, user_data: Any
@@ -284,7 +291,7 @@ class M68K:
                 break
             # 3. Batch-execute remaining scanline cycles in Unicorn C-engine
             self._pending_exception = None
-            self._sync_to_unicorn(sync_sr=False)
+            self._sync_to_unicorn(sync_sr=True)
             try:
                 self.uc.emu_start(self.pc, 0xFFFFFFFF, timeout=0, count=95)
                 self._sync_from_unicorn()
