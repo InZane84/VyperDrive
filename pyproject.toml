@@ -9,6 +9,8 @@ authors = [
 requires-python = ">=3.14"
 dependencies = [
     "numpy>=2.5.5",
+    "pysdl2>=0.9.17",
+    "pysdl2-dll>=2.32.10",
     "unicorn>=2.1.4",
 ]
 
