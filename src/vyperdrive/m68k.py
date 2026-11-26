@@ -57,6 +57,14 @@ class M68K:
      self._pending_exception = intno
      uc.emu_stop()
 
+    def _debug_code_hook(self, uc: Uc, address: int, size: int, user_data: Any) -> None:
+        if self._debug_steps < 15:
+            op = self.bus.read16(address)
+            d0 = int(uc.reg_read(UC_M68K_REG_D0))
+            print(f"  [TRACE {self._debug_steps:02d}] PC=0x{address:06X} op=0x{op:04X} D0=0x{uc.reg_read(UC_M68K_REG_D0):08X}")
+            self._debug_steps += 1
+
+
     def _dispatch_m68k_exception(self, vector_num: int) -> None:
         self.a[7] = (self.a[7] - 4) & 0xFFFFFFFF
         self.bus.write32(self.a[7], self.pc)
@@ -290,8 +298,3 @@ class M68K:
         return v - 0x10000 if (v & 0x8000) else v
 
 
-def _debug_code_hook(self, uc: Uc, address: int, size: int, user_data: Any) -> None:
-    if self._debug_steps < 15:
-        op = self.bus.read16(address)
-        print(f"  [TRACE {self._debug_steps:02d}] PC=0x{address:06X} op=0x{op:04X} D0=0x{uc.reg_read(UC_M68K_REG_D0):08X}")
-        self._debug_steps += 1
