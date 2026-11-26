@@ -2,7 +2,7 @@ import ctypes
 from typing import Any, Callable, Optional
 from unicorn import Uc, UC_ARCH_M68K, UC_MODE_BIG_ENDIAN, UC_HOOK_INTR
 from unicorn.unicorn import UcError
-from unicorn.m68k_const import (
+from unicorn.m68k_const import (UC_CPU_M68K_M68000,
     UC_M68K_REG_D0, UC_M68K_REG_D1, UC_M68K_REG_D2, UC_M68K_REG_D3,
     UC_M68K_REG_D4, UC_M68K_REG_D5, UC_M68K_REG_D6, UC_M68K_REG_D7,
     UC_M68K_REG_A0, UC_M68K_REG_A1, UC_M68K_REG_A2, UC_M68K_REG_A3,
@@ -43,6 +43,7 @@ class M68K:
 
         # Initialize Unicorn M68K fallback backend
         self.uc: Uc = Uc(UC_ARCH_M68K, UC_MODE_BIG_ENDIAN)
+        self.uc.ctl_set_cpu_model(UC_CPU_M68K_M68000)
         self._map_memory_to_unicorn()
 
         # Hook M68K CPU exceptions (TRAP, Line-A, Line-F) so Unicorn dispatches via vector table
