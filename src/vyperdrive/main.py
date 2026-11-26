@@ -106,7 +106,8 @@ if __name__ == "__main__":
                     print(f"Loop @ 0x{emu.cpu.pc:06X}: {' '.join(loop_ops)}")
                     print(f"VDP Regs: {[hex(int(r)) for r in emu.vdp.regs[:24]]}")
                     print(f"D0: 0x{emu.cpu.d[0]:08X} | A1: 0x{emu.cpu.a[1]:08X} | A3: 0x{emu.cpu.a[3]:08X}")
-
+                if frame_num == 240:
+                    print(f"VDP Regs: {[hex(int(r)) for r in emu.vdp.regs[:24]]}")
             frame_num += 1
     finally:
         display.close()
