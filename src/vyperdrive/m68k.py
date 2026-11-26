@@ -132,10 +132,10 @@ class M68K:
             self.uc.mem_map_ptr(mirror_base, 0x10000, 7, self._ram_ptr)
 
         
-        # 24-bit bus wrap guard at 0x01000000 (ignores out-of-bounds post-increment writes)
+        # 24-bit bus wrap guard at 0x01000000 - 0x013FFFFF (ignores out-of-bounds post-increment writes)
         self.uc.mmio_map(
             0x01000000,
-            0x10000,
+            0x400000,
             lambda uc, off, sz, ud: self.bus.read8(off) if sz == 1 else (self.bus.read16(off) if sz == 2 else self.bus.read32(off)),
             None,
             lambda uc, off, sz, val, ud: None,
@@ -290,11 +290,13 @@ class M68K:
                     self.sr = self.bus.read16(self.a[7]) | 0x2000
                     self.pc = self.bus.read32(self.a[7] + 2) & 0xFFFFFF
                     self.a[7] = (self.a[7] + 6) & 0xFFFFFFFF
+                    self._sync_to_unicorn(sync_sr=True)
                     self.cycles = target_cycles
                     return
                 if halted_op == 0x4E72:  # STOP #imm
                     self.sr = self.bus.read16(self.pc + 2) | 0x2000
                     self.pc = (self.pc + 4) & 0xFFFFFF
+                    self._sync_to_unicorn(sync_sr=True)
                     self.cycles = target_cycles
                     return
                 if self._pending_exception is not None:
