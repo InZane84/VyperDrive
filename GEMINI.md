@@ -41,3 +41,4 @@ Always execute Python commands inside the `uv`-managed environment:
 - **No Unapproved Dependencies:** Do not modify `pyproject.toml` or `uv.lock` without asking first.
 - **ROM & Binary Hygiene:** Never commit commercial ROM binaries or large memory dumps.
 - **Verification:** When modifying `bus.py`, `vdp.py`, or `m68k.py`, verify bitmasks, address mirroring (e.g., 24-bit M68K address masking `& 0xFFFFFF`), and endianness edge cases.
+- **DO NOT run pytest unless explicity asked.

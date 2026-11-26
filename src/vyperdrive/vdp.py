@@ -39,8 +39,8 @@ class VDP:
     def read_control(self) -> int:
         self.control_latch = False
         status = self.status
-        # Clear V-Blank flag on read (bit 7) and toggle H-Blank bit (0x0004) for raster polling loops
-        self.status = (self.status & ~0x0080) ^ 0x0004
+        # Clear sprite overflow/collision flags on read (0x0060) and toggle H-Blank bit (0x0004) for raster polling loops (leave V-Int Pending bit 7 untouched)
+        self.status = (self.status & ~0x0060) ^ 0x0004
         return status
 
 
@@ -61,6 +61,8 @@ class VDP:
                 reg_val = value & 0xFF
                 if reg_idx < 24:
                     self.regs[reg_idx] = reg_val
+                self.address_reg = (self.address_reg & 0xC000) | (value & 0x3FFF)
+                self.control_code = (self.control_code & ~0x03) | ((value >> 14) & 0x03)
                 self.control_latch = False
                 return
 
@@ -102,7 +104,7 @@ class VDP:
             self.cram[cram_addr] = (value >> 8) & 0xFF
             self.cram[cram_addr + 1] = value & 0xFF
         elif target == 0x05:  # VSRAM Write
-            vsram_addr = addr & 0x4E
+            vsram_addr = addr & 0x7E
             if vsram_addr < 0x50:
                 self.vsram[vsram_addr] = (value >> 8) & 0xFF
                 self.vsram[vsram_addr + 1] = value & 0xFF
@@ -192,8 +194,8 @@ class VDP:
         elif dma_mode == 0x03:
             src_addr = int(self.regs[21]) | (int(self.regs[22]) << 8)
             for _ in range(length):
-                byte_val = self.vram[src_addr & 0xFFFF]
-                self.vram[self.address_reg & 0xFFFF] = byte_val
+                byte_val = self.vram[(src_addr ^ 1) & 0xFFFF]
+                self.vram[(self.address_reg ^ 1) & 0xFFFF] = byte_val
                 src_addr = (src_addr + 1) & 0xFFFF
                 self.address_reg = (self.address_reg + auto_inc) & 0xFFFF
 
