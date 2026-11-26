@@ -292,6 +292,84 @@ class VDP:
         cram_idx = np.where(color_idx == 0, 0, (pal_line << 4) | color_idx).astype(np.uint8)
         return cram_idx, priority
 
+    def _render_window(
+        self,
+        tiles: np.ndarray,
+        screen_w: int,
+        screen_h: int,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """
+        Renders VDP Window Plane (Reg 3 base, Reg 17 H-split, Reg 18 V-split).
+        Returns (cram_idx, priority_mask, active_window_mask).
+        """
+        reg17 = int(self.regs[17])
+        reg18 = int(self.regs[18])
+
+        h_right = (reg17 & 0x80) != 0
+        h_pos = (reg17 & 0x1F) * 16  # 2-cell (16px) units
+        v_down = (reg18 & 0x80) != 0
+        v_pos = (reg18 & 0x1F) * 8   # 1-cell (8px) units
+
+        xs = np.arange(screen_w, dtype=np.int32)[None, :]
+        ys = np.arange(screen_h, dtype=np.int32)[:, None]
+
+        # Horizontal window coverage
+        if h_right:
+            win_x = xs >= h_pos
+        else:
+            win_x = xs < h_pos
+
+        # Vertical window coverage
+        if v_down:
+            win_y = ys >= v_pos
+        else:
+            win_y = ys < v_pos
+
+        win_mask = np.broadcast_to(win_x | win_y, (screen_h, screen_w))
+        if not np.any(win_mask):
+            empty_cram = np.zeros((screen_h, screen_w), dtype=np.uint8)
+            empty_prio = np.zeros((screen_h, screen_w), dtype=bool)
+            return empty_cram, empty_prio, win_mask
+
+        # Reg 3: Window Name Table base (H40 masks bit 1: (reg3 & 0x3C) << 10; H32: (reg3 & 0x3E) << 10)
+        reg3 = int(self.regs[3])
+        win_base = ((reg3 & 0x3C) if screen_w == 320 else (reg3 & 0x3E)) << 10
+        win_w_tiles = 64 if screen_w == 320 else 32
+        win_h_tiles = 32
+
+        num_entries = win_w_tiles * win_h_tiles
+        nt_bytes = np.frombuffer(
+            self.vram,
+            dtype=">u2",
+            count=min(num_entries, (0x10000 - (win_base & 0xFFFE)) // 2),
+            offset=win_base & 0xFFFE,
+        )
+        if nt_bytes.size < num_entries:
+            padded = np.zeros(num_entries, dtype=np.uint16)
+            padded[: nt_bytes.size] = nt_bytes
+            nt_words = padded.reshape(win_h_tiles, win_w_tiles)
+        else:
+            nt_words = nt_bytes.reshape(win_h_tiles, win_w_tiles)
+
+        tile_col = (xs >> 3) % win_w_tiles
+        tile_row = (ys >> 3) % win_h_tiles
+        in_tile_x = xs & 7
+        in_tile_y = ys & 7
+
+        entries = nt_words[tile_row, tile_col]
+        tile_idx = entries & 0x07FF
+        h_flip = (entries >> 11) & 1
+        v_flip = (entries >> 12) & 1
+        pal_line = (entries >> 13) & 0x03
+        priority = ((entries >> 15) & 1) == 1
+
+        px_x = np.where(h_flip == 1, 7 - in_tile_x, in_tile_x)
+        px_y = np.where(v_flip == 1, 7 - in_tile_y, in_tile_y)
+
+        color_idx = tiles[tile_idx, px_y, px_x]
+        cram_idx = np.where(color_idx == 0, 0, (pal_line << 4) | color_idx).astype(np.uint8)
+        return cram_idx, priority, win_mask
+
     def _render_sprites(
         self,
         tiles: np.ndarray,
@@ -393,6 +471,9 @@ class VDP:
 
         pb_cram, pb_prio = self._render_plane(plane_b_addr, tiles, True, screen_w, screen_h)
         pa_cram, pa_prio = self._render_plane(plane_a_addr, tiles, False, screen_w, screen_h)
+        win_cram, win_prio, win_mask = self._render_window(tiles, screen_w, screen_h)
+        pa_cram = np.where(win_mask, win_cram, pa_cram)
+        pa_prio = np.where(win_mask, win_prio, pa_prio)
         sp_cram, sp_prio = self._render_sprites(tiles, screen_w, screen_h)
 
         # Priority compositing order (back to front):
