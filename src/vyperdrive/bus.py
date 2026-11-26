@@ -92,6 +92,9 @@ class MegaDriveBus:
             self.z80_bus_req = val & 0x01
         elif addr == 0xA11200:
             self.z80_reset = val & 0x01
+        elif 0xC00000 <= addr <= 0xC0001F:
+            # 8-bit VDP writes duplicate the byte across upper and lower halves
+            self.write16(addr & ~1, (val << 8) | val)
         elif addr >= 0xE00000:
             self.ram[addr & 0xFFFF] = val
 
