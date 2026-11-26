@@ -100,7 +100,7 @@ class M68K:
         self._ram_ptr = self.bus.ram.ctypes.data_as(ctypes.c_void_p)
         for mirror_base in range(0xE00000, 0x1000000, 0x10000):
             self.uc.mem_map_ptr(mirror_base, 0x10000, 7, self._ram_ptr)
-        for mirror_base in range(0xFFE00000, 0x100000000, 0x10000):
+        for mirror_base in range(0xFFE00000, 0xFFFF0000, 0x10000):
             self.uc.mem_map_ptr(mirror_base, 0x10000, 7, self._ram_ptr)
 
         # 3. Zero-copy map 64 KB Work RAM across 0xE00000 - 0xFFFFFF & 0xFFE00000 - 0xFFFFFFFF (RWX = 7)
