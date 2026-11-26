@@ -11,9 +11,12 @@ class MegaDriveEmulator:
         with open(rom_path, "rb") as f:
             rom_bytes = f.read()
 
+        
+
         self.vdp = VDP()
         self.bus = MegaDriveBus(rom_bytes, self.vdp)
         self.cpu = M68K(self.bus)
+        self.bus.cpu = self.cpu
         self.cpu.reset()
 
 

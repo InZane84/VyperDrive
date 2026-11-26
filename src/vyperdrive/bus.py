@@ -1,9 +1,12 @@
 import numpy as np
-
+from typing import Any
 
 class MegaDriveBus:
 
     def __init__(self, rom_bytes: bytes, vdp):
+
+        self.cpu: Any = None
+
         self.vdp = vdp
         self.vdp.bus = self
         # Pad ROM to at least 4 MB for safe out-of-bounds reads
@@ -123,14 +126,15 @@ class MegaDriveBus:
             elif port in (0x04, 0x06):
                 if (val & 0xC0FF) == 0x8093 and not getattr(self, "_logged_bus_93", False):
                     self._logged_bus_93 = True
-                    from unicorn.m68k_const import UC_M68K_REG_PC
+                    from unicorn.m68k_const import UC_M68K_REG_PC, UC_M68K_REG_A0
                     live_pc = self.cpu.uc.reg_read(UC_M68K_REG_PC) if getattr(self, "cpu", None) else 0
-                    print(f"[BUS DEBUG] write16(0x{addr:06X}, 0x{val:04X}) @ live PC=0x{live_pc:06X}")
+                    a_dump = " ".join(
+                        f"A{i}=0x{self.cpu.uc.reg_read(UC_M68K_REG_A0 + i):08X}" for i in range(8)
+                    ) if getattr(self, "cpu", None) else ""
+                    ops = " ".join(f"{self.read16(live_pc - 4 + i * 2):04X}" for i in range(8))
+                    print(f"[BUS DEBUG] 0x{val:04X} @ PC=0x{live_pc:06X} [{a_dump}] ops=[{ops}]")
                 self.vdp.write_control(val)
             return
-
-        self.write8(addr, (val >> 8) & 0xFF)
-        self.write8(addr + 1, val & 0xFF)
 
         self.write8(addr, (val >> 8) & 0xFF)
         self.write8(addr + 1, val & 0xFF)
