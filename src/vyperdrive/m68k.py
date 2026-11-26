@@ -1,4 +1,5 @@
 import ctypes
+from collections import deque
 from typing import Any, Callable, Optional
 from unicorn import (
     Uc,
@@ -7,7 +8,8 @@ from unicorn import (
     UC_HOOK_INTR,
     UC_HOOK_MEM_FETCH_UNMAPPED,
     UC_HOOK_MEM_READ_UNMAPPED,
-    UC_HOOK_MEM_WRITE_UNMAPPED
+    UC_HOOK_MEM_WRITE_UNMAPPED,
+    UC_HOOK_BLOCK,
 
     )
 from unicorn.unicorn import UcError
@@ -65,6 +67,9 @@ class M68K:
         # Hook M68K CPU exceptions (TRAP, Line-A, Line-F) so Unicorn dispatches via vector table
         self._pending_exception: Optional[int] = None
         self.uc.hook_add(UC_HOOK_INTR, self._on_cpu_exception)
+
+        self._recent_pcs: deque[int] = deque(maxlen=25)
+        self.uc.hook_add(UC_HOOK_BLOCK, lambda uc, addr, sz, ud: self._recent_pcs.append(addr))
 
     def _unmapped_mem_hook(
         self, uc: Uc, access: int, address: int, size: int, value: int, user_data: Any
@@ -316,8 +321,10 @@ class M68K:
                     self._dispatch_m68k_exception(self._pending_exception)
                 else:
                     a_regs = " ".join(f"A{i}=0x{self.a[i]:08X}" for i in range(8))
+                    stack_words = " ".join(f"{self.bus.read16(self.a[7] + i * 2):04X}" for i in range(12))
+                    trail = " -> ".join(f"0x{p:06X}" for p in self._recent_pcs)
                     raise RuntimeError(
-                        f"Unicorn halted at PC=0x{self.pc:06X} (Opcode=0x{halted_op:04X}) [{a_regs}]: {e}"
+                        f"Unicorn halted at PC=0x{self.pc:06X} (Opcode=0x{halted_op:04X}) [{a_regs}] SP_dump=[{stack_words}] trail=[{trail}]: {e}"
                     ) from e
 
     def _execute_opcode(self, op: int) -> int:
