@@ -98,6 +98,10 @@ if __name__ == "__main__":
                     loop_ops = [f"{emu.bus.read16(emu.cpu.pc + i * 2):04X}" for i in range(8)]
                     print(f"Loop @ 0x{emu.cpu.pc:06X}: {' '.join(loop_ops)}")
                     print(f"VDP Regs: {[hex(int(r)) for r in emu.vdp.regs[:16]]}")
+                if frame_num == 600:
+                    loop_ops = [f"{emu.bus.read16(emu.cpu.pc + i * 2):04X}" for i in range(8)]
+                    print(f"Loop @ 0x{emu.cpu.pc:06X}: {' '.join(loop_ops)}")
+                    print(f"VDP Regs: {[hex(int(r)) for r in emu.vdp.regs[:24]]}")
             frame_num += 1
     finally:
         display.close()
