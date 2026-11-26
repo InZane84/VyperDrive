@@ -1,6 +1,14 @@
 import ctypes
 from typing import Any, Callable, Optional
-from unicorn import Uc, UC_ARCH_M68K, UC_MODE_BIG_ENDIAN, UC_HOOK_INTR
+from unicorn import (
+    Uc,
+    UC_ARCH_M68K, 
+    UC_MODE_BIG_ENDIAN,
+    UC_HOOK_INTR,
+    UC_HOOK_MEM_FETCH_UNMAPPED,
+    UC_HOOK_MEM_READ_UNMAPPED,
+
+    )
 from unicorn.unicorn import UcError
 from unicorn.m68k_const import (UC_CPU_M68K_M68000,
     UC_M68K_REG_D0, UC_M68K_REG_D1, UC_M68K_REG_D2, UC_M68K_REG_D3,
@@ -45,6 +53,26 @@ class M68K:
         self.uc: Uc = Uc(UC_ARCH_M68K, UC_MODE_BIG_ENDIAN)
         self.uc.ctl_set_cpu_model(UC_CPU_M68K_M68000)
         self._map_memory_to_unicorn()
+
+        self.uc.hook_add(
+            UC_HOOK_MEM_READ_UNMAPPED | UC_HOOK_MEM_FETCH_UNMAPPED,
+            self._unmapped_mem_hook,
+        )
+
+    def _unmapped_mem_hook(
+        self, uc: Uc, access: int, address: int, size: int, value: int, user_data: Any
+    ) -> bool:
+        masked = address & 0xFFFFFF
+        if (address >> 24) != 0 and masked < 0x400000:
+            page_32 = address & ~0xFFF
+            page_24 = masked & ~0xFFF
+            uc.mem_map(page_32, 0x1000, 5)
+            rom_slice = bytes(self.bus.rom[page_24 : page_24 + 0x1000])
+            if len(rom_slice) < 0x1000:
+                rom_slice = rom_slice.ljust(0x1000, b"\x00")
+            uc.mem_write(page_32, rom_slice)
+            return True
+        return False
 
         # Hook M68K CPU exceptions (TRAP, Line-A, Line-F) so Unicorn dispatches via vector table
         self._pending_exception: Optional[int] = None
