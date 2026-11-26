@@ -1,4 +1,3 @@
-import ctypes
 from typing import Any, Callable, Optional
 from unicorn import Uc, UC_ARCH_M68K, UC_MODE_BIG_ENDIAN, UC_HOOK_INTR, UC_HOOK_CODE
 from unicorn.unicorn import UcError
@@ -47,7 +46,7 @@ class M68K:
         # Initialize Unicorn M68K fallback backend
         self.uc: Uc = Uc(UC_ARCH_M68K, UC_MODE_BIG_ENDIAN)
         self._map_memory_to_unicorn()
-        self.uc.hook_add(UC_HOOK_CODE, self._debug_code_hook)
+        
 
         self._pending_exception: Optional[int] = None
         self.uc.hook_add(UC_HOOK_INTR, self._on_cpu_exception)
@@ -78,9 +77,10 @@ class M68K:
 
 
     def _map_memory_to_unicorn(self) -> None:
-        # Zero-copy map Cartridge ROM (0x000000 - 0x3FFFFF, 4 MB, Read + Exec = 5)
-        rom_ptr = self.bus.rom.ctypes.data_as(ctypes.c_void_p)
-        self.uc.mem_map_ptr(0x000000, 0x400000, 5, rom_ptr)
+        # 1. Map 4 MB Cartridge ROM (0x000000 - 0x3FFFFF, Read + Exec = 5)
+        self.uc.mem_map(0x000000, 0x400000, 5)
+        self.uc.mem_write(0x000000, bytes(self.bus.rom[:0x400000]))
+
 
         # MMIO Bridge for Z80, System I/O, and VDP (0xA00000 - 0xDFFFFF, 4 MB)
         self.uc.mmio_map(
@@ -92,10 +92,9 @@ class M68K:
             None,
         )
 
-        # Zero-copy map 64 KB Work RAM (0xFF0000 - 0xFFFFFF) + mirror at 0xE00000 (RWX = 7)
-        ram_ptr = self.bus.ram.ctypes.data_as(ctypes.c_void_p)
-        self.uc.mem_map_ptr(0xFF0000, 0x10000, 7, ram_ptr)
-        self.uc.mem_map_ptr(0xE00000, 0x10000, 7, ram_ptr)
+        # 3. Map 64 KB Work RAM (0xFF0000 - 0xFFFFFF) + mirror at 0xE00000 (RWX = 7)
+        self.uc.mem_map(0xFF0000, 0x10000, 7)
+        self.uc.mem_map(0xE00000, 0x10000, 7)
 
     def _mmio_read_cb(self, uc: Uc, offset: int, size: int, user_data: Any) -> int:
         addr = 0xA00000 + offset
@@ -120,6 +119,7 @@ class M68K:
             self.uc.reg_write(A_REGS[i], self.a[i] & 0xFFFFFFFF)
         self.uc.reg_write(UC_M68K_REG_PC, self.pc & 0xFFFFFFFF)
         self.uc.reg_write(UC_M68K_REG_SR, self.sr & 0xFFFF)
+        self.uc.mem_write(0xFF0000, bytes(self.bus.ram))
 
     def _sync_from_unicorn(self) -> None:
         for i in range(8):
@@ -127,6 +127,7 @@ class M68K:
             self.a[i] = int(self.uc.reg_read(A_REGS[i])) & 0xFFFFFFFF
         self.pc = int(self.uc.reg_read(UC_M68K_REG_PC)) & 0xFFFFFFFF
         self.sr = int(self.uc.reg_read(UC_M68K_REG_SR)) & 0xFFFF
+        self.bus.ram[:] = self.uc.mem_read(0xFF0000, 0x10000)
 
     def reset(self) -> None:
         # M68K Reset Vector: Longword 0 = Initial SSP, Longword 1 = Initial PC
