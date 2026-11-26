@@ -322,9 +322,13 @@ class M68K:
                 else:
                     a_regs = " ".join(f"A{i}=0x{self.a[i]:08X}" for i in range(8))
                     stack_words = " ".join(f"{self.bus.read16(self.a[7] + i * 2):04X}" for i in range(12))
-                    trail = " -> ".join(f"0x{p:06X}" for p in self._recent_pcs)
+                    uniq_pcs = list(dict.fromkeys(self._recent_pcs))[-4:]
+                    code_dump = " | ".join(
+                        f"0x{p:06X}: [{' '.join(f'{self.bus.read16(p - 4 + i * 2):04X}' for i in range(8))}]"
+                        for p in uniq_pcs
+                    )
                     raise RuntimeError(
-                        f"Unicorn halted at PC=0x{self.pc:06X} (Opcode=0x{halted_op:04X}) [{a_regs}] SP_dump=[{stack_words}] trail=[{trail}]: {e}"
+                        f"Unicorn halted at PC=0x{self.pc:06X} (Opcode=0x{halted_op:04X}) [{a_regs}] SP_dump=[{stack_words}] code=[{code_dump}]: {e}"
                     ) from e
 
     def _execute_opcode(self, op: int) -> int:
