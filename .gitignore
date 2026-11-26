@@ -45,3 +45,4 @@ weights/
 
 # docs
 !docs/*.md
+!doc_refs/*.md
