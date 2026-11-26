@@ -1,6 +1,6 @@
 import ctypes
 from typing import Any, Callable, Optional
-from unicorn import Uc, UC_ARCH_M68K, UC_MODE_BIG_ENDIAN, UC_HOOK_INTR
+from unicorn import Uc, UC_ARCH_M68K, UC_MODE_BIG_ENDIAN, UC_HOOK_INTR, UC_HOOK_CODE
 from unicorn.unicorn import UcError
 from unicorn.m68k_const import (
     UC_M68K_REG_D0, UC_M68K_REG_D1, UC_M68K_REG_D2, UC_M68K_REG_D3,
@@ -30,6 +30,10 @@ class M68K:
         self.pc: int = 0
         self.sr: int = 0x2700  # Supervisor mode, IRQ mask = 7
         self.cycles: int = 0
+
+        self._debug_steps = 0
+        self.uc.hook_add(UC_HOOK_CODE, self._debug_code_hook)
+
 
         # Neural Acceleration Profiler & Hook
         self.block_hits: dict[int, int] = {}
@@ -188,7 +192,7 @@ class M68K:
             self._pending_exception = None
             self._sync_to_unicorn()
             try:
-                self.uc.emu_start(self.pc, 0x000000, count=instr_budget)
+                self.uc.emu_start(self.pc, 0xFFFFFFFF, count=instr_budget)
                 self._sync_from_unicorn()
                 self.cycles += instr_budget * 8
             except UcError as e:
@@ -260,7 +264,7 @@ class M68K:
         instr_pc = (self.pc - 2) & 0xFFFFFFFF
         self.pc = instr_pc
         self._sync_to_unicorn()
-        self.uc.emu_start(instr_pc, 0x000000, count=1)
+        self.uc.emu_start(instr_pc, 0xFFFFFFFF, count=1)
         self._sync_from_unicorn()
 
         self.cycles += 8
@@ -283,3 +287,10 @@ class M68K:
     @staticmethod
     def _sign_extend16(v: int) -> int:
         return v - 0x10000 if (v & 0x8000) else v
+
+
+def _debug_code_hook(self, uc: Uc, address: int, size: int, user_data: Any) -> None:
+    if self._debug_steps < 15:
+        op = self.bus.read16(address)
+        print(f"  [TRACE {self._debug_steps:02d}] PC=0x{address:06X} op=0x{op:04X} D0=0x{uc.reg_read(UC_M68K_REG_D0):08X}")
+        self._debug_steps += 1
