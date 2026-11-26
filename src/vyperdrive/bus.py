@@ -47,11 +47,11 @@ class MegaDriveBus:
                 if self.pad1_th & 0x40:
                     # TH=1: 0 1 C B R L D U
                     return 0x40 | (s & 0x3F)
-            else:
-                # TH=0: 0 0 Start A 0 0 D U
-                start_bit = (s >> 2) & 0x20  # bit 7 -> bit 5
-                a_bit = (s >> 2) & 0x10      # bit 6 -> bit 4
-                return start_bit | a_bit | (s & 0x03)
+                else:
+                    # TH=0: 0 0 Start A 0 0 D U
+                    start_bit = (s >> 2) & 0x20  # bit 7 -> bit 5
+                    a_bit = (s >> 2) & 0x10      # bit 6 -> bit 4
+                    return start_bit | a_bit | (s & 0x03)
 
             return 0x00
 
