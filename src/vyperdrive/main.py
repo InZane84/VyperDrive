@@ -16,8 +16,14 @@ class MegaDriveEmulator:
         self.cpu = M68K(self.bus)
         self.cpu.reset()
 
+
         print(f"Loaded ROM: {rom_bytes[0x150:0x180].decode('ascii', errors='ignore').strip()}")
         print(f"Initial SP: 0x{self.cpu.a[7]:08X} | Initial PC: 0x{self.cpu.pc:08X}")
+
+        # Print boot instructions at Initial PC so we can see what it's polling
+        boot_words = [f"{self.bus.read16(self.cpu.pc + i*2):04X}" for i in range(16)]
+        print(f"Boot code @ 0x{self.cpu.pc:06X}: {' '.join(boot_words)}")
+
 
     def run_frame(self):
         CYCLES_PER_LINE = 488
@@ -77,6 +83,8 @@ if __name__ == "__main__":
                 print(
                     f"Frame {frame_num:04d} | PC: 0x{emu.cpu.pc:06X} | "
                     f"VRAM: {vram_used} B | CRAM: {cram_used} B | Frame Time: {dt:.2f} ms"
+                    f"D0: 0x{emu.cpu.d:08X} | SR: 0x{emu.cpu.sr:04X} | "
+                    f"VDP_ST: 0x{emu.vdp.status:04X} | VRAM: {vram_used} B"
                 )
             frame_num += 1
     finally:
