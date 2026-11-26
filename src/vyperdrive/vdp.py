@@ -117,14 +117,14 @@ class VDP:
         if code == 0x00:  # VRAM Read
             vaddr = addr & 0xFFFE
             val = (int(self.vram[vaddr]) << 8) | int(self.vram[vaddr + 1])
-        elif code == 0x04:  # VSRAM Read
-            vs_idx = (addr & 0x7E) >> 1
-            if vs_idx < len(self.vsram):
-                val = int(self.vsram[vs_idx])
-        elif code == 0x08:  # CRAM Read
-            c_idx = (addr & 0x7E) >> 1
-            if c_idx < len(self.cram):
-                val = int(self.cram[c_idx])
+        elif code == 0x04:  # VSRAM Read (Big-Endian 16-bit)
+            vs_addr = addr & 0x4E
+            if vs_addr + 1 < len(self.vsram):
+                val = (int(self.vsram[vs_addr]) << 8) | int(self.vsram[vs_addr + 1])
+        elif code == 0x08:  # CRAM Read (Big-Endian 16-bit)
+            c_addr = addr & 0x7E
+            if c_addr + 1 < len(self.cram):
+                val = (int(self.cram[c_addr]) << 8) | int(self.cram[c_addr + 1])
 
         self.address_reg = (self.address_reg + int(self.regs[15])) & 0xFFFF
         return val
@@ -264,6 +264,9 @@ class VDP:
             addr = (hscroll_base + sub_offset) & 0xFFFE
             h_val = ((int(self.vram[addr]) << 8) | int(self.vram[addr + 1])) & 0x03FF
             h_scroll = np.full(screen_h, h_val, dtype=np.int32)
+        elif hscroll_mode == 0x01:  # Invalid/first-8-lines H-scroll mode (used by Phantasy Star II)
+            addrs = (hscroll_base + ((lines & 7) * 4) + sub_offset) & 0xFFFE
+            h_scroll = ((self.vram[addrs].astype(np.int32) << 8) | self.vram[addrs + 1].astype(np.int32)) & 0x03FF
         elif hscroll_mode == 0x02:  # Per-8-pixel cell H-scroll
             addrs = (hscroll_base + ((lines & ~7) * 4) + sub_offset) & 0xFFFE
             h_scroll = ((self.vram[addrs].astype(np.int32) << 8) | self.vram[addrs + 1].astype(np.int32)) & 0x03FF
@@ -283,11 +286,7 @@ class VDP:
                 (self.vsram[v_addrs].astype(np.int32) << 8) | self.vsram[v_addrs + 1].astype(np.int32)
             ) & 0x07FF
 
-        # Compute source plane coordinates (note: Genesis H-scroll shifts plane RIGHT)
-        xs = np.arange(screen_w, dtype=np.int32)[None, :]
-        ys = lines[:, None]
-        src_x = (xs - h_scroll[:, None]) % plane_w_px
-        src_y = (ys + v_scroll[None, :]) % plane_h_px
+        
 
         # Compute source plane coordinates (note: Genesis H-scroll shifts plane RIGHT)
         xs = np.arange(screen_w, dtype=np.int32)[None, :]
