@@ -1,5 +1,6 @@
+import ctypes
 from typing import Any, Callable, Optional
-from unicorn import Uc, UC_ARCH_M68K, UC_MODE_BIG_ENDIAN, UC_HOOK_INTR, UC_HOOK_CODE
+from unicorn import Uc, UC_ARCH_M68K, UC_MODE_BIG_ENDIAN, UC_HOOK_INTR
 from unicorn.unicorn import UcError
 from unicorn.m68k_const import (
     UC_M68K_REG_D0, UC_M68K_REG_D1, UC_M68K_REG_D2, UC_M68K_REG_D3,
@@ -30,8 +31,6 @@ class M68K:
         self.sr: int = 0x2700  # Supervisor mode, IRQ mask = 7
         self.cycles: int = 0
 
-        
-
         # Neural Acceleration Profiler & Hook
         self.block_hits: dict[int, int] = {}
         self.neural_block_predictor: Optional[
@@ -45,45 +44,35 @@ class M68K:
         # Initialize Unicorn M68K fallback backend
         self.uc: Uc = Uc(UC_ARCH_M68K, UC_MODE_BIG_ENDIAN)
         self._map_memory_to_unicorn()
-        
 
+        # Hook M68K CPU exceptions (TRAP, Line-A, Line-F) so Unicorn dispatches via vector table
         self._pending_exception: Optional[int] = None
         self.uc.hook_add(UC_HOOK_INTR, self._on_cpu_exception)
-        self._slice_instr_count: int = 0
-        self._slice_instr_limit: int = 0
-        self.uc.hook_add(UC_HOOK_CODE, self._on_instruction_step)
 
     def _on_cpu_exception(self, uc: Uc, intno: int, user_data: Any) -> None:
-     """Captures M68K CPU exception vector number (TRAP, Line-A/F) when Unicorn halts."""
-     self._pending_exception = intno
-     uc.emu_stop()
-
-    def _on_instruction_step(self, uc: Uc, address: int, size: int, user_data: Any) -> None:
-        self._slice_instr_count += 1
-        if self._slice_instr_count >= self._slice_instr_limit:
-            uc.emu_stop()
-
-
+        """Captures M68K CPU exception vector number (TRAP, Line-A/F) when Unicorn halts."""
+        self._pending_exception = intno
+        uc.emu_stop()
 
     def _dispatch_m68k_exception(self, vector_num: int) -> None:
+        # Push PC and SR onto Supervisor Stack (A7)
         self.a[7] = (self.a[7] - 4) & 0xFFFFFFFF
         self.bus.write32(self.a[7], self.pc)
         self.a[7] = (self.a[7] - 2) & 0xFFFFFFFF
         self.bus.write16(self.a[7], self.sr)
+
         self.sr |= 0x2000
         vector_addr = (vector_num & 0xFF) * 4
         self.pc = self.bus.read32(vector_addr)
         self.cycles += 34
-        self._sync_to_unicorn()
-
+        self._sync_to_unicorn(sync_sr=True)
 
     def _map_memory_to_unicorn(self) -> None:
         # 1. Map 4 MB Cartridge ROM (0x000000 - 0x3FFFFF, Read + Exec = 5)
         self.uc.mem_map(0x000000, 0x400000, 5)
         self.uc.mem_write(0x000000, bytes(self.bus.rom[:0x400000]))
 
-
-        # MMIO Bridge for Z80, System I/O, and VDP (0xA00000 - 0xDFFFFF, 4 MB)
+        # 2. MMIO Bridge for Z80, System I/O, and VDP (0xA00000 - 0xDFFFFF, 4 MB)
         self.uc.mmio_map(
             0xA00000,
             0x400000,
@@ -93,9 +82,10 @@ class M68K:
             None,
         )
 
-        # 3. Map 64 KB Work RAM (0xFF0000 - 0xFFFFFF) + mirror at 0xE00000 (RWX = 7)
-        self.uc.mem_map(0xFF0000, 0x10000, 7)
-        self.uc.mem_map(0xE00000, 0x10000, 7)
+        # 3. Zero-copy map 64 KB Work RAM (0xFF0000 - 0xFFFFFF) + mirror at 0xE00000 (RWX = 7)
+        self._ram_ptr = self.bus.ram.ctypes.data_as(ctypes.c_void_p)
+        self.uc.mem_map_ptr(0xFF0000, 0x10000, 7, self._ram_ptr)
+        self.uc.mem_map_ptr(0xE00000, 0x10000, 7, self._ram_ptr)
 
     def _mmio_read_cb(self, uc: Uc, offset: int, size: int, user_data: Any) -> int:
         addr = 0xA00000 + offset
@@ -114,13 +104,13 @@ class M68K:
         else:
             self.bus.write32(addr, value)
 
-    def _sync_to_unicorn(self) -> None:
+    def _sync_to_unicorn(self, sync_sr: bool = False) -> None:
         for i in range(8):
             self.uc.reg_write(D_REGS[i], self.d[i] & 0xFFFFFFFF)
             self.uc.reg_write(A_REGS[i], self.a[i] & 0xFFFFFFFF)
         self.uc.reg_write(UC_M68K_REG_PC, self.pc & 0xFFFFFFFF)
-        self.uc.reg_write(UC_M68K_REG_SR, self.sr & 0xFFFF)
-        self.uc.mem_write(0xFF0000, bytes(self.bus.ram))
+        if sync_sr:
+            self.uc.reg_write(UC_M68K_REG_SR, self.sr & 0xFFFF)
 
     def _sync_from_unicorn(self) -> None:
         for i in range(8):
@@ -128,7 +118,6 @@ class M68K:
             self.a[i] = int(self.uc.reg_read(A_REGS[i])) & 0xFFFFFFFF
         self.pc = int(self.uc.reg_read(UC_M68K_REG_PC)) & 0xFFFFFFFF
         self.sr = int(self.uc.reg_read(UC_M68K_REG_SR)) & 0xFFFF
-        self.bus.ram[:] = self.uc.mem_read(0xFF0000, 0x10000)
 
     def reset(self) -> None:
         # M68K Reset Vector: Longword 0 = Initial SSP, Longword 1 = Initial PC
@@ -136,7 +125,7 @@ class M68K:
         self.pc = self.bus.read32(0x000004)
         self.sr = 0x2700
         self.cycles = 0
-        self._sync_to_unicorn()
+        self._sync_to_unicorn(sync_sr=True)
 
     def trigger_interrupt(self, level: int) -> None:
         """Triggers hardware IRQ (Level 4 = H-Blank, Level 6 = V-Blank)."""
@@ -155,7 +144,7 @@ class M68K:
         vector_addr = (24 + level) * 4
         self.pc = self.bus.read32(vector_addr)
         self.cycles += 44
-        self._sync_to_unicorn()
+        self._sync_to_unicorn(sync_sr=True)
 
     def step_block_or_instruction(self) -> int:
         """
@@ -173,7 +162,7 @@ class M68K:
                 # Apply predicted register/PC/RAM state if confidence >= 99.99%
                 self.d, self.a, self.sr, self.pc, consumed_cycles = result
                 self.cycles += consumed_cycles
-                self._sync_to_unicorn()
+                self._sync_to_unicorn(sync_sr=True)
                 return consumed_cycles
 
         # Fallback: Pure-Python Instruction Decode & Execute
@@ -194,20 +183,16 @@ class M68K:
                 if result is not None:
                     self.d, self.a, self.sr, self.pc, consumed_cycles = result
                     self.cycles += consumed_cycles
-                    self._sync_to_unicorn()
+                    self._sync_to_unicorn(sync_sr=True)
                     continue
 
             # 2. Batch-execute remaining scanline cycles in Unicorn C-engine
-            remaining_cycles = target_cycles - self.cycles
-            instr_budget = max(1, remaining_cycles // 8)
             self._pending_exception = None
-            self._slice_instr_count = 0
-            self._slice_instr_limit = instr_budget
-            self._sync_to_unicorn()
+            self._sync_to_unicorn(sync_sr=False)
             try:
-                self.uc.emu_start(self.pc, 0xFFFFFFFF)
+                self.uc.emu_start(self.pc, 0xFFFFFFFF, timeout=200)
                 self._sync_from_unicorn()
-                self.cycles += max(1, self._slice_instr_count) * 8
+                self.cycles = target_cycles
             except UcError as e:
                 self._sync_from_unicorn()
                 if self._pending_exception is not None:
@@ -276,8 +261,8 @@ class M68K:
         # Unimplemented opcode fallback: rewind PC by 2 bytes and execute 1 instruction in Unicorn
         instr_pc = (self.pc - 2) & 0xFFFFFFFF
         self.pc = instr_pc
-        self._sync_to_unicorn()
-        self.uc.emu_start(instr_pc, 0xFFFFFFFF, count=1)
+        self._sync_to_unicorn(sync_sr=False)
+        self.uc.emu_start(instr_pc, 0xFFFFFFFF, timeout=200)
         self._sync_from_unicorn()
 
         self.cycles += 8
@@ -300,5 +285,3 @@ class M68K:
     @staticmethod
     def _sign_extend16(v: int) -> int:
         return v - 0x10000 if (v & 0x8000) else v
-
-
