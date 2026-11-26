@@ -278,7 +278,7 @@ class M68K:
                 break
             # 3. Batch-execute remaining scanline cycles in Unicorn C-engine
             self._pending_exception = None
-            self._sync_to_unicorn(sync_sr=True)
+            self._sync_to_unicorn(sync_sr=False)
             try:
                 self.uc.emu_start(self.pc, 0xFFFFFFFF, timeout=0, count=95)
                 self._sync_from_unicorn()
