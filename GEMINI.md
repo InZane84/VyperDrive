@@ -9,18 +9,20 @@
   - `pysdl2` & `pysdl2-dll`: Window creation, rendering, audio output, and input handling.
 
 ## Project Structure
-- `src/vyperdrive/` - Main package source code (entry point: `vyperdrive:main`).
-  - `bus.py` - M68K 24-bit memory map, MMIO routing, and `read8`/`read16`/`read32` & `write8`/`write16`/`write32` handlers.
+- `src/vyperdrive/` - Main emulator package source code:
+  - `__init__.py` - Package initialization and entry point exports.
+  - `main.py` - CLI argument parsing (ROM file loading), main emulation loop, and subsystem orchestration.
+  - `m68k.py` - Unicorn Engine M68K CPU initialization, register state, interrupt hooks (`UC_HOOK_INTR`), and memory fault hooks.
+  - `bus.py` - M68K 24-bit memory map, SRAM mapping, Z80/YM2612 address space stubs, MMIO routing, and `read8`/`read16`/`read32` & `write8`/`write16`/`write32` handlers.
   - `vdp.py` - Video Display Processor (registers, DMA, VRAM/CRAM/VSRAM, 4bpp tile decoding, scanline/frame rendering).
-- `tests/` - Unit tests and hardware/instruction validation suites.
+  - `display.py` - PySDL2 window management, framebuffer presentation, and host input handling.
 - `pyproject.toml` - Project dependencies and `uv_build` configuration.
 
 ## Build, Run & Test Commands
 Always execute Python commands inside the `uv`-managed environment:
 - **Install / sync dependencies:** `uv sync`
 - **Add a dependency:** `uv add <package>`
-- **Run the emulator:** uv run python -m vyperdrive.main "<path/to/rom>"` (e.g., `uv run python -m vyperdrive.main ~/emu/"Columns 3 (U).md"`)
-- **Run tests:** `uv run pytest` (if pytest is installed) or `uv run python -m unittest`
+- **Run the emulator:** `uv run python -m vyperdrive.main "<path/to/rom>"` (e.g., `uv run python -m vyperdrive.main ~/emu/"Columns 3 (U).md"`)
 
 ## Mega Drive Hardware & Emulation Conventions
 - **Endianness:** The Motorola 68000 and VDP are strictly **Big-Endian** (`>`), whereas the host Linux x86_64 architecture is Little-Endian. Always enforce explicit big-endian byte ordering (`int.from_bytes(..., "big")`, `struct.pack(">...")`, or NumPy `>u2`/`>u4` dtypes) on bus reads/writes and VRAM transfers.
@@ -34,5 +36,5 @@ Always execute Python commands inside the `uv`-managed environment:
 ## Coding & Workflow Rules
 - **Python 3.14 Style:** Use modern type hints (`list[int]`, `dict[str, Any]`, `X | None`) and clean, readable modular design.
 - **No Unapproved Dependencies:** Do not modify `pyproject.toml` or `uv.lock` without asking first.
-- **ROM & Binary Hygiene:** Never commit commercial ROM binaries or large memory dumps. Keep test fixtures synthetic or minimal.
-- **Verification:** When modifying `bus.py`, `vdp.py`, or CPU hooks, verify bitmasks, address mirroring (e.g., 24-bit M68K address masking `& 0xFFFFFF`), and endianness edge cases.
+- **ROM & Binary Hygiene:** Never commit commercial ROM binaries or large memory dumps.
+- **Verification:** When modifying `bus.py`, `vdp.py`, or `m68k.py`, verify bitmasks, address mirroring (e.g., 24-bit M68K address masking `& 0xFFFFFF`), and endianness edge cases.
