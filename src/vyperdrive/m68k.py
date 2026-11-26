@@ -38,6 +38,10 @@ class M68K:
         # 8 Data Registers (D0-D7) & 8 Address Registers (A0-A7, A7 = SP)
         self.d: list[int] = [0] * 8
         self.a: list[int] = [0] * 8
+
+        self.ssp: int = 0
+        self.usp: int = 0
+
         self.pc: int = 0
         self.sr: int = 0x2700  # Supervisor mode, IRQ mask = 7
         self.cycles: int = 0
@@ -208,10 +212,17 @@ class M68K:
             self.a[7] = 0x00FF0000 | (self.a[7] & 0xFFFF)
         self.pc = self.uc.reg_read(UC_M68K_REG_PC) & 0xFFFFFFFF
         self.sr = self.uc.reg_read(UC_M68K_REG_SR) & 0xFFFF
+        if self.sr & 0x2000:
+            self.ssp = self.a[7]
+        else:
+            self.usp = self.a[7]
 
     def reset(self) -> None:
-        # M68K Reset Vector: Longword 0 = Initial SSP, Longword 1 = Initial PC
+        self.d = [0] * 8
+        self.a = [0] * 8
         self.a[7] = self.bus.read32(0x000000)
+        self.ssp = self.a[7]
+        self.usp = 0
         self.pc = self.bus.read32(0x000004)
         self.sr = 0x2700
         self.cycles = 0
@@ -223,11 +234,17 @@ class M68K:
         if level <= current_mask and level != 7:
             return
 
+        # If currently in User Mode (S=0), save USP and switch A7 to SSP
+        if (self.sr & 0x2000) == 0:
+            self.usp = self.a[7]
+            self.a[7] = self.ssp
+
         # Push PC and SR onto Supervisor Stack (A7)
         self.a[7] = (self.a[7] - 4) & 0xFFFFFFFF
         self.bus.write32(self.a[7], self.pc)
         self.a[7] = (self.a[7] - 2) & 0xFFFFFFFF
         self.bus.write16(self.a[7], self.sr)
+        self.ssp = self.a[7]
 
         # Update SR interrupt mask and jump to Autovector (24 + level) * 4
         self.sr = (self.sr & 0xF8FF) | (level << 8) | 0x2000
@@ -280,11 +297,14 @@ class M68K:
             # Handle privileged RTE (0x4E73) and STOP (0x4E72) cleanly before entering Unicorn
             # 2. Handle M68K Supervisor RTE (0x4E73) and STOP (0x4E72) cleanly in Python
             op = self.bus.read16(self.pc)
-            if op == 0x4E73:  # RTE: pop SR and PC from Supervisor Stack (A7)
-                self.sr = self.bus.read16(self.a[7])
-                self.a[7] = (self.a[7] + 2) & 0xFFFFFFFF
-                self.pc = self.bus.read32(self.a[7])
-                self.a[7] = (self.a[7] + 4) & 0xFFFFFFFF
+            if op == 0x4E73:  # RTE: pop SR and PC from Supervisor Stack (SSP)
+                new_sr = self.bus.read16(self.a[7])
+                self.pc = self.bus.read32(self.a[7] + 2) & 0xFFFFFF
+                self.a[7] = (self.a[7] + 6) & 0xFFFFFFFF
+                self.ssp = self.a[7]
+                self.sr = new_sr
+                if (self.sr & 0x2000) == 0:
+                    self.a[7] = self.usp
                 self.cycles += 20
                 self._sync_to_unicorn(sync_sr=True)
                 continue
@@ -298,22 +318,29 @@ class M68K:
             self._pending_exception = None
             self._sync_to_unicorn(sync_sr=True)
             try:
-                self.uc.emu_start(self.pc, 0xFFFFFFFF, timeout=0, count=95)
+                self.uc.emu_start(self.pc, 0xFFFFFFFF, timeout=0, count=48)
                 self._sync_from_unicorn()
                 self.cycles = target_cycles
             except UcError as e:
                 self._sync_from_unicorn()
                 halted_op = self.bus.read16(self.pc)
                 if halted_op == 0x4E73:  # RTE (Return from Exception)
-                    self.sr = self.bus.read16(self.a[7]) | 0x2000
+                    new_sr = self.bus.read16(self.a[7])
                     self.pc = self.bus.read32(self.a[7] + 2) & 0xFFFFFF
                     self.a[7] = (self.a[7] + 6) & 0xFFFFFFFF
+                    self.ssp = self.a[7]
+                    self.sr = new_sr
+                    if (self.sr & 0x2000) == 0:
+                        self.a[7] = self.usp
                     self._sync_to_unicorn(sync_sr=True)
                     self.cycles = target_cycles
                     return
                 if halted_op == 0x4E72:  # STOP #imm
-                    self.sr = self.bus.read16(self.pc + 2) | 0x2000
+                    self.sr = self.bus.read16(self.pc + 2)
                     self.pc = (self.pc + 4) & 0xFFFFFF
+                    if (self.sr & 0x2000) == 0:
+                        self.ssp = self.a[7]
+                        self.a[7] = self.usp
                     self._sync_to_unicorn(sync_sr=True)
                     self.cycles = target_cycles
                     return
