@@ -42,17 +42,18 @@ class MegaDriveEmulator:
             if self.vdp.regs[0] & 0x10:
                 self.cpu.trigger_interrupt(4)
 
-        # 2. Enter V-Blank (Scanline 224)
+        # 2. Enter V-Blank (Scanline 224) - expose V-Blank status bit (0x0008) for 1 scanline before IRQ
+        self.vdp.v_counter = 224
+        self.vdp.enter_vblank()
+        target_cycles = self.cpu.cycles + CYCLES_PER_LINE
+        self.cpu.step_slice(target_cycles)
 
-        self.vdp.enter_vblank
-        # Set V-Blank flag
-        #self.vdp.status |= 0x0080  
         # V-Blank IRQ (Level 6) if enabled in VDP Reg 1 (bit 5)
         if self.vdp.regs[1] & 0x20:
             self.cpu.trigger_interrupt(6)
 
-        # 3. V-Blank Period (Scanlines 224 - 261)
-        for line in range(224, 262):
+        # 3. Remaining V-Blank Period (Scanlines 225 - 261)
+        for line in range(225, 262):
             self.vdp.v_counter = line
             target_cycles = self.cpu.cycles + CYCLES_PER_LINE
             self.cpu.step_slice(target_cycles)
