@@ -30,8 +30,7 @@ class M68K:
         self.sr: int = 0x2700  # Supervisor mode, IRQ mask = 7
         self.cycles: int = 0
 
-        self._debug_steps = 0
-
+        
 
         # Neural Acceleration Profiler & Hook
         self.block_hits: dict[int, int] = {}
@@ -50,18 +49,20 @@ class M68K:
 
         self._pending_exception: Optional[int] = None
         self.uc.hook_add(UC_HOOK_INTR, self._on_cpu_exception)
+        self._slice_instr_count: int = 0
+        self._slice_instr_limit: int = 0
+        self.uc.hook_add(UC_HOOK_CODE, self._on_instruction_step)
 
     def _on_cpu_exception(self, uc: Uc, intno: int, user_data: Any) -> None:
      """Captures M68K CPU exception vector number (TRAP, Line-A/F) when Unicorn halts."""
      self._pending_exception = intno
      uc.emu_stop()
 
-    def _debug_code_hook(self, uc: Uc, address: int, size: int, user_data: Any) -> None:
-        if self._debug_steps < 15:
-            op = self.bus.read16(address)
-            d0 = int(uc.reg_read(UC_M68K_REG_D0))
-            print(f"  [TRACE {self._debug_steps:02d}] PC=0x{address:06X} op=0x{op:04X} D0=0x{uc.reg_read(UC_M68K_REG_D0):08X}")
-            self._debug_steps += 1
+     def _on_instruction_step(self, uc: Uc, address: int, size: int, user_data: Any) -> None:
+        self._slice_instr_count += 1
+        if self._slice_instr_count >= self._slice_instr_limit:
+            uc.emu_stop()
+
 
 
     def _dispatch_m68k_exception(self, vector_num: int) -> None:
@@ -200,11 +201,13 @@ class M68K:
             remaining_cycles = target_cycles - self.cycles
             instr_budget = max(1, remaining_cycles // 8)
             self._pending_exception = None
+            self._slice_instr_count = 0
+            self._slice_instr_limit = instr_budget
             self._sync_to_unicorn()
             try:
-                self.uc.emu_start(self.pc, 0xFFFFFFFF, count=instr_budget)
+                self.uc.emu_start(self.pc, 0xFFFFFFFF)
                 self._sync_from_unicorn()
-                self.cycles += instr_budget * 8
+                self.cycles += max(1, self._slice_instr_count) * 8
             except UcError as e:
                 self._sync_from_unicorn()
                 if self._pending_exception is not None:
