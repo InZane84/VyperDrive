@@ -11,6 +11,8 @@ class VDP:
         self.regs = np.zeros(24, dtype=np.uint8)  # 24 VDP Control Registers
 
         self.v_counter: int = 0
+        self._h_counter: int = 0
+
 
         # Internal VDP control port state
         self.control_latch = False
@@ -29,8 +31,9 @@ class VDP:
 
 
     def read_hv(self) -> int:
-        # Upper byte = V-counter (scanline 0-255), Lower byte = H-counter
-        return ((self.v_counter & 0xFF) << 8) | 0x00
+        self._h_counter = (self._h_counter + 37) & 0xFF
+        return ((self.v_counter & 0xFF) << 8) | self._h_counter
+
 
 
     def read_control(self) -> int:
