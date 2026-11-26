@@ -33,14 +33,18 @@ class MegaDriveEmulator:
 
 
         # 1. Active Display (Scanlines 0 - 223)
+        h_counter = int(self.vdp.regs[10])
         for line in range(224):
             self.vdp.v_counter = line
             target_cycles = self.cpu.cycles + CYCLES_PER_LINE
             self.cpu.step_slice(target_cycles)
 
-            # H-Blank IRQ (Level 4) if enabled in VDP Reg 0 (bit 4)
-            if self.vdp.regs[0] & 0x10:
-                self.cpu.trigger_interrupt(4)
+            h_counter -= 1
+            if h_counter < 0:
+                h_counter = int(self.vdp.regs[10])
+                # H-Blank IRQ (Level 4) if enabled in VDP Reg 0 (bit 4)
+                if self.vdp.regs[0] & 0x10:
+                    self.cpu.trigger_interrupt(4)
 
         # 2. Enter V-Blank (Scanline 224) - expose V-Blank status bit (0x0008) for 1 scanline before IRQ
         self.vdp.v_counter = 224
