@@ -205,7 +205,7 @@ class VDP:
         Returns (pixel_indices_0_to_63, priority_mask_bool).
         """
         # Reg 16: Plane Size (bits 1-0 = Width, bits 5-4 = Height: 0=32, 1=64, 3=128 tiles)
-        reg16 = int(self.regs)
+        reg16 = int(self.regs[16])
         size_map = (32, 64, 32, 128)
         plane_w_tiles = size_map[reg16 & 0x03]
         plane_h_tiles = size_map[(reg16 >> 4) & 0x03]
@@ -229,8 +229,8 @@ class VDP:
             nt_words = nt_bytes.reshape(plane_h_tiles, plane_w_tiles)
 
         # Horizontal Scroll Table base (Reg 13 * 0x400) & Mode (Reg 11 bits 1-0)
-        hscroll_base = (int(self.regs) & 0x3F) << 10
-        hscroll_mode = int(self.regs) & 0x03
+        hscroll_base = (int(self.regs[13]) & 0x3F) << 10
+        hscroll_mode = int(self.regs[11]) & 0x03
         sub_offset = 2 if is_plane_b else 0
 
         lines = np.arange(screen_h, dtype=np.int32)
@@ -281,7 +281,7 @@ class VDP:
         screen_h: int,
     ) -> tuple[np.ndarray, np.ndarray]:
         """Renders Sprite Attribute Table (Reg 5 * 0x200) into (cram_idx, priority_mask)."""
-        sat_base = (int(self.regs) & 0x7F) << 9
+        sat_base = (int(self.regs[5]) & 0x7F) << 9
         max_sprites = 80 if screen_w == 320 else 64
 
         spr_cram = np.zeros((screen_h, screen_w), dtype=np.uint8)
@@ -355,23 +355,23 @@ class VDP:
             )
 
         palette = self._decode_cram_palette()
-        bg_cram_idx = int(self.regs) & 0x3F
+        bg_cram_idx = int(self.regs[7]) & 0x3F
 
         # Display Enable check (Reg 1 bit 6)
-        if not (int(self.regs) & 0x40):
+        if not (int(self.regs[1]) & 0x40):
             frame = np.empty((224, 320, 3), dtype=np.uint8)
             frame[:, :] = palette[bg_cram_idx]
             return frame
 
         # H40 (320px) vs H32 (256px) mode from Reg 12 bit 0
-        screen_w = 320 if (int(self.regs) & 0x01) else 256
+        screen_w = 320 if (int(self.regs[12]) & 0x01) else 256
         screen_h = 224
 
         tiles = self._decode_all_tiles()
 
         # Plane A Name Table (Reg 2 bits 5-3 << 10), Plane B Name Table (Reg 4 bits 2-0 << 13)
-        plane_a_addr = (int(self.regs) & 0x38) << 10
-        plane_b_addr = (int(self.regs) & 0x07) << 13
+        plane_a_addr = (int(self.regs[2]) & 0x38) << 10
+        plane_b_addr = (int(self.regs[4]) & 0x07) << 13
 
         pb_cram, pb_prio = self._render_plane(plane_b_addr, tiles, True, screen_w, screen_h)
         pa_cram, pa_prio = self._render_plane(plane_a_addr, tiles, False, screen_w, screen_h)
