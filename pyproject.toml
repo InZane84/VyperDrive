@@ -1,7 +1,7 @@
 [project]
 name = "vyperdrive"
 version = "0.1.0"
-description = "Add your description here"
+description = "A SEGA MegaDrive Emulator"
 readme = "README.md"
 authors = [
     { name = "InZane84", email = "dzcarroll@gmail.com" }
