@@ -29,8 +29,10 @@ class MegaDriveBus:
         if addr < 0x400000:
             return int(self.rom[addr])
 
-        # 0xA00000 - 0xA0FFFF: Z80 Address Space
+        # 0xA00000 - 0xA0FFFF: Z80 Address Space & YM2612 FM Synth
         if 0xA00000 <= addr <= 0xA0FFFF:
+            if 0xA04000 <= addr <= 0xA04003:
+                return 0x00  # YM2612 Status: Bit 7 = 0 (Not Busy)
             return int(self.z80_ram[addr & 0x1FFF])
 
         # 0xA10000 - 0xA1001F: System I/O & Joypads

@@ -218,6 +218,22 @@ class M68K:
                     continue
 
             # 2. Batch-execute remaining scanline cycles in Unicorn C-engine
+            # 2. Handle M68K Supervisor RTE (0x4E73) and STOP (0x4E72) cleanly in Python
+            op = self.bus.read16(self.pc)
+            if op == 0x4E73:  # RTE: pop SR and PC from Supervisor Stack (A7)
+                self.sr = self.bus.read16(self.a[7])
+                self.a[7] = (self.a[7] + 2) & 0xFFFFFFFF
+                self.pc = self.bus.read32(self.a[7])
+                self.a[7] = (self.a[7] + 4) & 0xFFFFFFFF
+                self.cycles += 20
+                self._sync_to_unicorn(sync_sr=True)
+                continue
+            if op == 0x4E72:  # STOP #<imm>: load SR and halt until next IRQ
+                self.sr = self.bus.read16((self.pc + 2) & 0xFFFFFFFF)
+                self.pc = (self.pc + 4) & 0xFFFFFFFF
+                self.cycles = target_cycles
+                self._sync_to_unicorn(sync_sr=True)
+                break
             self._pending_exception = None
             self._sync_to_unicorn(sync_sr=False)
             try:
