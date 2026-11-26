@@ -48,19 +48,29 @@ class MegaDriveEmulator:
 
 
 if __name__ == "__main__":
+    import numpy as np
+    from vyperdrive.display import VyperDisplay
     if len(sys.argv) < 2:
         print("Usage: python main.py <path_to_rom.bin>")
         sys.exit(1)
 
     emu = MegaDriveEmulator(sys.argv[1])
-    for frame_num in range(60):
-        t0 = time.perf_counter()
-        frame = emu.run_frame()
-        dt = (time.perf_counter() - t0) * 1000
-        if frame_num % 30 == 0 or frame_num == 119:
-            vram_used = np.count_nonzero(emu.vdp.vram)
-            cram_used = np.count_nonzero(emu.vdp.cram)
-            print(
-                f"Frame {frame_num:03d} | PC: 0x{emu.cpu.pc:06X} | "
-                f"VRAM bytes: {vram_used} | CRAM bytes: {cram_used} | Time: {dt:.2f} ms"
-            )
+    display = VyperDisplay()
+    frame_num = 0
+    try:
+        while display.poll_events(emu.bus):
+            t0 = time.perf_counter()
+            frame = emu.run_frame()
+            display.update(frame, emu.vdp.vram, emu.vdp.cram)
+            dt = (time.perf_counter() - t0) * 1000
+
+            if frame_num % 60 == 0:
+                vram_used = np.count_nonzero(emu.vdp.vram)
+                cram_used = np.count_nonzero(emu.vdp.cram)
+                print(
+                    f"Frame {frame_num:04d} | PC: 0x{emu.cpu.pc:06X} | "
+                    f"VRAM: {vram_used} B | CRAM: {cram_used} B | Frame Time: {dt:.2f} ms"
+                )
+            frame_num += 1
+    finally:
+        display.close()
