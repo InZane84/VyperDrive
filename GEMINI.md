@@ -35,7 +35,7 @@ Always execute Python commands inside the `uv`-managed environment:
 
 ## Authoritative Hardware References
 - **VDP Specification:** Before proposing or editing VDP registers, control/data port behavior, DMA transfers, nametables, scroll tables, or sprite attributes, read `docs/vdp_quickref.md` and cross-check every bitmask and quirk against it.
-- NEVER edit, modify, or delete any fiels inside docs/! They are read-only
+- NEVER edit, modify, or delete any files inside docs/! They are read-only
 hardware references!
 
 ## Coding & Workflow Rules
@@ -43,4 +43,7 @@ hardware references!
 - **No Unapproved Dependencies:** Do not modify `pyproject.toml` or `uv.lock` without asking first.
 - **ROM & Binary Hygiene:** Never commit commercial ROM binaries or large memory dumps.
 - **Verification:** When modifying `bus.py`, `vdp.py`, or `m68k.py`, verify bitmasks, address mirroring (e.g., 24-bit M68K address masking `& 0xFFFFFF`), and endianness edge cases.
-- **DO NOT run pytest unless explicity asked.
+- **DO NOT run pytest unless explicitlyy asked.
+- **Never invent code:** Only reference code that exists in files you have
+read this turn. If you haven't read a file, use the read tool first. If the
+file isn't in context, say so instead of guess what it contains!
