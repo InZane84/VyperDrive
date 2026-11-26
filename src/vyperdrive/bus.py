@@ -40,11 +40,13 @@ class MegaDriveBus:
                 return 0xA0  # Overseas (US/EU), NTSC, no expansion
             if reg in (0x02, 0x03):
                 return self.pad1_state
-            return 0xFF
+            return 0x00
 
-        # 0xA11100: Z80 Bus Request Status
-        if addr == 0xA11100:
-            return 0x00 if self.z80_bus_req else 0x01
+        # 0xA11100 - 0xA11101: Z80 Bus Request Status
+        if addr in (0xA11100, 0xA11101):
+            if addr == 0xA11100:
+                return 0x00 if self.z80_bus_req else 0x01
+            return 0x00
 
         # 0xE00000 - 0xFFFFFF: 68K Work RAM (mirrored every 64 KB)
         if addr >= 0xE00000:

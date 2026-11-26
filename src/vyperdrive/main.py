@@ -83,7 +83,7 @@ if __name__ == "__main__":
                 print(
                     f"Frame {frame_num:04d} | PC: 0x{emu.cpu.pc:06X} | "
                     f"VRAM: {vram_used} B | CRAM: {cram_used} B | Frame Time: {dt:.2f} ms"
-                    f"D0: 0x{emu.cpu.d:08X} | SR: 0x{emu.cpu.sr:04X} | "
+                    f"D0: 0x{emu.cpu.d[0]:08X} | SR: 0x{emu.cpu.sr:04X} | "
                     f"VDP_ST: 0x{emu.vdp.status:04X} | VRAM: {vram_used} B"
                 )
             frame_num += 1
