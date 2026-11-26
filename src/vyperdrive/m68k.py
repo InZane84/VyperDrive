@@ -69,20 +69,24 @@ class M68K:
         self._sync_to_unicorn(sync_sr=True)
 
     def _map_memory_to_unicorn(self) -> None:
-        # 1. Map 4 MB Cartridge ROM (0x000000 - 0x3FFFFF, Read + Exec = 5)
-        self.uc.mem_map(0x000000, 0x400000, 5)
-        self.uc.mem_write(0x000000, bytes(self.bus.rom[:0x400000]))
+        # 1. Map actual Cartridge ROM size (aligned to 64 KB, Read + Exec = 5)
+        rom_mapped_size = min(0x400000, (len(self.bus.rom) + 0xFFFF) & ~0xFFFF)
+        if rom_mapped_size > 0:
+            self.uc.mem_map(0x000000, rom_mapped_size, 5)
+            self.uc.mem_write(0x000000, bytes(self.bus.rom[:rom_mapped_size]))
 
-        # 2. MMIO Bridge for SRAM/Unused (0x400000 - 0x9FFFFF) & Z80/IO/VDP (0xA00000 - 0xDFFFFF)
-        self.uc.mmio_map(
-            0x400000,
-            0x600000,
-            self._sram_read_cb,
-            None,
-            self._sram_write_cb,
-            None,
-        )
-        
+        # 2. MMIO Bridge for Cartridge SRAM/Unused (rom_mapped_size - 0x9FFFFF) & Z80/IO/VDP (0xA00000 - 0xDFFFFF)
+        self._sram_base = rom_mapped_size
+        if self._sram_base < 0xA00000:
+            self.uc.mmio_map(
+                self._sram_base,
+                0xA00000 - self._sram_base,
+                self._sram_read_cb,
+                None,
+                self._sram_write_cb,
+                None,
+            )
+
         self.uc.mmio_map(
             0xA00000,
             0x400000,
@@ -92,17 +96,15 @@ class M68K:
             None,
         )
 
-        # 3. Zero-copy map 64 KB Work RAM (0xFF0000 - 0xFFFFFF) + mirror at 0xE00000 (RWX = 7)
+        # 3. Zero-copy map 64 KB Work RAM across 0xE00000 - 0xFFFFFF & 0xFFE00000 - 0xFFFFFFFF (RWX = 7)
         self._ram_ptr = self.bus.ram.ctypes.data_as(ctypes.c_void_p)
-        #self.uc.mem_map_ptr(0xFF0000, 0x10000, 7, self._ram_ptr)
-        #self.uc.mem_map_ptr(0xE00000, 0x10000, 7, self._ram_ptr)
         for mirror_base in range(0xE00000, 0x1000000, 0x10000):
             self.uc.mem_map_ptr(mirror_base, 0x10000, 7, self._ram_ptr)
         for mirror_base in range(0xFFE00000, 0x100000000, 0x10000):
             self.uc.mem_map_ptr(mirror_base, 0x10000, 7, self._ram_ptr)
 
     def _sram_read_cb(self, uc: Uc, offset: int, size: int, user_data: Any) -> int:
-        addr = 0x400000 + offset
+        addr = self._sram_base + offset
         if size == 1:
             return self.bus.read8(addr)
         if size == 2:
@@ -110,7 +112,7 @@ class M68K:
         return self.bus.read32(addr)
 
     def _sram_write_cb(self, uc: Uc, offset: int, size: int, value: int, user_data: Any) -> None:
-        addr = 0x400000 + offset
+        addr = self._sram_base + offset
         if size == 1:
             self.bus.write8(addr, value)
         elif size == 2:
