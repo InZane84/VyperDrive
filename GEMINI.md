@@ -35,6 +35,8 @@ Always execute Python commands inside the `uv`-managed environment:
 
 ## Authoritative Hardware References
 - **VDP Specification:** Before proposing or editing VDP registers, control/data port behavior, DMA transfers, nametables, scroll tables, or sprite attributes, read `docs/vdp_quickref.md` and cross-check every bitmask and quirk against it.
+- NEVER edit, modify, or delete any fiels inside docs/! They are read-only
+hardware references!
 
 ## Coding & Workflow Rules
 - **Python 3.14 Style:** Use modern type hints (`list[int]`, `dict[str, Any]`, `X | None`) and clean, readable modular design.
