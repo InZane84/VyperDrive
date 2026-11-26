@@ -32,7 +32,6 @@ class M68K:
         self.cycles: int = 0
 
         self._debug_steps = 0
-        self.uc.hook_add(UC_HOOK_CODE, self._debug_code_hook)
 
 
         # Neural Acceleration Profiler & Hook
@@ -48,6 +47,8 @@ class M68K:
         # Initialize Unicorn M68K fallback backend
         self.uc: Uc = Uc(UC_ARCH_M68K, UC_MODE_BIG_ENDIAN)
         self._map_memory_to_unicorn()
+        self.uc.hook_add(UC_HOOK_CODE, self._debug_code_hook)
+
         self._pending_exception: Optional[int] = None
         self.uc.hook_add(UC_HOOK_INTR, self._on_cpu_exception)
 
