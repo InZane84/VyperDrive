@@ -25,6 +25,9 @@ class VDP:
         # Neural hook: attach your PyTorch/ONNX VDP model here later
         self.neural_renderer = None
 
+        
+
+
     def read_hv(self) -> int:
         # Upper byte = V-counter (scanline 0-255), Lower byte = H-counter
         return ((self.v_counter & 0xFF) << 8) | 0x00

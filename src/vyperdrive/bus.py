@@ -21,6 +21,7 @@ class MegaDriveBus:
 
         # Controller state (Active Low: 1 = unpressed, 0 = pressed)
         self.pad1_state = 0xFF
+        self.pad1_th: int = 0x40
 
     def read8(self, addr: int) -> int:
         addr &= 0xFFFFFF  # 24-bit address bus
@@ -41,7 +42,17 @@ class MegaDriveBus:
             if reg in (0x00, 0x01):
                 return 0xA0  # Overseas (US/EU), NTSC, no expansion
             if reg in (0x02, 0x03):
-                return self.pad1_state
+                # Bit 0=Up, 1=Down, 2=Left, 3=Right, 4=B, 5=C, 6=A, 7=Start (active-low)
+                s = self.pad1_state
+                if self.pad1_th & 0x40:
+                    # TH=1: 0 1 C B R L D U
+                    return 0x40 | (s & 0x3F)
+            else:
+                # TH=0: 0 0 Start A 0 0 D U
+                start_bit = (s >> 2) & 0x20  # bit 7 -> bit 5
+                a_bit = (s >> 2) & 0x10      # bit 6 -> bit 4
+                return start_bit | a_bit | (s & 0x03)
+
             return 0x00
 
         # 0xA11100 - 0xA11101: Z80 Bus Request Status
@@ -74,6 +85,9 @@ class MegaDriveBus:
 
         if 0xA00000 <= addr <= 0xA0FFFF:
             self.z80_ram[addr & 0x1FFF] = val
+        elif 0xA10000 <= addr <= 0xA1001F:
+            if (addr & 0x1F) in (0x02, 0x03):
+                self.pad1_th = val & 0x40
         elif addr == 0xA11100:
             self.z80_bus_req = val & 0x01
         elif addr == 0xA11200:
