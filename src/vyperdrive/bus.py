@@ -100,12 +100,15 @@ class MegaDriveBus:
         addr &= 0xFFFFFF
         if 0xC00000 <= addr <= 0xC0001F:
             port = addr & 0x1E
+            if port in (0x00, 0x02):
+                return self.vdp.read_data()
             if port in (0x04, 0x06):
                 return self.vdp.read_control()
             if 0x08 <= port <= 0x0E:
                 return self.vdp.read_hv()
             return 0x0000
         return (self.read8(addr) << 8) | self.read8(addr + 1)
+
 
     def write16(self, addr: int, val: int):
         addr &= 0xFFFFFF

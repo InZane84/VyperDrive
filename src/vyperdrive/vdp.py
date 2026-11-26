@@ -108,6 +108,28 @@ class VDP:
             self.dma_fill_pending = False
             self._execute_dma_fill(value)
 
+    def read_data(self) -> int:
+        self.control_latch = False
+        code = self.control_code & 0x0F
+        addr = self.address_reg & 0xFFFF
+        val = 0
+
+        if code == 0x00:  # VRAM Read
+            vaddr = addr & 0xFFFE
+            val = (int(self.vram[vaddr]) << 8) | int(self.vram[vaddr + 1])
+        elif code == 0x04:  # VSRAM Read
+            vs_idx = (addr & 0x7E) >> 1
+            if vs_idx < len(self.vsram):
+                val = int(self.vsram[vs_idx])
+        elif code == 0x08:  # CRAM Read
+            c_idx = (addr & 0x7E) >> 1
+            if c_idx < len(self.cram):
+                val = int(self.cram[c_idx])
+
+        self.address_reg = (self.address_reg + int(self.regs[15])) & 0xFFFF
+        return val
+
+
     def _execute_dma(self):
         dma_mode = (int(self.regs[23]) >> 6) & 0x03
 
