@@ -1546,3 +1546,68 @@ assert even_latch is False
 assert odd_latch is False
 
 print("TEST 24 PASSED")
+
+# ============================================================
+# TEST 25: CONSECUTIVE M68K VDP STATUS WORD READS
+# ============================================================
+
+rom25 = bytearray(0x400000)
+
+rom25[0:4] = (0x00FFFF00).to_bytes(4, "big")
+rom25[4:8] = (0x00000100).to_bytes(4, "big")
+
+program25 = b""
+
+# MOVE.W ($00C00004).L, D0
+program25 += (
+    (0x3039).to_bytes(2, "big")
+    + (0x00C00004).to_bytes(4, "big")
+)
+
+# MOVE.W ($00C00004).L, D1
+program25 += (
+    (0x3239).to_bytes(2, "big")
+    + (0x00C00004).to_bytes(4, "big")
+)
+
+# Infinite loop
+program25 += b"\x60\xFE"
+
+rom25[0x100:0x100 + len(program25)] = program25
+
+vdp25 = VDP()
+bus25 = MegaDriveBus(bytes(rom25), vdp25)
+
+cpu25 = M68K(bus25)
+bus25.cpu = cpu25
+cpu25.reset()
+
+# Distinctive status pattern.
+vdp25.status = 0xA5E3
+vdp25.control_latch = True
+
+print("\nTEST 25: CONSECUTIVE VDP STATUS READS")
+
+cpu25.step_slice(cpu25.cycles + 1)
+
+d0 = cpu25.d[0] & 0xFFFF
+d1 = cpu25.d[1] & 0xFFFF
+
+print(f"D0:              0x{d0:04X}")
+print(f"D1:              0x{d1:04X}")
+print(f"Initial status:  0xA5E3")
+print(f"Final status:    0x{vdp25.status:04X}")
+print(f"Control latch:   {vdp25.control_latch}")
+
+print(
+    f"Status changed: "
+    f"{vdp25.status != 0xA5E3}"
+)
+
+# Expected stable status in this test:
+assert d0 == 0xA5E3
+assert d1 == 0xA5E3
+assert vdp25.status == 0xA5E3
+assert vdp25.control_latch is False
+
+print("TEST 25 PASSED")
