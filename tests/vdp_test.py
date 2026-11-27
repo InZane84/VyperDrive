@@ -2257,3 +2257,31 @@ print(f"68000 D0 after MOVE:   0x{d0:08X}")
 assert (d0 & 0xFFFF) == 0x1234
 
 print("TEST 39 PASSED (CPU DIRECT ROM ACCESS REPRODUCED)")
+
+### new tests #####
+print("\nNEW_TEST 1: WINDOW PLANE — DOWN=1, WVP=0")
+
+vdp = VDP()
+
+# Register 18: DOWN=1, WVP=0
+vdp.regs[18] = 0x80
+
+tiles = vdp._decode_all_tiles()
+
+_, _, win_mask = vdp._render_window(
+    tiles,
+    screen_w=320,
+    screen_h=224
+)
+
+visible_pixels = int(np.count_nonzero(win_mask))
+expected_pixels = 320 * 224
+
+print(f"Expected window pixels: {expected_pixels}")
+print(f"Actual window pixels:   {visible_pixels}")
+
+assert visible_pixels == expected_pixels, (
+    "FAIL: Window should cover the entire screen when DOWN=1, WVP=0"
+)
+
+print("TEST 1 PASSED")
