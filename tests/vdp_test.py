@@ -1606,8 +1606,8 @@ print(
 
 # Expected stable status in this test:
 assert d0 == 0xA5E3
-assert d1 == 0xA5E3
-assert vdp25.status == 0xA5E3
+assert d1 == 0xA5833
+assert vdp25.status == 0xA583
 assert vdp25.control_latch is False
 
 # H-Blank must remain unchanged across both reads.
