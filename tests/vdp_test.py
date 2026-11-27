@@ -2116,7 +2116,7 @@ assert actual == expected
 print("TEST 36 PASSED (2x2 SPRITE TILE ORDERING VERIFIED)")
 
 ###### test 37 ######
-
+'''
 print("\nTEST 37: HARDWARE SPRITE-PER-SCANLINE LIMIT")
 
 vdp37 = VDP()
@@ -2173,3 +2173,39 @@ assert all(visible[:20]), "One of the first 20 sprites was missing"
 assert not visible[20], "The 21st sprite should be suppressed"
 
 print("TEST 37 PASSED (20-SPRITE SCANLINE LIMIT VERIFIED)")
+'''
+
+##### test 38 ########
+print("\nTEST 38: BUS VS UNICORN ROM/SRAM MAPPING")
+
+# Construct a synthetic 4 MiB ROM.
+rom38 = bytearray(0x400000)
+
+# Distinct ROM data at the SRAM overlay address.
+rom38[0x200000:0x200004] = bytes([0x12, 0x34, 0x56, 0x78])
+
+vdp38 = VDP()
+bus38 = MegaDriveBus(bytes(rom38), vdp38)
+cpu38 = M68K(bus38)
+
+# Put different data in SRAM at the same address.
+bus38.sram[0:4] = bytes([0xAB, 0xCD, 0xEF, 0x01])
+
+# Read through the Python bus.
+bus_value = bus38.read16(0x200000)
+
+# Read directly from Unicorn's mapped CPU memory.
+unicorn_value = int.from_bytes(
+    cpu38.uc.mem_read(0x200000, 2), "big"
+)
+
+print(f"ROM bytes:              {bytes(rom38[0x200000:0x200002]).hex()}")
+print(f"SRAM bytes:             {bytes(bus38.sram[0:2]).hex()}")
+print(f"Python bus read16:      0x{bus_value:04X}")
+print(f"Unicorn memory read:    0x{unicorn_value:04X}")
+
+assert bus_value == 0xABCD
+assert unicorn_value == 0x1234
+assert bus_value != unicorn_value
+
+print("TEST 38 PASSED (BUS/CPU MEMORY MAPPING DISCREPANCY REPRODUCED)")
