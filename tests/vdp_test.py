@@ -2008,3 +2008,60 @@ assert pa_cram[1, 0:8].tolist() == expected
 assert not np.any(pa_prio[0, 0:8])
 
 print("TEST 34 PASSED (PLANE A TILE PLACEMENT VERIFIED)")
+
+#### 35 #####
+print("\nTEST 35: BASIC 8x8 SPRITE RENDERING")
+
+vdp35 = VDP()
+
+# H40 mode, sprite attribute table at VRAM address 0.
+vdp35.regs[12] = 0x01
+vdp35.regs[5] = 0x00
+
+# Tile 1: pixels 1,2,3,4,5,6,7,8 on every row.
+tile_row = np.array([0x12, 0x34, 0x56, 0x78], dtype=np.uint8)
+
+for y in range(8):
+    start = 32 + y * 4
+    vdp35.vram[start:start + 4] = tile_row
+
+# Sprite Attribute Table entry 0:
+# Y = 10 + 128 = 138 (0x008A)
+# Size = 1x1 tile
+# Link = 0 (end of sprite list)
+# Attribute = palette 1, tile 1, no flips, low priority
+# X = 20 + 128 = 148 (0x0094)
+
+sat_entry = np.array([
+    0x00, 0x8A,   # Y
+    0x00,         # Size
+    0x00,         # Link
+    0x20, 0x01,   # Attribute
+    0x00, 0x94    # X
+], dtype=np.uint8)
+
+vdp35.vram[0:8] = sat_entry
+
+tiles35 = vdp35._decode_all_tiles()
+
+spr_cram, spr_prio = vdp35._render_sprites(
+    tiles35, 320, 224
+)
+
+expected = [0x11, 0x12, 0x13, 0x14,
+            0x15, 0x16, 0x17, 0x18]
+
+actual = spr_cram[10, 20:28].tolist()
+
+print(f"Expected sprite pixels: {expected}")
+print(f"Actual sprite pixels:   {actual}")
+print(f"Sprite priority:        {spr_prio[10, 20:28].tolist()}")
+print(f"Pixel before sprite:    {spr_cram[10, 19]}")
+print(f"Pixel after sprite:     {spr_cram[10, 28]}")
+
+assert actual == expected
+assert not np.any(spr_prio[10, 20:28])
+assert spr_cram[10, 19] == 0
+assert spr_cram[10, 28] == 0
+
+print("TEST 35 PASSED (BASIC SPRITE RENDERING VERIFIED)")
