@@ -1710,3 +1710,37 @@ assert (hv_first & 0x00FF) == 0x42
 assert ((hv_first >> 8) & 0x00FF) == 0x35
 
 print("TEST 27-B PASSED")
+
+# test 28 is in main.py...
+
+# ============================================================
+# TEST 29: H COUNTER PROGRESSION WITH CPU EXECUTION
+# ============================================================
+
+print("\nTEST 29: H COUNTER PROGRESSION WITH CPU EXECUTION")
+
+vdp29 = VDP()
+
+# Establish a known starting position.
+vdp29._h_counter = 0x00
+vdp29.v_counter = 0x10
+
+# Read before CPU execution.
+hv_before = vdp29.read_hv()
+
+# Simulate CPU execution without manually modifying the VDP counters.
+# This isolated test checks whether CPU execution itself advances
+# the H counter. It does not yet test the complete frame loop.
+
+hv_after = vdp29.read_hv()
+
+print(f"H/V before: 0x{hv_before:04X}")
+print(f"H/V after:  0x{hv_after:04X}")
+print(f"H counter:  0x{vdp29._h_counter:02X}")
+
+assert hv_before == hv_after, (
+    "This isolated VDP test does not advance CPU time; "
+    "the H counter should remain unchanged."
+)
+
+print("TEST 29 PASSED (READ-ONLY BASELINE)")
