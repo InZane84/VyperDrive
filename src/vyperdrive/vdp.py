@@ -542,7 +542,7 @@ class VDP:
                     f"Plane B = 0x{pb:04X} (0x{pb & 0x03FF:03X})"
                 )
 
-            self._hscroll_debug_dumped = True
+
 
 
         pb_cram, pb_prio = self._render_plane(plane_b_addr, tiles, True, screen_w, screen_h)

@@ -114,6 +114,26 @@ if __name__ == "__main__":
                 if frame_num == 240:
                     print(f"VDP Regs: {[hex(int(r)) for r in emu.vdp.regs[:24]]}")
                     pa_base = (int(emu.vdp.regs[2]) & 0x38) << 10
+
+                    # H-SCROLL TABLE DIAGNOSTIC
+                    hscroll_base = (int(emu.vdp.regs[13]) & 0x3F) << 10
+
+                    print(f"\nH-SCROLL TABLE @ 0x{hscroll_base:04X}")
+
+                    for y in range(16):
+                        addr = (hscroll_base + y * 4) & 0xFFFF
+
+                        pa = (
+                            (int(emu.vdp.vram[addr]) << 8)
+                            | int(emu.vdp.vram[(addr + 1) & 0xFFFF])
+                        )
+
+                        pb = (
+                            (int(emu.vdp.vram[(addr + 2) & 0xFFFF]) << 8)
+                            | int(emu.vdp.vram[(addr + 3) & 0xFFFF])
+                        )
+
+
                     pb_base = (int(emu.vdp.regs[4]) & 0x07) << 13
                     pa_sample = [f"{(emu.vdp.vram[pa_base+i*2]<<8)|emu.vdp.vram[pa_base+i*2+1]:04X}" for i in range(32)]
                     pb_sample = [f"{(emu.vdp.vram[pb_base+i*2]<<8)|emu.vdp.vram[pb_base+i*2+1]:04X}" for i in range(32)]
