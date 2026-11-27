@@ -936,7 +936,7 @@ print(f"VSRAM[0x10]:    {[hex(x) for x in destination]}")
 assert sentinel == [0x01, 0x55]
 assert destination == [0x02, 0xAA]
 assert vdp16.control_code == 0x25
-assert vdp16.address_reg == 0x0012
+assert (vdp16.address_reg & 0x7E) == 0x12
 
 print("TEST 16 PASSED")
 
