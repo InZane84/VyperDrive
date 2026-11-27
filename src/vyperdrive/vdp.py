@@ -1,6 +1,8 @@
 # vdp.py
 from enum import IntEnum
-from typing import Any, Self, overload
+from typing import Any, Self,Protocol
+from collections.abc import Callable
+
 
 import numpy as np
 from numpy.typing import NDArray
@@ -898,9 +900,30 @@ class VDPCommandLatch(BitStruct[int]):
     def address(self) -> int:
         return (self.addr_hi << 14) | self.addr_low
 
+class MemoryBus(Protocol):
+    """Minimal bus interface required by VDPDevice for 68K -> VDP DMA transfers."""
+    def read16(self, raw_addr: int) -> int: ...
+
 
 class VDPDevice:
-    def __init__(self, bus):
+    bus: MemoryBus
+    regs: VDPRegisters
+    vram: VideoMemory
+    cram: VideoMemory
+    vsram: VideoMemory
+    status: VDPStatusRegister
+    cmd: VDPCommandLatch
+    pending_second_word: bool
+    pending_dma_fill = bool
+    target: int
+    addr: int
+
+    scanline: int
+    h_counter: int
+    psg: Any
+    renderer: ScanlineRenderer
+
+    def __init__(self, bus: MemoryBus, psg: Any = None) -> None:
         self.bus = bus
         self.regs = VDPRegisters()
         self.vram = VideoMemory(0x10000, addr_mask=0xFFFF)
@@ -911,9 +934,14 @@ class VDPDevice:
         self.status = VDPStatusRegister(0x3400)  # Default idle flags
         self.cmd = VDPCommandLatch(0)
         self.pending_second_word = False
-        self.pending_dma_file = False
+        self.pending_dma_fill = False
         self.target = VDPTarget.VRAM_READ
         self.addr = 0
+
+        self.scanline = 0
+        self.h_counter = 0
+        self.psg = psg
+        self.renderer = ScanlineRenderer(self.vram, self.cram, self.vsram, self.regs)
 
         # Port dispatch tables (mirrors handled automatically)
         self._read_ports = {
@@ -933,22 +961,22 @@ class VDPDevice:
         }
 
         # Data Port Read/Write Dispatch Tables
-        self._data_readers = {
+        self._data_readers: dict[int, Callable[[], int]] = {
             VDPTarget.VRAM_READ: lambda: self.vram.read16(self.addr),
             VDPTarget.CRAM_READ:  lambda: self.cram.read16(self.addr),
             VDPTarget.VSRAM_READ: lambda: self.vsram.read16(self.addr),
         }
-        self._data_writers = {
+        self._data_writers: dict[int, Callable[[int], None]] = {
             VDPTarget.VRAM_WRITE:  self._write_vram_word,
             VDPTarget.CRAM_WRITE:  lambda val: self.cram.write16(self.addr, val),
             VDPTarget.VSRAM_WRITE: lambda val: self.vsram.write16(self.addr, val),
         }
 
     # --- Helper for VDP Address Auto-Increment ---
-    def _advance_addr(self):
-        self.addr = (self.addr + self.regs.auto_inc.step) & 0xFFFF
+    def _advance_addr(self) -> None:
+        self.addr = (self.addr + self.regs.auto_increment) & 0xFFFF
 
-    def _write_vram_word(self, val: int):
+    def _write_vram_word(self, val: int) -> None:
         # Mega Drive hardware quirk: odd VRAM write addresses byte-swap the 16-bit word
         if self.addr & 1:
             val = ((val & 0xFF) << 8) | ((val >> 8) & 0xFF)
@@ -959,7 +987,7 @@ class VDPDevice:
         handler = self._read_ports.get(offset)
         return handler() if handler else 0xFFFF
 
-    def write16(self, offset: int, value: int):
+    def write16(self, offset: int, value: int) -> None:
         handler = self._write_ports.get(offset)
         if handler:
             handler(value)
@@ -971,11 +999,11 @@ class VDPDevice:
         self.status.vint_active = 0  # Reading status clears V-Int flag cleanly!
         return val
 
-    def _write_control_port(self, word: int):
+    def _write_control_port(self, word: int) -> None:
         if not self.pending_second_word:
             packet = VDPRegisterWrite(word)
             if packet.is_register_write:
-                self._set_register(packet.reg_num, packet.data)
+                self.regs.write(packet.reg_num, packet.data)
                 return
 
             # First word of a 32-bit address/DMA command
@@ -989,19 +1017,6 @@ class VDPDevice:
             self.addr = self.cmd.address
             self._check_dma_trigger()
 
-    # --- Data Port Logic ---
-    def _write_data_port_two(self, word: int):
-        self.pending_second_word = False
-        if self.target == VDPTarget.VRAM_WRITE:
-            self._write_vram16(self.addr, word)
-        elif self.target == VDPTarget.CRAM_WRITE:
-            self._write_cram16(self.addr, word)
-        elif self.target == VDPTarget.VSRAM_WRITE:
-            self._write_vsram16(self.addr, word)
-
-        # Auto-increment address register using Register 15
-        self.addr = (self.addr + self.regs[15]) & 0xFFFF
-
     # --- Data Port Read / Write ($C00000 / $C00002) ---
     def _read_data_port(self) -> int:
         self.pending_second_word = False
@@ -1010,7 +1025,7 @@ class VDPDevice:
         self._advance_addr()
         return val
 
-    def _write_data_port(self, word: int):
+    def _write_data_port(self, word: int) -> None:
         self.pending_second_word = False
 
         # 1. If a DMA Fill command was just armed, this Data Port write triggers the fill!
@@ -1026,16 +1041,16 @@ class VDPDevice:
         self._advance_addr()
 
     # --- DMA Engine (Triggered by Control Port Second Word) ---
-    def _check_dma_trigger(self):
+    def _check_dma_trigger(self) -> None:
         try:
             target_enum = VDPTarget(self.target)
         except ValueError:
             return
 
-        if not (target_enum.is_dma and self.regs.mode2.dma_enable):
+        if not (target_enum.is_dma and self.regs.dma_enable):
             return
 
-        mode = DMAMode(self.regs.dma_src_hi.dma_mode)
+        mode = DMAMode(self.regs.dma_mode)
         if mode in (DMAMode.MEM_TO_VDP_A, DMAMode.MEM_TO_VDP_B):
             self._run_dma_mem_to_vdp(target_enum.base_write_target)
         elif mode == DMAMode.VRAM_FILL:
@@ -1044,7 +1059,7 @@ class VDPDevice:
         elif mode == DMAMode.VRAM_COPY:
             self._run_dma_vram_copy()
 
-    def _run_dma_mem_to_vdp(self, dest_target: VDPTarget):
+    def _run_dma_mem_to_vdp(self, dest_target: VDPTarget) -> None:
         writer = self._data_writers.get(dest_target)
         if not writer:
             return
@@ -1061,7 +1076,7 @@ class VDPDevice:
 
         self._update_dma_registers(src_addr)
 
-    def _run_dma_fill(self, fill_word: int):
+    def _run_dma_fill(self, fill_word: int) -> None:
         # First, write the full 16-bit word to the current VRAM address
         self._write_vram_word(fill_word)
         self._advance_addr()
@@ -1072,27 +1087,55 @@ class VDPDevice:
             self.vram.write8(self.addr ^ 1, fill_byte)
             self._advance_addr()
 
-        self.regs.dma_len_lo._raw = 0
-        self.regs.dma_len_hi._raw = 0
+        self.regs.dma_len_low = 0
+        self.regs.dma_len_high = 0
 
-    def _run_dma_vram_copy(self):
-        src_addr = (self.regs.dma_src_mid._raw << 8) | self.regs.dma_src_lo._raw
+    def _run_dma_vram_copy(self) -> None:
+        src_addr = (self.regs.dma_src_mid << 8) | self.regs.dma_src_low
         for _ in range(self.regs.dma_length):
             byte_val = self.vram.read8(src_addr ^ 1)
             self.vram.write8(self.addr ^ 1, byte_val)
             src_addr = (src_addr + 1) & 0xFFFF
             self._advance_addr()
 
-        self.regs.dma_len_lo._raw = 0
-        self.regs.dma_len_hi._raw = 0
+        self.regs.dma_len_low = 0
+        self.regs.dma_len_high = 0
 
-    def _update_dma_registers(self, final_src_addr: int):
+    def _update_dma_registers(self, final_src_addr: int) -> None:
         """Updates Regs 19-22 after transfer so sequential DMAs continue seamlessly."""
         word_addr = final_src_addr >> 1
-        self.regs.dma_len_lo._raw  = 0
-        self.regs.dma_len_hi._raw  = 0
-        self.regs.dma_src_lo._raw  = word_addr & 0xFF
-        self.regs.dma_src_mid._raw = (word_addr >> 8) & 0xFF
+        self.regs.dma_len_low  = 0
+        self.regs.dma_len_high  = 0
+        self.regs.dma_src_low  = word_addr & 0xFF
+        self.regs.dma_src_mid = (word_addr >> 8) & 0xFF
+
+    # --- H/V Counter & PSG Port Handlers ---
+    def _read_hv_counter(self) -> int:
+        """Returns 16-bit H/V beam position (upper byte = V counter, lower byte = H counter)."""
+        v_cnt = self.scanline & 0xFF
+        h_cnt = self.h_counter & 0xFF
+        return (v_cnt << 8) | h_cnt
+
+    def _write_psg(self, value: int) -> None:
+        """Forwards SN76489 PSG writes ($C00011 / $C00013 / $C00015 / $C00017)."""
+        if self.psg is not None:
+            self.psg.write(value & 0xFF)
+
+    # --- 8-Bit Bus Interface (Satisfies BusDevice Protocol for 68000 MOVE.B) ---
+    def read8(self, offset: int) -> int:
+        word = self.read16(offset & ~1)
+        return (word >> 8) & 0xFF if (offset & 1) == 0 else (word & 0xFF)
+
+    def write8(self, offset: int, value: int) -> None:
+        byte = value & 0xFF
+        # Odd offsets in $C00010-$C00017 (0x11, 0x13, 0x15, 0x17) target the SN76489 PSG
+        if 0x10 <= offset <= 0x17 and (offset & 1) == 1:
+            self._write_psg(byte)
+            return
+
+        # Sega Genesis VDP quirk: 8-bit writes to Data/Control duplicate the byte into both halves
+        self.write16(offset & ~1, (byte << 8) | byte)    
+
 
 class VDPRegisters:
     """Clean, declarative interface over the 24 Sega Genesis VDP registers."""
@@ -1193,14 +1236,14 @@ class VDPRegisters:
 
 class HScrollTable:
     """Vectorized view over the VRAM H-Scroll table (outputs 1 offset per scanline)."""
-    _table= NDArray[np.int16]
+    _table: NDArray[np.int16]
     _mode: int
     _height: int
 
-    def __init__(self, vram: bytearray, base_addr: int, mode: int, screen_height: int = 224):
+    def __init__(self, vram: VideoMemory, base_addr: int, mode: int, screen_height: int = 224):
         # Load 240 pairs of big-endian 16-bit words -> shape (240, 2)
         # Column 0 = Plane A, Column 1 = Plane B
-        raw = np.frombuffer(vram, dtype=">u2", count=240 * 2, offset=base_addr).reshape(240, 2)
+        raw = vram.words(offset=base_addr, count=240 * 2, shape=(240, 2))
         self._table = (raw & 0x03FF).astype(np.int16)
         self._mode = mode
         self._height = screen_height
@@ -1229,14 +1272,14 @@ class HScrollTable:
 
 class VScrollTable:
     """Vectorized view over VSRAM (outputs 1 vertical pixel offset per X column)."""
-    _table= NDArray[np.int16]
+    _table: NDArray[np.int16]
     _mode: int
     _height: int
 
-    def __init__(self, vsram: bytearray, mode: int, screen_width: int = 320):
+    def __init__(self, vsram: VideoMemory, mode: int, screen_width: int = 320):
         # Load 20 pairs of big-endian 16-bit words -> shape (20, 2)
         # Column 0 = Plane A, Column 1 = Plane B
-        raw = np.frombuffer(vsram, dtype=">u2", count=20 * 2).reshape(20, 2)
+        raw = vsram.words(offset=0, count=20 * 2, shape=(20, 2))
         self._table = (raw & 0x03FF).astype(np.int16)
         self._mode = mode
         self._width = screen_width
@@ -1501,7 +1544,14 @@ class ScanlineRenderer:
 
 class VDPRenderer:
     """High-level, loop-free Sega Genesis frame compositor built on declarative VDP views."""
-    def __init__(self, vram: bytearray, cram: bytearray, vsram: bytearray, regs):
+    vram: VideoMemory
+    cram: VideoMemory
+    vsram: VideoMemory
+    regs: VDPRegisters
+    patterns: PatternTable
+    cram_view: CRAMView
+
+    def __init__(self, vram: VideoMemory, cram: VideoMemory, vsram: VideoMemory, regs:VDPRegisters):
         self.vram = vram
         self.cram = cram
         self.vsram = vsram

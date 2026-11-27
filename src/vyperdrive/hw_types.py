@@ -43,7 +43,7 @@ class BitStruct[T: (int, np.ndarray)]:
         raise TypeError(f"{self.__class__.__name__} wraps a scalar int and cannot be sliced.")
 
 
-class RegField:
+class RegField2:
     """Declarative bitfield bound to a specific register inside a register bank."""
     def __init__(self, reg: int, lsb: int, width: int, shift_left: int = 0):
         self.reg = reg
