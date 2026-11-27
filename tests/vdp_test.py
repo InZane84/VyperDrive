@@ -433,4 +433,90 @@ assert vdp.control_latch is False
 
 print("TEST 9 PASSED")
 
+# ============================================================
+# TEST 10: ACTUAL M68K.step_slice() EXECUTION PATH
+#
+# M68K.step_slice()
+#      -> Unicorn
+#      -> MMIO
+#      -> MegaDriveBus
+#      -> VDP
+#      -> VRAM
+# ============================================================
+
+from vyperdrive.m68k import M68K
+from vyperdrive.bus import MegaDriveBus
+
+# Build a fresh ROM.
+rom10 = bytearray(0x400000)
+
+rom10[0:4] = (0x00FFFF00).to_bytes(4, "big")
+rom10[4:8] = (0x00000100).to_bytes(4, "big")
+
+# Reuse the nine MOVE.W instructions from Test 9.
+# Append BRA.S -2 (an infinite loop) so Unicorn has
+# valid instructions after the DMA transaction.
+program10 = program + b"\x60\xFE"
+
+rom10[0x100:0x100 + len(program10)] = program10
+
+# Initialize a fresh emulator.
+vdp10 = VDP()
+bus10 = MegaDriveBus(bytes(rom10), vdp10)
+cpu10 = M68K(bus10)
+bus10.cpu = cpu10
+cpu10.reset()
+
+# Populate DMA source.
+vdp10.vram[0x1000:0x1003] = [0x12, 0x34, 0x56]
+
+print("\nTEST 10: M68K.step_slice() -> VDP")
+
+print(f"Initial PC: 0x{cpu10.pc:08X}")
+print(f"Initial cycles: {cpu10.cycles}")
+
+# Execute two separate slices.
+# Each slice allows Unicorn to execute up to 48 instructions.
+for i in range(2):
+    target_cycles = cpu10.cycles + 1
+
+    cpu10.step_slice(target_cycles)
+
+    print(
+        f"\nSLICE {i + 1}: "
+        f"PC=0x{cpu10.pc:08X} "
+        f"CYCLES={cpu10.cycles}"
+    )
+
+    print(
+        f"VDP CMD=0x{vdp10.control_code:02X} "
+        f"ADDR=0x{vdp10.address_reg:04X} "
+        f"LATCH={vdp10.control_latch}"
+    )
+
+    print(
+        "VRAM: ",
+        vdp10.vram[0x2000:0x2003].tobytes().hex(" ").upper()
+    )
+
+actual10 = vdp10.vram[0x2000:0x2003].tolist()
+
+print("\nTEST 10 FINAL RESULTS")
+print(f"Final PC:      0x{cpu10.pc:08X}")
+print(f"Final cycles:  {cpu10.cycles}")
+print(f"VDP R1:        0x{int(vdp10.regs[1]):02X}")
+print(f"VDP R15:       0x{int(vdp10.regs[15]):02X}")
+print(f"Destination:   {[hex(x) for x in actual10]}")
+print(f"Next address:  0x{vdp10.address_reg:04X}")
+print(f"Command:       0x{vdp10.control_code:02X}")
+
+assert int(vdp10.regs[1]) == 0x10
+assert int(vdp10.regs[15]) == 1
+assert actual10 == [0x12, 0x34, 0x56]
+assert vdp10.address_reg == 0x2003
+assert vdp10.control_code == 0x21
+assert not vdp10.control_latch
+
+print("TEST 10 PASSED")
+
 print("\nALL TESTS PASSED")
