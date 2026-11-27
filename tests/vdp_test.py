@@ -1550,7 +1550,7 @@ print("TEST 24 PASSED")
 # ============================================================
 # TEST 25: CONSECUTIVE M68K VDP STATUS WORD READS
 # ============================================================
-'''
+
 rom25 = bytearray(0x400000)
 
 rom25[0:4] = (0x00FFFF00).to_bytes(4, "big")
@@ -1611,7 +1611,7 @@ assert vdp25.status == 0xA5E3
 assert vdp25.control_latch is False
 
 print("TEST 25 PASSED")
-'''
+
 
 # ============================================================
 # TEST 26: H-BLANK STATUS MUST NOT TOGGLE ON STATUS READ
