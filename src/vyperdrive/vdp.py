@@ -29,10 +29,11 @@ class VDP:
 
         
 
-
+    # this function must be fully implemented to account for
+    # the h/v counter not being synchronized with the video timing
     def read_hv(self) -> int:
-        self._h_counter = (self._h_counter + 37) & 0xFF
-        return ((self.v_counter & 0xFF) << 8) | self._h_counter
+        #self._h_counter = (self._h_counter + 37) & 0xFF
+        return ((self.v_counter & 0xFF) << 8) | self._h_counter & 0xFF
 
 
 
