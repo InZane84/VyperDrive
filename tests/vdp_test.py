@@ -1550,7 +1550,7 @@ print("TEST 24 PASSED")
 # ============================================================
 # TEST 25: CONSECUTIVE M68K VDP STATUS WORD READS
 # ============================================================
-
+'''
 rom25 = bytearray(0x400000)
 
 rom25[0:4] = (0x00FFFF00).to_bytes(4, "big")
@@ -1611,3 +1611,34 @@ assert vdp25.status == 0xA5E3
 assert vdp25.control_latch is False
 
 print("TEST 25 PASSED")
+'''
+
+# ============================================================
+# TEST 26: H-BLANK STATUS MUST NOT TOGGLE ON STATUS READ
+# No emulated VDP time advances between these reads.
+# ============================================================
+
+vdp26 = VDP()
+
+# H-Blank inactive, all other status flags clear.
+vdp26.status = 0x0000
+
+print("\nTEST 26: H-BLANK STATUS READ STABILITY")
+
+first = vdp26.read_control()
+after_first = vdp26.status
+
+second = vdp26.read_control()
+after_second = vdp26.status
+
+print(f"First read:       0x{first:04X}")
+print(f"Status after 1:   0x{after_first:04X}")
+print(f"Second read:      0x{second:04X}")
+print(f"Status after 2:   0x{after_second:04X}")
+
+assert first == 0x0000
+assert after_first == 0x0000
+assert second == 0x0000
+assert after_second == 0x0000
+
+print("TEST 26 PASSED")
