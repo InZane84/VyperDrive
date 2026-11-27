@@ -409,7 +409,7 @@ class VDP:
 
         # Horizontal window coverage
         if h_right:
-            win_x = (xs >= h_pos) if h_pos > 0 else np.zeros_like(xs, dtype=bool)
+            win_x = xs >= h_pos
         else:
             win_x = xs < h_pos
 
