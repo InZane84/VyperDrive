@@ -277,4 +277,118 @@ assert not vdp.control_latch
 
 print("TEST 8 PASSED")
 
+
+# ============================================================
+# TEST 9: UNICORN M68K -> MMIO -> BUS -> VDP DMA
+#
+# Actual 68000 instructions write to $C00004.
+# ============================================================
+
+from vyperdrive.m68k import M68K
+from vyperdrive.bus import MegaDriveBus
+
+
+# Build a minimal 4 MB ROM with reset vectors and test code.
+rom = bytearray(0x400000)
+
+# Initial supervisor stack pointer and program counter.
+rom[0:4] = (0x00FFFF00).to_bytes(4, "big")
+rom[4:8] = (0x00000100).to_bytes(4, "big")
+
+
+# 68000 instruction:
+# MOVE.W #immediate, (absolute long address)
+def move_w_absolute(value: int, address: int) -> bytes:
+    return (
+        b"\x33\xFC"
+        + value.to_bytes(2, "big")
+        + address.to_bytes(4, "big")
+    )
+
+
+# Configure VDP through actual 68000 memory writes.
+program = b""
+
+# DMA enabled
+program += move_w_absolute(0x8110, 0x00C00004)
+
+# Auto increment = 1
+program += move_w_absolute(0x8F01, 0x00C00004)
+
+# Transfer length = 3
+program += move_w_absolute(0x9303, 0x00C00004)
+program += move_w_absolute(0x9400, 0x00C00004)
+
+# DMA source = 0x1000
+program += move_w_absolute(0x9500, 0x00C00004)
+program += move_w_absolute(0x9610, 0x00C00004)
+
+# DMA Mode 3
+program += move_w_absolute(0x97C0, 0x00C00004)
+
+# Destination address = 0x2000, VRAM write
+program += move_w_absolute(0x6000, 0x00C00004)
+program += move_w_absolute(0x0080, 0x00C00004)
+
+# Install program at ROM address 0x100.
+rom[0x100:0x100 + len(program)] = program
+
+
+# Construct the complete emulator components.
+vdp = VDP()
+bus = MegaDriveBus(bytes(rom), vdp)
+cpu = M68K(bus)
+bus.cpu = cpu
+cpu.reset()
+
+
+# Initialize DMA source directly in VRAM.
+vdp.vram[0x1000:0x1003] = [0x12, 0x34, 0x56]
+
+
+print("\nTEST 9: UNICORN M68K -> MMIO -> BUS -> VDP")
+
+print(f"Initial PC: 0x{cpu.pc:08X}")
+print(f"Initial SP: 0x{cpu.a[7]:08X}")
+
+# Execute exactly nine real 68000 instructions.
+cpu.uc.emu_start(
+    cpu.pc,
+    0xFFFFFFFF,
+    count=9
+)
+
+# Synchronize Unicorn's registers back into the Python CPU.
+cpu._sync_from_unicorn()
+
+actual = vdp.vram[0x2000:0x2003].tolist()
+
+print(f"Final PC:      0x{cpu.pc:08X}")
+print(f"VDP R1:        0x{int(vdp.regs[1]):02X}")
+print(f"VDP R15:       0x{int(vdp.regs[15]):02X}")
+print(f"VDP R19:       0x{int(vdp.regs[19]):02X}")
+print(f"VDP R20:       0x{int(vdp.regs[20]):02X}")
+print(f"VDP R21:       0x{int(vdp.regs[21]):02X}")
+print(f"VDP R22:       0x{int(vdp.regs[22]):02X}")
+print(f"VDP R23:       0x{int(vdp.regs[23]):02X}")
+print(f"Destination:   {[hex(x) for x in actual]}")
+print(f"Next address:  0x{vdp.address_reg:04X}")
+print(f"Command:       0x{vdp.control_code:02X}")
+
+assert cpu.pc == 0x148
+assert int(vdp.regs[1]) == 0x10
+assert int(vdp.regs[15]) == 1
+assert int(vdp.regs[19]) == 3
+assert int(vdp.regs[20]) == 0
+assert int(vdp.regs[21]) == 0
+assert int(vdp.regs[22]) == 0x10
+assert int(vdp.regs[23]) == 0xC0
+
+assert actual == [0x12, 0x34, 0x56]
+assert vdp.address_reg == 0x2003
+assert vdp.control_code == 0x21
+assert vdp.control_latch is False
+
+print("TEST 9 PASSED")
+
 print("\nALL TESTS PASSED")
