@@ -1269,4 +1269,64 @@ assert not vdp20.control_latch
 
 print("TEST 20 PASSED")
 
+# ============================================================
+# TEST 21: M68K BYTE WRITE TO VDP DATA PORT
+#
+# Based on Charles MacDonald's documented example.
+#
+# MOVE.L #$C0000000, $C00004
+# MOVE.B #$0E,       $C00000
+#
+# Expected VDP data word: 0x0E0E
+# Expected CRAM entry 0:  0x0E0E
+# ============================================================
+
+rom21 = bytearray(0x400000)
+
+rom21[0:4] = (0x00FFFF00).to_bytes(4, "big")
+rom21[4:8] = (0x00000100).to_bytes(4, "big")
+
+program21 = b""
+
+# MOVE.L #$C0000000, $00C00004
+program21 += (
+    (0x23FC).to_bytes(2, "big")
+    + (0xC0000000).to_bytes(4, "big")
+    + (0x00C00004).to_bytes(4, "big")
+)
+
+# MOVE.B #$0E, $00C00000
+program21 += move_b_absolute(0x0E, 0x00C00000)
+
+# Infinite loop
+program21 += b"\x60\xFE"
+
+rom21[0x100:0x100 + len(program21)] = program21
+
+# Initialize emulator
+vdp21 = VDP()
+bus21 = MegaDriveBus(bytes(rom21), vdp21)
+
+cpu21 = M68K(bus21)
+bus21.cpu = cpu21
+cpu21.reset()
+
+print("\nTEST 21: M68K BYTE WRITE TO VDP DATA PORT")
+
+cpu21.step_slice(cpu21.cycles + 1)
+
+actual = vdp21.cram[0x00:0x02].tolist()
+
+print(f"Final PC:      0x{cpu21.pc:08X}")
+print(f"CRAM[0x00]:    {[hex(x) for x in actual]}")
+print(f"VDP Command:   0x{vdp21.control_code:02X}")
+print(f"VDP Address:   0x{vdp21.address_reg:04X}")
+print(f"VDP Latch:     {vdp21.control_latch}")
+
+assert actual == [0x0E, 0x0E]
+assert vdp21.control_code == 0x03
+assert not vdp21.control_latch
+
+print("TEST 21 PASSED")
+
 print("\nALL TESTS PASSED")
