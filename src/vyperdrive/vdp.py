@@ -143,7 +143,7 @@ class VDP:
             vaddr = addr & 0xFFFE
             val = (int(self.vram[vaddr]) << 8) | int(self.vram[vaddr + 1])
         elif code == 0x04:  # VSRAM Read (Big-Endian 16-bit)
-            vs_addr = addr & 0x4E
+            vs_addr = addr & 0x7E
             if vs_addr < 0x50:
                 val = (
                     (int(self.vsram[vs_addr]) << 8)
