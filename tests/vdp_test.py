@@ -940,4 +940,127 @@ assert (vdp16.address_reg & 0x7E) == 0x12
 
 print("TEST 16 PASSED")
 
+# ============================================================
+# TEST 17: VSRAM ADDRESS BOUNDARIES
+# ============================================================
+
+vdp17 = VDP()
+vdp17.regs[15] = 2
+
+# Give every VSRAM byte a distinctive initial value.
+vdp17.vsram[:] = np.arange(0x50, dtype=np.uint8)
+
+
+def set_vdp_command(vdp, address, code):
+    first = (
+        ((code & 0x03) << 14)
+        | (address & 0x3FFF)
+    )
+
+    second = (
+        (((code >> 2) & 0x0F) << 4)
+        | ((address >> 14) & 0x03)
+    )
+
+    vdp.write_control(first)
+    vdp.write_control(second)
+
+
+def write_vsram(address, value):
+    set_vdp_command(vdp17, address, 0x05)
+    vdp17.write_data(value)
+
+
+def read_vsram(address):
+    set_vdp_command(vdp17, address, 0x04)
+    return vdp17.read_data()
+
+
+print("\nTEST 17: VSRAM ADDRESS BOUNDARIES")
+
+# ------------------------------------------------------------
+# 1. Last valid VSRAM word: 0x4E
+# ------------------------------------------------------------
+
+write_vsram(0x4E, 0x0123)
+
+last_valid = vdp17.vsram[0x4E:0x50].tolist()
+
+print(f"Address 0x4E: {last_valid}")
+
+assert last_valid == [0x01, 0x23]
+
+# ------------------------------------------------------------
+# 2. Odd address: 0x4F
+# A0 must be ignored, selecting word 0x4E.
+# ------------------------------------------------------------
+
+write_vsram(0x4F, 0x02AA)
+
+odd_alias = vdp17.vsram[0x4E:0x50].tolist()
+
+print(f"Address 0x4F: {odd_alias}")
+
+assert odd_alias == [0x02, 0xAA]
+
+# ------------------------------------------------------------
+# 3. First invalid word: 0x50
+# Writes beyond 0x50 must have no effect.
+# ------------------------------------------------------------
+
+before = vdp17.vsram.copy()
+
+write_vsram(0x50, 0x0333)
+
+print(
+    f"Address 0x50 ignored: "
+    f"{np.array_equal(before, vdp17.vsram)}"
+)
+
+assert np.array_equal(before, vdp17.vsram)
+
+# ------------------------------------------------------------
+# 4. Last address before wrap: 0x7E
+# This is also outside the physical 40-word VSRAM.
+# ------------------------------------------------------------
+
+before = vdp17.vsram.copy()
+
+write_vsram(0x7E, 0x0222)
+
+print(
+    f"Address 0x7E ignored: "
+    f"{np.array_equal(before, vdp17.vsram)}"
+)
+
+assert np.array_equal(before, vdp17.vsram)
+
+# ------------------------------------------------------------
+# 5. Address 0x80
+# High address bits are ignored, selecting word zero.
+# ------------------------------------------------------------
+
+write_vsram(0x80, 0x01B2)
+
+wrapped = vdp17.vsram[0x00:0x02].tolist()
+
+print(f"Address 0x80: {wrapped}")
+
+assert wrapped == [0x01, 0xB2]
+
+# ------------------------------------------------------------
+# 6. Verify read address decoding
+# ------------------------------------------------------------
+
+read_odd = read_vsram(0x4F)
+read_wrapped = read_vsram(0x80)
+
+print(f"Read address 0x4F: 0x{read_odd:04X}")
+print(f"Read address 0x80: 0x{read_wrapped:04X}")
+
+assert read_odd == 0x02AA
+assert read_wrapped == 0x01B2
+
+print("TEST 17 PASSED")
+
 print("\nALL TESTS PASSED")
