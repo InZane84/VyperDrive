@@ -1775,3 +1775,90 @@ assert consumed_cycles == 488, (
 )
 
 print("TEST 30 PASSED")
+
+'''
+print("\nTEST 31: INSTRUCTION COUNT VS CYCLE ACCOUNTING")
+
+def make_nop_cpu(nop_count: int):
+    test_cpu = M68K()
+
+    # NOP = 0x4E71
+    # Follow NOPs with an infinite branch to keep execution in valid code.
+    program = (
+        b"\x4E\x71" * nop_count
+        + b"\x60\xFE"
+    )
+
+    # Adapt this setup to your existing test harness's ROM-loading
+    # method if necessary.
+    test_cpu.bus.rom[:len(program)] = program
+
+    return test_cpu
+
+
+cpu_few = make_nop_cpu(4)
+cpu_many = make_nop_cpu(40)
+
+cpu_few.step_slice(488)
+cpu_many.step_slice(488)
+
+print(f"4 NOP CPU cycles:  {cpu_few.cycles}")
+print(f"40 NOP CPU cycles: {cpu_many.cycles}")
+
+assert cpu_few.cycles == 488
+assert cpu_many.cycles == 488
+
+print("TEST 31 PASSED (TARGET ASSIGNMENT CONFIRMED)")
+'''
+
+#==========================================================
+# TEST 31: INSTRUCTION COUNT VS CYCLE ACCOUNTING
+#==========================================================
+
+print("\nTEST 31: INSTRUCTION EXECUTION VS CYCLE ACCOUNTING")
+
+def make_test_cpu(nop_count: int):
+    # Build a 4 MB ROM.
+    rom = bytearray(0x400000)
+
+    # Initial Supervisor Stack Pointer = 0x00FF0000
+    rom[0:4] = (0x00FF0000).to_bytes(4, "big")
+
+    # Initial Program Counter = 0x00000100
+    rom[4:8] = (0x00000100).to_bytes(4, "big")
+
+    # Fill unused ROM with NOPs.
+    program = (
+        b"\x4E\x71" * nop_count  # NOP
+        + b"\x60\xFE"            # BRA -2 (infinite loop)
+    )
+
+    rom[0x100:0x100 + len(program)] = program
+
+    vdp = VDP()
+    bus = MegaDriveBus(bytes(rom), vdp)
+    cpu = M68K(bus)
+    bus.cpu = cpu
+    cpu.reset()
+
+    return cpu
+
+
+cpu_few = make_test_cpu(4)
+cpu_many = make_test_cpu(40)
+
+# Verify both CPUs started at the expected address.
+assert cpu_few.pc == 0x100
+assert cpu_many.pc == 0x100
+
+# Execute identical cycle slices.
+cpu_few.step_slice(488)
+cpu_many.step_slice(488)
+
+print(f"4-NOP CPU:  cycles={cpu_few.cycles}, PC=0x{cpu_few.pc:06X}")
+print(f"40-NOP CPU: cycles={cpu_many.cycles}, PC=0x{cpu_many.pc:06X}")
+
+assert cpu_few.cycles == 488
+assert cpu_many.cycles == 488
+
+print("TEST 31 PASSED (BOTH REACH TARGET CYCLES)")
