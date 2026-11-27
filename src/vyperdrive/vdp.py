@@ -114,7 +114,7 @@ class VDP:
 
         target = self.control_code & 0x0F
         # VRAM Write block
-        if target = 0x01:
+        if target == 0x01:
             self._write_vram_word(addr, value)
         elif target == 0x03:  # CRAM Write
             cram_addr = addr & 0x7E
