@@ -415,7 +415,7 @@ class VDP:
 
         # Vertical window coverage
         if v_down:
-            win_y = (ys >= v_pos) if v_pos > 0 else np.zeros_like(ys, dtype=bool)
+            win_y = ys >= v_pos
         else:
             win_y = ys < v_pos
 
