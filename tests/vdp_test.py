@@ -701,4 +701,70 @@ assert vdp13.control_latch is False
 
 print("TEST 13 PASSED")
 
+# ============================================================
+# TEST 14: M68K CRAM DATA-PORT WRITE AND READ
+# ============================================================
+
+rom14 = bytearray(0x400000)
+
+rom14[0:4] = (0x00FFFF00).to_bytes(4, "big")
+rom14[4:8] = (0x00000100).to_bytes(4, "big")
+
+program14 = b""
+
+# Register 15 = 2
+program14 += move_w_absolute(0x8F02, 0x00C00004)
+
+# CRAM WRITE command, address 0x0010
+program14 += move_w_absolute(0xC010, 0x00C00004)
+program14 += move_w_absolute(0x0000, 0x00C00004)
+
+# Write color word 0x0E0E
+program14 += move_w_absolute(0x0E0E, 0x00C00000)
+
+# CRAM READ command, address 0x0010
+program14 += move_w_absolute(0x0010, 0x00C00004)
+program14 += move_w_absolute(0x0020, 0x00C00004)
+
+# MOVE.W ($00C00000).L, D0
+program14 += (
+    (0x3039).to_bytes(2, "big")
+    + (0x00C00000).to_bytes(4, "big")
+)
+
+# Infinite loop
+program14 += b"\x60\xFE"
+
+rom14[0x100:0x100 + len(program14)] = program14
+
+# Initialize emulator
+vdp14 = VDP()
+bus14 = MegaDriveBus(bytes(rom14), vdp14)
+
+cpu14 = M68K(bus14)
+bus14.cpu = cpu14
+cpu14.reset()
+
+print("\nTEST 14: M68K CRAM WRITE/READ")
+
+cpu14.step_slice(cpu14.cycles + 1)
+
+actual = vdp14.cram[0x10:0x12].tolist()
+d0 = cpu14.d[0]
+
+print(f"Final PC:      0x{cpu14.pc:08X}")
+print(f"D0:            0x{d0:08X}")
+print(f"CRAM[0x10]:    {[hex(x) for x in actual]}")
+print(f"VDP Command:   0x{vdp14.control_code:02X}")
+print(f"VDP Address:   0x{vdp14.address_reg:04X}")
+print(f"VDP Latch:     {vdp14.control_latch}")
+
+assert actual == [0x0E, 0x0E]
+assert (d0 & 0xFFFF) == 0x0E0E
+assert vdp14.control_code == 0x08
+assert vdp14.address_reg == 0x0012
+assert not vdp14.control_latch
+
+print("TEST 14 PASSED")
+
 print("\nALL TESTS PASSED")
