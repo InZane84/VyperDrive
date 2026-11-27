@@ -1224,4 +1224,49 @@ assert not vdp19.control_latch
 
 print("TEST 19 PASSED")
 
+# ============================================================
+# TEST 20: M68K BYTE WRITE TO ODD VDP CONTROL PORT ADDRESS
+#
+# MOVE.B #$87, $C00005
+# Expected: VDP receives 0x8787
+# Expected: Register 7 = 0x87
+# ============================================================
+
+rom20 = bytearray(0x400000)
+
+rom20[0:4] = (0x00FFFF00).to_bytes(4, "big")
+rom20[4:8] = (0x00000100).to_bytes(4, "big")
+
+program20 = b""
+
+# Write to ODD address $C00005
+program20 += move_b_absolute(0x87, 0x00C00005)
+
+# Infinite loop
+program20 += b"\x60\xFE"
+
+rom20[0x100:0x100 + len(program20)] = program20
+
+vdp20 = VDP()
+bus20 = MegaDriveBus(bytes(rom20), vdp20)
+
+cpu20 = M68K(bus20)
+bus20.cpu = cpu20
+cpu20.reset()
+
+print("\nTEST 20: ODD-ADDRESS VDP CONTROL BYTE WRITE")
+
+cpu20.step_slice(cpu20.cycles + 1)
+
+print(f"Final PC:      0x{cpu20.pc:08X}")
+print(f"VDP Reg 7:     0x{int(vdp20.regs[7]):02X}")
+print(f"VDP Address:   0x{vdp20.address_reg:04X}")
+print(f"VDP Command:   0x{vdp20.control_code:02X}")
+print(f"VDP Latch:     {vdp20.control_latch}")
+
+assert int(vdp20.regs[7]) == 0x87
+assert not vdp20.control_latch
+
+print("TEST 20 PASSED")
+
 print("\nALL TESTS PASSED")
