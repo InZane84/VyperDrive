@@ -1385,4 +1385,105 @@ assert not vdp22.control_latch
 
 print("TEST 22 PASSED")
 
+# ============================================================
+# TEST 23: M68K BYTE READS FROM VDP DATA PORT
+#
+# Even addresses return MSB.
+# Odd addresses return LSB.
+# Tests both data-port mirrors.
+# ============================================================
+
+rom23 = bytearray(0x400000)
+
+rom23[0:4] = (0x00FFFF00).to_bytes(4, "big")
+rom23[4:8] = (0x00000100).to_bytes(4, "big")
+
+program23 = b""
+
+# Register 15 = 2
+program23 += move_w_absolute(0x8F02, 0x00C00004)
+
+
+def vram_read_command():
+    return (
+        move_w_absolute(0x3000, 0x00C00004)
+        + move_w_absolute(0x0000, 0x00C00004)
+    )
+
+
+def move_b_read_absolute(opcode: int, address: int) -> bytes:
+    return (
+        opcode.to_bytes(2, "big")
+        + address.to_bytes(4, "big")
+    )
+
+
+# Read from all four byte lanes.
+#
+# MOVE.B (abs.l), D0 = 0x1039
+# MOVE.B (abs.l), D1 = 0x1239
+# MOVE.B (abs.l), D2 = 0x1439
+# MOVE.B (abs.l), D3 = 0x1639
+
+read_cases = [
+    (0xC00000, 0x1039),
+    (0xC00001, 0x1239),
+    (0xC00002, 0x1439),
+    (0xC00003, 0x1639),
+]
+
+for port_address, opcode in read_cases:
+    # Reset VRAM read address before each byte read.
+    program23 += vram_read_command()
+
+    # Execute actual 68000 byte read.
+    program23 += move_b_read_absolute(opcode, port_address)
+
+
+# Infinite loop
+program23 += b"\x60\xFE"
+
+rom23[0x100:0x100 + len(program23)] = program23
+
+# Initialize emulator
+vdp23 = VDP()
+bus23 = MegaDriveBus(bytes(rom23), vdp23)
+
+cpu23 = M68K(bus23)
+bus23.cpu = cpu23
+cpu23.reset()
+
+# Known VRAM data
+vdp23.vram[0x3000:0x3002] = [0xA1, 0xB2]
+
+print("\nTEST 23: M68K BYTE READS FROM VDP DATA PORT")
+
+cpu23.step_slice(cpu23.cycles + 1)
+
+results = [
+    cpu23.d[0] & 0xFF,
+    cpu23.d[1] & 0xFF,
+    cpu23.d[2] & 0xFF,
+    cpu23.d[3] & 0xFF,
+]
+
+for i, value in enumerate(results):
+    print(f"D{i}: 0x{value:02X}")
+
+print(f"VDP Command:   0x{vdp23.control_code:02X}")
+print(f"VDP Address:   0x{vdp23.address_reg:04X}")
+print(f"VDP Latch:     {vdp23.control_latch}")
+
+expected = [0xA1, 0xB2, 0xA1, 0xB2]
+
+print(f"Expected:      {[hex(x) for x in expected]}")
+print(f"Actual:        {[hex(x) for x in results]}")
+
+assert results == expected
+assert vdp23.control_code == 0x00
+assert not vdp23.control_latch
+assert vdp23.address_reg == 0x3002
+
+print("TEST 23 PASSED")
+
 print("\nALL TESTS PASSED")
