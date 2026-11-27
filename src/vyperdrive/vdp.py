@@ -212,7 +212,7 @@ class VDP:
 
         for _ in range(length):
             # VRAM Fill writes the upper byte to the XOR-1 adjacent address
-            self.vram[(self.address_reg & 0xFFFF] = fill_high
+            self.vram[(self.address_reg & 0xFFFF)] = fill_high
             self.address_reg = (self.address_reg + auto_inc) & 0xFFFF
 
     def _decode_cram_palette(self) -> np.ndarray:
