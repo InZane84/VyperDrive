@@ -627,4 +627,78 @@ assert actual == [0xB2, 0xA1]
 
 print("TEST 12 PASSED")
 
+# ============================================================
+# TEST 13: M68K VRAM DATA-PORT READ
+#
+# Actual CPU reads from $C00000 through Unicorn MMIO.
+# ============================================================
+
+rom13 = bytearray(0x400000)
+
+rom13[0:4] = (0x00FFFF00).to_bytes(4, "big")
+rom13[4:8] = (0x00000100).to_bytes(4, "big")
+
+program13 = b""
+
+# Register 15 = 2
+program13 += move_w_absolute(0x8F02, 0x00C00004)
+
+# VRAM READ command, address 0x3000
+program13 += move_w_absolute(0x3000, 0x00C00004)
+program13 += move_w_absolute(0x0000, 0x00C00004)
+
+# MOVE.W ($00C00000).L, D0
+program13 += (
+    (0x3039).to_bytes(2, "big")
+    + (0x00C00000).to_bytes(4, "big")
+)
+
+# MOVE.W ($00C00000).L, D1
+program13 += (
+    (0x3239).to_bytes(2, "big")
+    + (0x00C00000).to_bytes(4, "big")
+)
+
+# Infinite loop
+program13 += b"\x60\xFE"
+
+rom13[0x100:0x100 + len(program13)] = program13
+
+# Initialize emulator
+vdp13 = VDP()
+bus13 = MegaDriveBus(bytes(rom13), vdp13)
+
+cpu13 = M68K(bus13)
+bus13.cpu = cpu13
+cpu13.reset()
+
+# Populate VRAM with known data.
+vdp13.vram[0x3000:0x3004] = [
+    0xA1, 0xB2, 0xC3, 0xD4
+]
+
+print("\nTEST 13: M68K VRAM DATA-PORT READ")
+
+# Execute through the actual CPU execution wrapper.
+cpu13.step_slice(cpu13.cycles + 1)
+
+d0 = cpu13.d[0]
+d1 = cpu13.d[1]
+
+print(f"Final PC:      0x{cpu13.pc:08X}")
+print(f"D0:            0x{d0:08X}")
+print(f"D1:            0x{d1:08X}")
+print(f"VDP Command:   0x{vdp13.control_code:02X}")
+print(f"VDP Address:   0x{vdp13.address_reg:04X}")
+print(f"VDP Latch:    {vdp13.control_latch}")
+
+assert (d0 & 0xFFFF) == 0xA1B2
+assert (d1 & 0xFFFF) == 0xC3D4
+
+assert vdp13.control_code == 0x00
+assert vdp13.address_reg == 0x3004
+assert vdp13.control_latch is False
+
+print("TEST 13 PASSED")
+
 print("\nALL TESTS PASSED")
