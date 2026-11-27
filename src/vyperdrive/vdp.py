@@ -208,11 +208,54 @@ class VDP:
         # Mode 3 (0b11): VRAM-to-VRAM Copy
         elif dma_mode == 0x03:
             src_addr = int(self.regs[21]) | (int(self.regs[22]) << 8)
-            for _ in range(length):
-                byte_val = int(self.vram[src_addr & 0xFFF])
-                self.vram[self.address_reg & 0xFFFF] = byte_val
+
+            print(
+                f"\n[DMA3 START] "
+                f"SRC=0x{src_addr:04X} "
+                f"DST=0x{self.address_reg:04X} "
+                f"LENGTH={length} "
+                f"INC={auto_inc}"
+            )
+
+
+            for i in range(length):
+
+                # Capture actual addresses used by your existing code
+                source_index = src_addr & 0xFFF
+                dest_index = self.address_reg & 0xFFFF
+
+                # Read source and destination BEFORE the write
+                byte_val = int(self.vram[source_index])
+                logical_byte = int(self.vram[src_addr & 0xFFFF])
+                dest_before = int(self.vram[dest_index])
+
+                print(
+                    f"[DMA3 #{i}] "
+                    f"SRC_PTR=0x{src_addr:04X} "
+                    f"SRC_INDEX=0x{source_index:04X} "
+                    f"SRC_BYTE=0x{byte_val:02X} "
+                    f"LOGICAL_BYTE=0x{logical_byte:02X} "
+                    f"DST=0x{dest_index:04X} "
+                    f"DST_BEFORE=0x{dest_before:02X}"
+                )
+
+                # Your original DMA write
+                self.vram[dest_index] = byte_val
+
+                # Verify what was actually written
+                dest_after = int(self.vram[dest_index])
+
+                print(f"             DST_AFTER=0x{dest_after:02X}")
+
+                # Your original address increments
                 src_addr = (src_addr + 1) & 0xFFFF
                 self.address_reg = (self.address_reg + auto_inc) & 0xFFFF
+
+            print(
+                f"[DMA3 END] "
+                f"NEXT_SRC=0x{src_addr:04X} "
+                f"NEXT_DST=0x{self.address_reg:04X}"
+            )
 
     def _execute_dma_fill(self, fill_word: int):
         length = int(self.regs[19]) | (int(self.regs[20]) << 8)
