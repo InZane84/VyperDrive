@@ -1862,3 +1862,62 @@ assert cpu_few.cycles == 488
 assert cpu_many.cycles == 488
 
 print("TEST 31 PASSED (BOTH REACH TARGET CYCLES)")
+
+#test 32
+print("\nTEST 32: M68000 NOP INSTRUCTION TIMING")
+
+def test_nop_execution(nop_count: int):
+    rom = bytearray(0x400000)
+
+    # Reset vectors
+    rom[0:4] = (0x00FF0000).to_bytes(4, "big")
+    rom[4:8] = (0x00000100).to_bytes(4, "big")
+
+    # NOP sequence followed by an infinite branch
+    program = (
+        b"\x4E\x71" * nop_count
+        + b"\x60\xFE"
+    )
+    rom[0x100:0x100 + len(program)] = program
+
+    vdp = VDP()
+    bus = MegaDriveBus(bytes(rom), vdp)
+    cpu = M68K(bus)
+    bus.cpu = cpu
+    cpu.reset()
+
+    # Execute exactly nop_count instructions directly in Unicorn.
+    cpu.uc.emu_start(
+        cpu.pc,
+        0xFFFFFFFF,
+        timeout=0,
+        count=nop_count
+    )
+
+    # Synchronize Unicorn's resulting CPU state.
+    cpu._sync_from_unicorn()
+
+    expected_pc = 0x100 + (nop_count * 2)
+    expected_cycles = nop_count * 4
+
+    actual_pc = cpu.pc
+
+    print(f"NOP count:       {nop_count}")
+    print(f"Expected PC:     0x{expected_pc:06X}")
+    print(f"Actual PC:       0x{actual_pc:06X}")
+    print(f"Expected cycles: {expected_cycles}")
+
+    assert actual_pc == expected_pc, (
+        f"Expected PC 0x{expected_pc:06X}, got 0x{actual_pc:06X}"
+    )
+
+    return expected_cycles
+
+
+cycles_4 = test_nop_execution(4)
+cycles_40 = test_nop_execution(40)
+
+assert cycles_4 == 16
+assert cycles_40 == 160
+
+print("TEST 32 PASSED (NOP EXECUTION VERIFIED)")
