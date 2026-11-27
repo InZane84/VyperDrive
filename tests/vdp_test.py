@@ -359,7 +359,7 @@ print("\n[TEST 9] SINGLE-STEP INSTRUCTION TRACE")
 print(f"Program length: {len(program)} bytes")
 print(f"Instruction count: {len(program) // 8}")
 
-for i in range(9):
+for i in range(10):
 
     pc_before = cpu.uc.reg_read(UC_M68K_REG_PC)
 
