@@ -40,7 +40,7 @@ class VDP:
         self.control_latch = False
         status = self.status
         # Clear sprite overflow/collision flags on read (0x0060) and toggle H-Blank bit (0x0004) for raster polling loops (leave V-Int Pending bit 7 untouched)
-        self.status = (self.status & ~0x0060) ^ 0x0004
+        self.status &= ~0x0060
         return status
 
 
