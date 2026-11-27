@@ -2284,4 +2284,43 @@ assert visible_pixels == expected_pixels, (
     "FAIL: Window should cover the entire screen when DOWN=1, WVP=0"
 )
 
-print("TEST 1 PASSED")
+print("NEW_TEST 1 PASSED")
+
+#### test 41 ####
+print("\nNEW_TEST 2: SINGLE SPRITE AT (0, 0)")
+
+vdp = VDP()
+
+# Known tile data: every pixel has color index 5.
+tiles = np.zeros((2048, 8, 8), dtype=np.uint8)
+tiles[3, :, :] = 5
+
+# SAT at VRAM address 0.
+# Y = 128 -> screen Y = 0
+vdp.vram[0:8] = bytes([
+    0x00, 0x80,  # Y position = 128
+    0x00,        # 1 tile wide, 1 tile high
+    0x00,        # Link = 0 (end of list)
+    0xA0, 0x03,  # Priority=1, palette=1, tile=3
+    0x00, 0x80,  # X position = 128
+])
+
+spr_cram, spr_prio = vdp._render_sprites(
+    tiles, screen_w=320, screen_h=224
+)
+
+expected_color = (1 << 4) | 5
+
+print("Expected sprite pixels:", 64)
+print("Actual sprite pixels:  ", int(np.count_nonzero(spr_cram)))
+print("Expected CRAM index:   ", expected_color)
+print("Actual CRAM indices:  ", np.unique(spr_cram[:8, :8]))
+print("Priority in sprite:    ", bool(np.all(spr_prio[:8, :8])))
+print("Outside sprite empty:  ", bool(np.all(spr_cram[8:, :] == 0)))
+
+assert np.all(spr_cram[:8, :8] == expected_color)
+assert np.all(spr_prio[:8, :8])
+assert np.all(spr_cram[8:, :] == 0)
+assert np.count_nonzero(spr_cram) == 64
+
+print("NEW_TEST 2 PASSED")
