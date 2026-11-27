@@ -1930,11 +1930,11 @@ vdp33 = VDP()
 # Tile 1: each byte contains two consecutive pixel indices.
 # 0x12 = pixels 1,2; 0x34 = pixels 3,4; etc.
 row1 = bytes([0x12, 0x34, 0x56, 0x78])
-vdp33.vram[32:64] = row1 * 8
+vdp33.vram[32:64] = np.frombuffer(row1 * 8, dtype=np.uint8)
 
 # Tile 2: explicitly test zero and maximum color indices.
 row2 = bytes([0x0F, 0xF0, 0xA5, 0x5A])
-vdp33.vram[64:96] = row2 * 8
+vdp33.vram[64:96] = np.frombuffer(row2 * 8, dtype=np.uint8)
 
 tiles = vdp33._decode_all_tiles()
 
