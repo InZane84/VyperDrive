@@ -1921,3 +1921,37 @@ assert cycles_4 == 16
 assert cycles_40 == 160
 
 print("TEST 32 PASSED (NOP EXECUTION VERIFIED)")
+
+###### test 33 ########
+print("\nTEST 33: VRAM TILE PIXEL DECODING")
+
+vdp33 = VDP()
+
+# Tile 1: each byte contains two consecutive pixel indices.
+# 0x12 = pixels 1,2; 0x34 = pixels 3,4; etc.
+row1 = bytes([0x12, 0x34, 0x56, 0x78])
+vdp33.vram[32:64] = row1 * 8
+
+# Tile 2: explicitly test zero and maximum color indices.
+row2 = bytes([0x0F, 0xF0, 0xA5, 0x5A])
+vdp33.vram[64:96] = row2 * 8
+
+tiles = vdp33._decode_all_tiles()
+
+expected1 = [1, 2, 3, 4, 5, 6, 7, 8]
+expected2 = [0, 15, 15, 0, 10, 5, 5, 10]
+
+print(f"Decoded tile shape: {tiles.shape}")
+print(f"Tile 1, row 0:      {tiles[1, 0].tolist()}")
+print(f"Tile 2, row 0:      {tiles[2, 0].tolist()}")
+
+assert tiles.shape == (2048, 8, 8)
+assert tiles[1, 0].tolist() == expected1
+assert tiles[2, 0].tolist() == expected2
+
+# Verify all eight rows decode identically.
+for y in range(8):
+    assert tiles[1, y].tolist() == expected1
+    assert tiles[2, y].tolist() == expected2
+
+print("TEST 33 PASSED")
