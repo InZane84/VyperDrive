@@ -54,7 +54,13 @@ class VDP:
 
     def write_control(self, value: int):
         value &= 0xFFFF
+        
         if not self.control_latch:
+
+            # First word of 32-bit VRAM/CRAM/VSRAM address setup
+            self.address_reg = (self.address_reg & 0xC000) | (value & 0x3FFF)
+            self.control_code = (self.control_code & 0x3C) | ((value >> 14) & 0x03)
+            
             # VDP Register Write
             if (value & 0xC000) == 0x8000:
                 reg_idx = (value >> 8) & 0x1F
@@ -66,11 +72,7 @@ class VDP:
                 self.control_latch = False
                 return
 
-            # First word of 32-bit VRAM/CRAM/VSRAM address setup
-            self.address_reg = (self.address_reg & 0xC000) | (value & 0x3FFF)
-            self.control_code = (self.control_code & 0x3C) | (
-                (value >> 14) & 0x03
-            )
+            
             self.control_latch = True
         else:
             # Second word of 32-bit address setup
@@ -85,6 +87,25 @@ class VDP:
             # Trigger DMA if CD5 (0x20) is set and DMA Enable (Reg 1, bit 4) is active
             if (self.control_code & 0x20) and (int(self.regs[1]) & 0x10):
                 self._execute_dma()
+
+    def _write_vram_word(self, addr: int, value: int):
+        addr &= 0xFFFF
+        value &= 0xFFFF
+
+        base = addr & 0xFFFE
+
+        high = (value >> 8) & 0xFF
+        low = value & 0xFF
+
+        if addr & 1:
+            # Odd address: swap byte order
+            self.vram[base] = low
+            self.vram[base + 1] = high
+        else:
+            # Even address: normal big-endian order
+            self.vram[base] = high
+            self.vram[base + 1] = low
+
     def write_data(self, value: int):
         self.control_latch = False
         value &= 0xFFFF
@@ -92,13 +113,9 @@ class VDP:
         auto_inc = int(self.regs[15])
 
         target = self.control_code & 0x0F
-        if target == 0x01:  # VRAM Write (Big-Endian, byte-swapped on odd addr)
-            if addr & 1:
-                self.vram[addr & 0xFFFF] = value & 0xFF
-                self.vram[(addr ^ 1) & 0xFFFF] = (value >> 8) & 0xFF
-            else:
-                self.vram[addr & 0xFFFF] = (value >> 8) & 0xFF
-                self.vram[(addr + 1) & 0xFFFF] = value & 0xFF
+        # VRAM Write block
+        if target = 0x01:
+            self._write_vram_word(addr, value)
         elif target == 0x03:  # CRAM Write
             cram_addr = addr & 0x7E
             self.cram[cram_addr] = (value >> 8) & 0xFF
@@ -175,12 +192,7 @@ class VDP:
 
                 addr = self.address_reg
                 if target == 0x01:  # VRAM
-                    if addr & 1:
-                        self.vram[addr & 0xFFFF] = word & 0xFF
-                        self.vram[(addr ^ 1) & 0xFFFF] = (word >> 8) & 0xFF
-                    else:
-                        self.vram[addr & 0xFFFF] = (word >> 8) & 0xFF
-                        self.vram[(addr + 1) & 0xFFFF] = word & 0xFF
+                    self._write_vram_word(addr, word)
                 elif target == 0x03:  # CRAM
                     cram_addr = addr & 0x7E
                     self.cram[cram_addr] = (word >> 8) & 0xFF
