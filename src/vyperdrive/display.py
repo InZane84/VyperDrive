@@ -18,7 +18,7 @@ class VyperDisplay:
         sdl2.SDL_Init(sdl2.SDL_INIT_VIDEO | sdl2.SDL_INIT_EVENTS)
 
         # Window layout: 640x448 (2x main screen) + 256x448 (VRAM tile sheet) = 896x448
-        self.win_w = 896
+        self.win_w = 8960
         self.win_h = 448
         self.window = sdl2.SDL_CreateWindow(
             title.encode("utf-8"),
