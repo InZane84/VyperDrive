@@ -212,7 +212,7 @@ class VDP:
 
         for _ in range(length):
             # VRAM Fill writes the upper byte to the XOR-1 adjacent address
-            self.vram[(self.address_reg ^ 1) & 0xFFFF] = fill_high
+            self.vram[(self.address_reg & 0xFFFF] = fill_high
             self.address_reg = (self.address_reg + auto_inc) & 0xFFFF
 
     def _decode_cram_palette(self) -> np.ndarray:
@@ -512,6 +512,38 @@ class VDP:
         # Plane A Name Table (Reg 2 bits 5-3 << 10), Plane B Name Table (Reg 4 bits 2-0 << 13)
         plane_a_addr = (int(self.regs[2]) & 0x38) << 10
         plane_b_addr = (int(self.regs[4]) & 0x07) << 13
+
+        # TEMPORARY DEBUG: Dump H-scroll table once
+        hscroll_base = (int(self.regs[13]) & 0x3F) << 10
+        hscroll_mode = int(self.regs[11]) & 0x03
+
+        if (
+            not getattr(self, "_hscroll_debug_dumped", False)
+            and hscroll_mode == 0x03
+        ):
+            print(f"\n[VDP DEBUG] H-Scroll Table @ 0x{hscroll_base:04X}")
+
+            for y in range(16):
+                addr = (hscroll_base + y * 4) & 0xFFFF
+
+                pa = (
+                    (int(self.vram[addr]) << 8)
+                    | int(self.vram[(addr + 1) & 0xFFFF])
+                )
+
+                pb = (
+                    (int(self.vram[(addr + 2) & 0xFFFF]) << 8)
+                    | int(self.vram[(addr + 3) & 0xFFFF])
+                )
+
+                print(
+                    f"Line {y:02d}: "
+                    f"Plane A = 0x{pa:04X} (0x{pa & 0x03FF:03X}) | "
+                    f"Plane B = 0x{pb:04X} (0x{pb & 0x03FF:03X})"
+                )
+
+            self._hscroll_debug_dumped = True
+
 
         pb_cram, pb_prio = self._render_plane(plane_b_addr, tiles, True, screen_w, screen_h)
         pa_cram, pa_prio = self._render_plane(plane_a_addr, tiles, False, screen_w, screen_h)
