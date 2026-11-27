@@ -2065,3 +2065,52 @@ assert spr_cram[10, 19] == 0
 assert spr_cram[10, 28] == 0
 
 print("TEST 35 PASSED (BASIC SPRITE RENDERING VERIFIED)")
+
+##### test 36 ######
+print("\nTEST 36: 2x2 SPRITE TILE ORDERING")
+
+vdp36 = VDP()
+vdp36.regs[12] = 0x01
+vdp36.regs[5] = 0x00
+
+# Four solid-color tiles, numbered 1 through 4.
+# Tile 1 = color 1, tile 2 = color 2, etc.
+for tile_num, color in enumerate([1, 2, 3, 4], start=1):
+    packed = (color << 4) | color
+    start = tile_num * 32
+    vdp36.vram[start:start + 32] = packed
+
+# Sprite at (20, 10), size 2x2 tiles.
+# Size byte: width=2 (bits 3:2 = 1), height=2 (bits 1:0 = 1)
+# Base tile = 1, palette line 0.
+sat_entry = np.array([
+    0x00, 0x8A,   # Y = 10 + 128
+    0x05,         # 2x2 tiles
+    0x00,         # Link = 0
+    0x00, 0x01,   # Attribute: tile 1
+    0x00, 0x94    # X = 20 + 128
+], dtype=np.uint8)
+
+vdp36.vram[0:8] = sat_entry
+
+tiles36 = vdp36._decode_all_tiles()
+spr_cram, spr_prio = vdp36._render_sprites(
+    tiles36, 320, 224
+)
+
+# Sample one pixel from each tile position.
+actual = [
+    int(spr_cram[10, 20]),  # top-left
+    int(spr_cram[10, 28]),  # top-right
+    int(spr_cram[18, 20]),  # bottom-left
+    int(spr_cram[18, 28]),  # bottom-right
+]
+
+expected = [1, 3, 2, 4]
+
+print(f"Expected tile arrangement: {expected}")
+print(f"Actual tile arrangement:   {actual}")
+
+assert actual == expected
+
+print("TEST 36 PASSED (2x2 SPRITE TILE ORDERING VERIFIED)")
