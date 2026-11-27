@@ -1652,9 +1652,9 @@ assert after_second == 0x0000
 
 print("TEST 26 PASSED")
 
-'''
+
 # ============================================================
-# TEST 27: HV COUNTER MUST NOT ADVANCE ON READ
+# TEST 27-A: HV COUNTER MUST NOT ADVANCE ON READ
 #
 # No emulated time passes between these two reads.
 # ============================================================
@@ -1677,4 +1677,36 @@ assert first == second
 assert (first >> 8) == 0x42
 
 print("TEST 27 PASSED")
-'''
+
+# ============================================================
+# TEST 27-B: H/V COUNTER READ STABILITY
+# ============================================================
+
+print("\nTEST 27: H/V COUNTER READ STABILITY")
+
+vdp27 = VDP()
+
+# Set a known counter value.
+vdp27._h_counter = 0x42
+vdp27.v_counter = 0x35
+
+# Read the H/V counter twice without advancing emulation time.
+hv_first = vdp27.read_hv()
+hv_second = vdp27.read_hv()
+
+print(f"First H/V read:  0x{hv_first:04X}")
+print(f"Second H/V read: 0x{hv_second:04X}")
+print(f"H counter:       0x{vdp27._h_counter:02X}")
+print(f"V counter:       0x{vdp27.v_counter:02X}")
+
+# Both reads should return the same counter value.
+assert hv_first == hv_second, (
+    f"H/V counter changed between reads: "
+    f"0x{hv_first:04X} -> 0x{hv_second:04X}"
+)
+
+# Verify the expected counter fields.
+assert (hv_first & 0x00FF) == 0x42
+assert ((hv_first >> 8) & 0x00FF) == 0x35
+
+print("TEST 27 PASSED")
