@@ -2114,3 +2114,62 @@ print(f"Actual tile arrangement:   {actual}")
 assert actual == expected
 
 print("TEST 36 PASSED (2x2 SPRITE TILE ORDERING VERIFIED)")
+
+###### test 37 ######
+
+print("\nTEST 37: HARDWARE SPRITE-PER-SCANLINE LIMIT")
+
+vdp37 = VDP()
+vdp37.regs[12] = 0x01  # H40 mode
+vdp37.regs[5] = 0x40  # SAT base = 0x8000
+
+# Tile 1: solid color 1.
+vdp37.vram[32:64] = np.full(32, 0x11, dtype=np.uint8)
+
+sat_base = 0x8000
+sprite_count = 21
+first_x = 8
+y_screen = 10
+
+# Construct 21 sprites, all on the same scanline.
+# Each sprite occupies a separate 8-pixel horizontal interval.
+for i in range(sprite_count):
+    x_screen = first_x + i * 8
+    x_encoded = x_screen + 128
+    y_encoded = y_screen + 128
+
+    link = i + 1 if i < sprite_count - 1 else 0
+
+    entry = np.array([
+        (y_encoded >> 8) & 0xFF,
+        y_encoded & 0xFF,
+        0x00,              # 1x1 tile
+        link,
+        0x00, 0x01,        # Tile 1, palette 0, low priority
+        (x_encoded >> 8) & 0xFF,
+        x_encoded & 0xFF
+    ], dtype=np.uint8)
+
+    addr = sat_base + i * 8
+    vdp37.vram[addr:addr + 8] = entry
+
+tiles37 = vdp37._decode_all_tiles()
+spr_cram, spr_prio = vdp37._render_sprites(
+    tiles37, 320, 224
+)
+
+# Sample the first pixel of every sprite.
+visible = [
+    int(spr_cram[y_screen, first_x + i * 8]) != 0
+    for i in range(sprite_count)
+]
+
+print("Visible sprites:", sum(visible), "of", sprite_count)
+print("First 20 visible:", all(visible[:20]))
+print("21st visible:    ", visible[20])
+print("Visibility map:  ", visible)
+
+assert all(visible[:20]), "One of the first 20 sprites was missing"
+assert not visible[20], "The 21st sprite should be suppressed"
+
+print("TEST 37 PASSED (20-SPRITE SCANLINE LIMIT VERIFIED)")
