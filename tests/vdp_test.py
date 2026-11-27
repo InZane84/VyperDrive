@@ -767,4 +767,91 @@ assert not vdp14.control_latch
 
 print("TEST 14 PASSED")
 
+# ============================================================
+# TEST 15: M68K VSRAM WRITE AND READ
+# ============================================================
+
+rom15 = bytearray(0x400000)
+
+rom15[0:4] = (0x00FFFF00).to_bytes(4, "big")
+rom15[4:8] = (0x00000100).to_bytes(4, "big")
+
+program15 = b""
+
+# Register 15 = 2
+program15 += move_w_absolute(0x8F02, 0x00C00004)
+
+# ------------------------------------------------------------
+# VSRAM WRITE COMMAND: Address 0xC010
+#
+# First word: 0x4010
+# Second word: 0x0017
+# Resulting command: 0x05 (VSRAM Write)
+# ------------------------------------------------------------
+
+program15 += move_w_absolute(0x4010, 0x00C00004)
+program15 += move_w_absolute(0x0017, 0x00C00004)
+
+# Write 0x02AA to VSRAM
+program15 += move_w_absolute(0x02AA, 0x00C00000)
+
+# ------------------------------------------------------------
+# VSRAM READ COMMAND: Address 0xC010
+#
+# First word: 0x0010
+# Second word: 0x0013
+# Resulting command: 0x04 (VSRAM Read)
+# ------------------------------------------------------------
+
+program15 += move_w_absolute(0x0010, 0x00C00004)
+program15 += move_w_absolute(0x0013, 0x00C00004)
+
+# MOVE.W ($00C00000).L, D0
+program15 += (
+    (0x3039).to_bytes(2, "big")
+    + (0x00C00000).to_bytes(4, "big")
+)
+
+# Infinite loop
+program15 += b"\x60\xFE"
+
+rom15[0x100:0x100 + len(program15)] = program15
+
+# Initialize emulator
+vdp15 = VDP()
+bus15 = MegaDriveBus(bytes(rom15), vdp15)
+
+cpu15 = M68K(bus15)
+bus15.cpu = cpu15
+cpu15.reset()
+
+# Distinctive sentinel at VSRAM address zero.
+vdp15.vsram[0x00:0x02] = [0x01, 0x55]
+
+print("\nTEST 15: M68K VSRAM WRITE/READ")
+
+cpu15.step_slice(cpu15.cycles + 1)
+
+actual = vdp15.vsram[0x10:0x12].tolist()
+sentinel = vdp15.vsram[0x00:0x02].tolist()
+d0 = cpu15.d[0]
+
+print(f"Final PC:       0x{cpu15.pc:08X}")
+print(f"D0:             0x{d0:08X}")
+print(f"VSRAM[0x00]:    {[hex(x) for x in sentinel]}")
+print(f"VSRAM[0x10]:    {[hex(x) for x in actual]}")
+print(f"VDP Command:    0x{vdp15.control_code:02X}")
+print(f"VDP Address:    0x{vdp15.address_reg:04X}")
+print(f"VDP Latch:      {vdp15.control_latch}")
+
+assert actual == [0x02, 0xAA]
+assert sentinel == [0x01, 0x55]
+assert (d0 & 0xFFFF) == 0x02AA
+
+assert vdp15.control_code == 0x04
+assert vdp15.address_reg == 0xC012
+assert not vdp15.control_latch
+
+print("TEST 15 PASSED")
+
 print("\nALL TESTS PASSED")
