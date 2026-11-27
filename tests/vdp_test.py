@@ -1171,4 +1171,57 @@ assert not vdp18.control_latch
 
 print("TEST 18 PASSED")
 
+# ============================================================
+# TEST 19: M68K BYTE WRITE TO VDP CONTROL PORT
+# MOVE.B #$87, $C00004
+# Expected VDP word: 0x8787
+# Expected Register 7: 0x87
+# ============================================================
+
+rom19 = bytearray(0x400000)
+
+rom19[0:4] = (0x00FFFF00).to_bytes(4, "big")
+rom19[4:8] = (0x00000100).to_bytes(4, "big")
+
+
+def move_b_absolute(value: int, address: int) -> bytes:
+    return (
+        (0x13FC).to_bytes(2, "big")
+        + (value & 0xFF).to_bytes(2, "big")
+        + address.to_bytes(4, "big")
+    )
+
+
+program19 = b""
+
+# MOVE.B #$87, $C00004
+program19 += move_b_absolute(0x87, 0x00C00004)
+
+# Infinite loop
+program19 += b"\x60\xFE"
+
+rom19[0x100:0x100 + len(program19)] = program19
+
+vdp19 = VDP()
+bus19 = MegaDriveBus(bytes(rom19), vdp19)
+
+cpu19 = M68K(bus19)
+bus19.cpu = cpu19
+cpu19.reset()
+
+print("\nTEST 19: M68K BYTE WRITE TO VDP CONTROL PORT")
+
+cpu19.step_slice(cpu19.cycles + 1)
+
+print(f"Final PC:      0x{cpu19.pc:08X}")
+print(f"VDP Reg 7:     0x{int(vdp19.regs[7]):02X}")
+print(f"VDP Address:   0x{vdp19.address_reg:04X}")
+print(f"VDP Command:   0x{vdp19.control_code:02X}")
+print(f"VDP Latch:     {vdp19.control_latch}")
+
+assert int(vdp19.regs[7]) == 0x87
+assert not vdp19.control_latch
+
+print("TEST 19 PASSED")
+
 print("\nALL TESTS PASSED")
