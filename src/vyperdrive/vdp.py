@@ -198,7 +198,7 @@ class VDP:
                     self.cram[cram_addr] = (word >> 8) & 0xFF
                     self.cram[cram_addr + 1] = word & 0xFF
                 elif target == 0x05:  # VSRAM
-                    vsram_addr = addr & 0x4E
+                    vsram_addr = addr & 0x7E
                     if vsram_addr < 0x50:
                         self.vsram[vsram_addr] = (word >> 8) & 0xFF
                         self.vsram[vsram_addr + 1] = word & 0xFF
