@@ -122,17 +122,18 @@ if __name__ == "__main__":
 
                     for y in range(16):
                         addr = (hscroll_base + y * 4) & 0xFFFF
+                        # read raw bytes
+                        raw = emu.vdp.vram[addr:addr + 4]
+                        # decode two big-endian words
+                        pa = (int(raw[0]) >> 8) | int(raw[1])
+                        pb = (int(raw[0]) << 8) | int(raw[3])
 
-                        pa = (
-                            (int(emu.vdp.vram[addr]) << 8)
-                            | int(emu.vdp.vram[(addr + 1) & 0xFFFF])
+                        print(
+                            f"Line {y:02d}: "
+                            f"RAW={raw.tobytes().hex(' ').upper()} | "
+                            f"PA=0x{pa:04x} | "
+                            f"PB=0x{pb:04x}"
                         )
-
-                        pb = (
-                            (int(emu.vdp.vram[(addr + 2) & 0xFFFF]) << 8)
-                            | int(emu.vdp.vram[(addr + 3) & 0xFFFF])
-                        )
-
 
                     pb_base = (int(emu.vdp.regs[4]) & 0x07) << 13
                     pa_sample = [f"{(emu.vdp.vram[pa_base+i*2]<<8)|emu.vdp.vram[pa_base+i*2+1]:04X}" for i in range(32)]
