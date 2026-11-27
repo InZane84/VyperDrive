@@ -30,6 +30,7 @@ class MegaDriveEmulator:
 
     def run_frame(self):
         CYCLES_PER_LINE = 488
+        scanlines_seen = []
 
         # Exit V-Blank at start of active display (Scanline 0)
         self.vdp.exit_vblank()
@@ -39,6 +40,9 @@ class MegaDriveEmulator:
         h_counter = int(self.vdp.regs[10])
         for line in range(224):
             self.vdp.v_counter = line
+
+            scanlines_seen.append(self.vdp.v_counter)
+
             target_cycles = self.cpu.cycles + CYCLES_PER_LINE
             self.cpu.step_slice(target_cycles)
 
@@ -51,6 +55,9 @@ class MegaDriveEmulator:
 
         # 2. Enter V-Blank (Scanline 224) - expose V-Blank status bit (0x0008) for 1 scanline before IRQ
         self.vdp.v_counter = 224
+
+        scanlines_seen.append(self.vdp.v_counter)
+
         self.vdp.enter_vblank()
         target_cycles = self.cpu.cycles + CYCLES_PER_LINE
         self.cpu.step_slice(target_cycles)
@@ -62,11 +69,36 @@ class MegaDriveEmulator:
         # 3. Remaining V-Blank Period (Scanlines 225 - 261)
         for line in range(225, 262):
             self.vdp.v_counter = line
+
+            scanlines_seen.append(self.vdp.v_counter)
+
             target_cycles = self.cpu.cycles + CYCLES_PER_LINE
             self.cpu.step_slice(target_cycles)
 
         # 4. Render Frame (Dispatches to Neural VDP if attached)
         frame_rgb = self.vdp.render_frame()
+
+        # TEST 28: Verify complete scanline progression
+        assert len(scanlines_seen) == 262, (
+            f"Expected 262 scanlines, got {len(scanlines_seen)}"
+        )
+
+        assert scanlines_seen == list(range(262)), (
+            f"Incorrect scanline progression: {scanlines_seen}"
+        )
+
+        assert scanlines_seen[223] == 223
+        assert scanlines_seen[224] == 224
+        assert scanlines_seen[261] == 261
+
+        print("\nTEST 28: V COUNTER SCANLINE PROGRESSION")
+        print(f"Total scanlines: {len(scanlines_seen)}")
+        print(f"First scanline:  {scanlines_seen[0]}")
+        print(f"Last active:     {scanlines_seen[223]}")
+        print(f"VBlank begins:   {scanlines_seen[224]}")
+        print(f"Last scanline:   {scanlines_seen[261]}")
+        print("TEST 28 PASSED")
+
         return frame_rgb
 
 
