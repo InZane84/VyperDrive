@@ -157,4 +157,60 @@ print(f"Next address:  0x{vdp.address_reg:04X}")
 
 assert actual == [0x12, 0, 0x34, 0, 0x56, 0]
 
+# ============================================================
+# TEST 7: DMA TRIGGERED THROUGH VDP CONTROL PORT
+#
+# Source:      0x1000
+# Destination: 0x2000
+# Length:      3 bytes
+# Mode:        VRAM-to-VRAM Copy
+# ============================================================
+
+vdp = VDP()
+
+# Enable DMA
+vdp.regs[1] = 0x10
+
+# Auto increment
+vdp.regs[15] = 1
+
+# Transfer length = 3
+vdp.regs[19] = 3
+vdp.regs[20] = 0
+
+# DMA source = 0x1000
+vdp.regs[21] = 0x00
+vdp.regs[22] = 0x10
+
+# DMA mode 3 = VRAM copy
+vdp.regs[23] = 0xC0
+
+# Populate source
+vdp.vram[0x1000:0x1003] = [0x12, 0x34, 0x56]
+
+# First control word:
+# CD1:CD0 = 01 (VRAM write)
+# Address lower bits = 0x2000
+vdp.write_control(0x6000)
+
+# Second control word:
+# CD5 = 1 (DMA enable command)
+# Address upper bits = 00
+vdp.write_control(0x0080)
+
+actual = vdp.vram[0x2000:0x2003].tolist()
+
+print("\nTEST 7: CONTROL-PORT DMA")
+print(f"Command:       0x{vdp.control_code:02X}")
+print(f"Destination:   {[hex(x) for x in actual]}")
+print(f"Next address:  0x{vdp.address_reg:04X}")
+print(f"Latch:         {vdp.control_latch}")
+
+assert vdp.control_code == 0x21
+assert actual == [0x12, 0x34, 0x56]
+assert vdp.address_reg == 0x2003
+assert vdp.control_latch is False
+
+print("TEST 7 PASSED")
+
 print("\nALL TESTS PASSED")
