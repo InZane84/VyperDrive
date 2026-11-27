@@ -1,5 +1,6 @@
 #uv run python - <<'PY'
 from vyperdrive.vdp import VDP
+from unicorn.m68k_const import UC_M68K_REG_PC
 
 
 # ============================================================
@@ -352,11 +353,52 @@ print(f"Initial PC: 0x{cpu.pc:08X}")
 print(f"Initial SP: 0x{cpu.a[7]:08X}")
 
 # Execute exactly nine real 68000 instructions.
-cpu.uc.emu_start(
-    cpu.pc,
-    0xFFFFFFFF,
-    count=9
-)
+print("\n[TEST 9] SINGLE-STEP INSTRUCTION TRACE")
+
+# Verify the generated program size.
+print(f"Program length: {len(program)} bytes")
+print(f"Instruction count: {len(program) // 8}")
+
+for i in range(9):
+
+    pc_before = cpu.uc.reg_read(UC_M68K_REG_PC)
+
+    # Read the actual instruction bytes from Unicorn memory.
+    instruction = bytes(
+        cpu.uc.mem_read(pc_before, 8)
+    )
+
+    print(
+        f"\nSTEP {i + 1}: "
+        f"PC=0x{pc_before:08X} "
+        f"BYTES={instruction.hex(' ').upper()}"
+    )
+
+    try:
+        cpu.uc.emu_start(
+            pc_before,
+            0xFFFFFFFF,
+            count=1
+        )
+    except Exception as e:
+        print(f"[EXECUTION ERROR] {e}")
+        break
+
+    pc_after = cpu.uc.reg_read(UC_M68K_REG_PC)
+
+    print(f"PC AFTER: 0x{pc_after:08X}")
+
+    print(
+        f"VDP CONTROL: "
+        f"CMD=0x{vdp.control_code:02X} "
+        f"ADDR=0x{vdp.address_reg:04X} "
+        f"LATCH={vdp.control_latch}"
+    )
+
+    print(
+        f"VDP VRAM[2000:2003]: "
+        f"{vdp.vram[0x2000:0x2003].tobytes().hex(' ').upper()}"
+    )
 
 # Synchronize Unicorn's registers back into the Python CPU.
 cpu._sync_from_unicorn()
