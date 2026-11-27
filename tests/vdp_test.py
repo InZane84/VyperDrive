@@ -1744,3 +1744,34 @@ assert hv_before == hv_after, (
 )
 
 print("TEST 29 PASSED (READ-ONLY BASELINE)")
+
+#==========================================================
+# TEST 30: CPU CYCLE ACCOUNTING
+#==========================================================
+print("\nTEST 30: CPU CYCLE ACCOUNTING")
+
+# Save the initial cycle count.
+initial_cycles = cpu.cycles
+
+# Request a slice of exactly 488 cycles.
+target_cycles = initial_cycles + 488
+
+cpu.step_slice(target_cycles)
+
+actual_cycles = cpu.cycles
+consumed_cycles = actual_cycles - initial_cycles
+
+print(f"Initial cycles:  {initial_cycles}")
+print(f"Target cycles:   {target_cycles}")
+print(f"Actual cycles:   {actual_cycles}")
+print(f"Consumed cycles: {consumed_cycles}")
+
+assert actual_cycles == target_cycles, (
+    f"Expected cycle count {target_cycles}, got {actual_cycles}"
+)
+
+assert consumed_cycles == 488, (
+    f"Expected 488 consumed cycles, got {consumed_cycles}"
+)
+
+print("TEST 30 PASSED")
