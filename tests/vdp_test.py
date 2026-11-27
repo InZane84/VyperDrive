@@ -1610,6 +1610,15 @@ assert d1 == 0xA5E3
 assert vdp25.status == 0xA5E3
 assert vdp25.control_latch is False
 
+# H-Blank must remain unchanged across both reads.
+assert (d0 & 0x0004) == 0
+assert (d1 & 0x0004) == 0
+assert (vdp25.status & 0x0004) == 0
+
+# Sprite collision and overflow clear after first read.
+assert (d0 & 0x0060) == 0x0060
+assert (d1 & 0x0060) == 0
+
 print("TEST 25 PASSED")
 
 
@@ -1642,3 +1651,30 @@ assert second == 0x0000
 assert after_second == 0x0000
 
 print("TEST 26 PASSED")
+
+'''
+# ============================================================
+# TEST 27: HV COUNTER MUST NOT ADVANCE ON READ
+#
+# No emulated time passes between these two reads.
+# ============================================================
+
+vdp27 = VDP()
+vdp27.v_counter = 0x42
+
+print("\nTEST 27: HV COUNTER READ STABILITY")
+
+first = vdp27.read_hv()
+second = vdp27.read_hv()
+
+print(f"First read:  0x{first:04X}")
+print(f"Second read: 0x{second:04X}")
+
+print(f"V counter:   0x{vdp27.v_counter:02X}")
+print(f"H counter:   0x{vdp27._h_counter:02X}")
+
+assert first == second
+assert (first >> 8) == 0x42
+
+print("TEST 27 PASSED")
+'''
