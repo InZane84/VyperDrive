@@ -519,4 +519,58 @@ assert not vdp10.control_latch
 
 print("TEST 10 PASSED")
 
+# ============================================================
+# TEST 11: M68K -> MMIO -> BUS -> VDP DATA PORT -> VRAM
+# ============================================================
+
+rom11 = bytearray(0x400000)
+
+rom11[0:4] = (0x00FFFF00).to_bytes(4, "big")
+rom11[4:8] = (0x00000100).to_bytes(4, "big")
+
+program11 = b""
+
+# Register 15 = 2
+program11 += move_w_absolute(0x8F02, 0x00C00004)
+
+# VRAM write command, destination 0x3000
+program11 += move_w_absolute(0x7000, 0x00C00004)
+program11 += move_w_absolute(0x0000, 0x00C00004)
+
+# Actual data-port write
+program11 += move_w_absolute(0xA1B2, 0x00C00000)
+
+# Infinite loop to keep execution inside mapped ROM.
+program11 += b"\x60\xFE"
+
+rom11[0x100:0x100 + len(program11)] = program11
+
+vdp11 = VDP()
+bus11 = MegaDriveBus(bytes(rom11), vdp11)
+
+cpu11 = M68K(bus11)
+bus11.cpu = cpu11
+cpu11.reset()
+
+print("\nTEST 11: M68K VRAM DATA-PORT WRITE")
+
+cpu11.step_slice(cpu11.cycles + 1)
+
+actual = vdp11.vram[0x3000:0x3002].tolist()
+
+print(f"Final PC:      0x{cpu11.pc:08X}")
+print(f"VDP R15:       0x{int(vdp11.regs[15]):02X}")
+print(f"VDP Command:   0x{vdp11.control_code:02X}")
+print(f"VDP Address:   0x{vdp11.address_reg:04X}")
+print(f"VDP Latch:     {vdp11.control_latch}")
+print(f"VRAM:          {[hex(x) for x in actual]}")
+
+assert int(vdp11.regs[15]) == 2
+assert vdp11.control_code == 0x01
+assert vdp11.address_reg == 0x3002
+assert vdp11.control_latch is False
+assert actual == [0xA1, 0xB2]
+
+print("TEST 11 PASSED")
+
 print("\nALL TESTS PASSED")
