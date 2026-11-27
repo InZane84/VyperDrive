@@ -1329,4 +1329,60 @@ assert not vdp21.control_latch
 
 print("TEST 21 PASSED")
 
+# ============================================================
+# TEST 22: M68K BYTE WRITE TO ODD VDP DATA PORT ADDRESS
+#
+# MOVE.L #$C0000000, $C00004
+# MOVE.B #$0E,       $C00001
+#
+# Expected CRAM: 0E 0E
+# ============================================================
+
+rom22 = bytearray(0x400000)
+
+rom22[0:4] = (0x00FFFF00).to_bytes(4, "big")
+rom22[4:8] = (0x00000100).to_bytes(4, "big")
+
+program22 = b""
+
+# Set CRAM write command, address zero.
+program22 += (
+    (0x23FC).to_bytes(2, "big")
+    + (0xC0000000).to_bytes(4, "big")
+    + (0x00C00004).to_bytes(4, "big")
+)
+
+# Write byte to ODD data-port address.
+program22 += move_b_absolute(0x0E, 0x00C00001)
+
+# Infinite loop
+program22 += b"\x60\xFE"
+
+rom22[0x100:0x100 + len(program22)] = program22
+
+vdp22 = VDP()
+bus22 = MegaDriveBus(bytes(rom22), vdp22)
+
+cpu22 = M68K(bus22)
+bus22.cpu = cpu22
+cpu22.reset()
+
+print("\nTEST 22: ODD-ADDRESS VDP DATA BYTE WRITE")
+
+cpu22.step_slice(cpu22.cycles + 1)
+
+actual = vdp22.cram[0x00:0x02].tolist()
+
+print(f"Final PC:      0x{cpu22.pc:08X}")
+print(f"CRAM[0x00]:    {[hex(x) for x in actual]}")
+print(f"VDP Command:   0x{vdp22.control_code:02X}")
+print(f"VDP Address:   0x{vdp22.address_reg:04X}")
+print(f"VDP Latch:     {vdp22.control_latch}")
+
+assert actual == [0x0E, 0x0E]
+assert vdp22.control_code == 0x03
+assert not vdp22.control_latch
+
+print("TEST 22 PASSED")
+
 print("\nALL TESTS PASSED")
