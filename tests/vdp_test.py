@@ -1662,7 +1662,7 @@ print("TEST 26 PASSED")
 vdp27 = VDP()
 vdp27.v_counter = 0x42
 
-print("\nTEST 27: HV COUNTER READ STABILITY")
+print("\nTEST 27-A: HV COUNTER MUST NOT ADVANCE ON READ")
 
 first = vdp27.read_hv()
 second = vdp27.read_hv()
@@ -1676,13 +1676,13 @@ print(f"H counter:   0x{vdp27._h_counter:02X}")
 assert first == second
 assert (first >> 8) == 0x42
 
-print("TEST 27 PASSED")
+print("TEST 27-A PASSED")
 
 # ============================================================
 # TEST 27-B: H/V COUNTER READ STABILITY
 # ============================================================
 
-print("\nTEST 27: H/V COUNTER READ STABILITY")
+print("\nTEST 27-B: H/V COUNTER READ STABILITY")
 
 vdp27 = VDP()
 
@@ -1709,4 +1709,4 @@ assert hv_first == hv_second, (
 assert (hv_first & 0x00FF) == 0x42
 assert ((hv_first >> 8) & 0x00FF) == 0x35
 
-print("TEST 27 PASSED")
+print("TEST 27-B PASSED")
