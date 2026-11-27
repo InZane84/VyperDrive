@@ -1,5 +1,6 @@
 import numpy as np
-from typing import Any
+from typing import Any, Protocol
+from .hw_types import BitField, BitStruct
 
 class MegaDriveBus:
 
@@ -166,3 +167,71 @@ class MegaDriveBus:
     def write32(self, addr: int, val: int):
         self.write16(addr, (val >> 16) & 0xFFFF)
         self.write16(addr + 2, val & 0xFFFF)
+
+
+class BusDevice(Protocol):
+    """Structural interface satisfied by ROM, WorkRAM, VDP, I/O Ports, and Z80."""
+    def read8(self, offset: int) -> int: ...
+    def write8(self, offset: int, value: int) -> None: ...
+    def read16(self, offset: int) -> int: ...
+    def write16(self, offset: int, value: int) -> None: ...
+
+
+class Address24(BitStruct[int]):
+    """Cleanly decomposes any 32-bit M68K address into its 24-bit bus components."""
+    bus_addr = BitField(lsb=0,  width=24)  # Masks off upper 8 bits automatically
+    bank     = BitField(lsb=21, width=3)   # Top 3 bits (0=ROM, 4=Z80, 5=IO, 6=VDP, 7=RAM)
+    vdp_port = BitField(lsb=0,  width=5)   # VDP port offset (0x00=Data, 0x04=Ctrl, 0x08=HV)
+
+
+class MemoryRegion:
+    def __init__(self, name: str, start: int, end: int, device: BusDevice, mask: int) -> None:
+        self.name = name
+        self.start = start
+        self.end = end
+        self.device = device
+        self.mask = mask
+
+    def contains(self, addr24: int) -> bool:
+        return self.start <= addr24 <= self.end
+
+
+class GenesisBus:
+    def __init__(
+        self,
+        rom: BusDevice,
+        work_ram: BusDevice,
+        vdp: BusDevice,
+        io_ports: BusDevice,
+        z80: BusDevice,
+    ) -> None:
+        self.regions: list[MemoryRegion] = [
+            MemoryRegion("ROM",      0x000000, 0x3FFFFF, rom,      mask=0x3FFFFF),
+            MemoryRegion("Z80_BUS",  0xA00000, 0xA0FFFF, z80,      mask=0x00FFFF),
+            MemoryRegion("IO_PORTS", 0xA10000, 0xA1001F, io_ports, mask=0x00001F),
+            MemoryRegion("VDP",      0xC00000, 0xC0001F, vdp,      mask=0x00001F),
+            MemoryRegion("WORK_RAM", 0xE00000, 0xFFFFFF, work_ram, mask=0x00FFFF),
+        ]
+
+    def _resolve(self, raw_addr: int) -> tuple[BusDevice, int]:
+        addr = Address24(raw_addr).bus_addr
+        for region in self.regions:
+            if region.contains(addr):
+                return region.device, addr & region.mask
+        raise MemoryError(f"Unmapped 24-bit bus access: {hex(addr)}")
+
+    def read8(self, raw_addr: int) -> int:
+        device, local_offset = self._resolve(raw_addr)
+        return device.read8(local_offset)
+
+    def write8(self, raw_addr: int, value: int) -> None:
+        device, local_offset = self._resolve(raw_addr)
+        device.write8(local_offset, value & 0xFF)
+
+    def read16(self, raw_addr: int) -> int:
+        device, local_offset = self._resolve(raw_addr)
+        return device.read16(local_offset)
+
+    def write16(self, raw_addr: int, value: int) -> None:
+        device, local_offset = self._resolve(raw_addr)
+        device.write16(local_offset, value & 0xFFFF)
