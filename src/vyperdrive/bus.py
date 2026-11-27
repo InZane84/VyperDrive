@@ -73,6 +73,17 @@ class MegaDriveBus:
         # 0xC00000 - 0xC0001F: VDP Status & HV Counter (8-bit reads)
         if 0xC00000 <= addr <= 0xC0001F:
             port = addr & 0x1F
+
+            # VDP Data Port (8-bit reads)
+            if port in (0x00, 0x01, 0x02, 0x03):
+                data = self.vdp.read_data()
+
+                # Even address returns MSB; odd address returns LSB.
+                if (port & 1) == 0:
+                    return (data >> 8) & 0xFF
+
+                return data & 0xFF
+
             if port in (0x04, 0x06):
                 return (self.vdp.read_control() >> 8) & 0xFF
             if port in (0x05, 0x07):
