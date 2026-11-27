@@ -213,4 +213,68 @@ assert vdp.control_latch is False
 
 print("TEST 7 PASSED")
 
+# ============================================================
+# TEST 8: DMA THROUGH MEGADRIVE BUS
+#
+# 68000-visible VDP control port: 0xC00004
+# Source:      0x1000
+# Destination: 0x2000
+# Length:      3 bytes
+# Mode:        VRAM-to-VRAM Copy
+# ============================================================
+
+from vyperdrive.bus import MegaDriveBus
+
+vdp = VDP()
+bus = MegaDriveBus(bytes(0x400000), vdp)
+
+
+# Helper: write VDP register through the actual bus
+def write_vdp_register(reg: int, value: int):
+    command = 0x8000 | ((reg & 0x1F) << 8) | (value & 0xFF)
+    bus.write16(0xC00004, command)
+
+
+# Configure DMA through bus-visible register writes
+write_vdp_register(1, 0x10)    # DMA enabled
+write_vdp_register(15, 0x01)   # Auto increment = 1
+write_vdp_register(19, 0x03)   # Length low = 3
+write_vdp_register(20, 0x00)   # Length high = 0
+write_vdp_register(21, 0x00)   # Source low
+write_vdp_register(22, 0x10)   # Source high
+write_vdp_register(23, 0xC0)   # DMA mode 3
+
+
+# Initialize VRAM source data
+vdp.vram[0x1000:0x1003] = [0x12, 0x34, 0x56]
+
+
+# Issue VRAM write address command through bus
+bus.write16(0xC00004, 0x6000)
+bus.write16(0xC00004, 0x0080)
+
+
+# Inspect results
+actual = vdp.vram[0x2000:0x2003].tolist()
+
+print("\nTEST 8: MEGADRIVE BUS -> VDP DMA")
+print(f"R1:            0x{int(vdp.regs[1]):02X}")
+print(f"R15:           0x{int(vdp.regs[15]):02X}")
+print(f"R19:           0x{int(vdp.regs[19]):02X}")
+print(f"R20:           0x{int(vdp.regs[20]):02X}")
+print(f"R21:           0x{int(vdp.regs[21]):02X}")
+print(f"R22:           0x{int(vdp.regs[22]):02X}")
+print(f"R23:           0x{int(vdp.regs[23]):02X}")
+print(f"Destination:   {[hex(x) for x in actual]}")
+print(f"Next address:  0x{vdp.address_reg:04X}")
+print(f"Command:       0x{vdp.control_code:02X}")
+print(f"Latch:         {vdp.control_latch}")
+
+assert actual == [0x12, 0x34, 0x56]
+assert vdp.address_reg == 0x2003
+assert vdp.control_code == 0x21
+assert not vdp.control_latch
+
+print("TEST 8 PASSED")
+
 print("\nALL TESTS PASSED")
