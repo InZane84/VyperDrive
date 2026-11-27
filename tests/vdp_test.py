@@ -1,5 +1,6 @@
 #uv run python - <<'PY'
 from vyperdrive.vdp import VDP
+import numpy as np
 from unicorn.m68k_const import UC_M68K_REG_PC
 
 
