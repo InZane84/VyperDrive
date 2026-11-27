@@ -55,14 +55,14 @@ class VDP:
     def write_control(self, value: int):
         value &= 0xFFFF
         if not self.control_latch:
-            # VDP Register Write (bits 15-14 == 10) only executes on the first control word
+            # VDP Register Write
             if (value & 0xC000) == 0x8000:
                 reg_idx = (value >> 8) & 0x1F
                 reg_val = value & 0xFF
-                if reg_idx < 24:
+
+                if reg_idx < len(self.regs):
                     self.regs[reg_idx] = reg_val
-                self.address_reg = (self.address_reg & 0xC000) | (value & 0x3FFF)
-                self.control_code = (self.control_code & ~0x03) | ((value >> 14) & 0x03)
+
                 self.control_latch = False
                 return
 
@@ -127,8 +127,11 @@ class VDP:
             val = (int(self.vram[vaddr]) << 8) | int(self.vram[vaddr + 1])
         elif code == 0x04:  # VSRAM Read (Big-Endian 16-bit)
             vs_addr = addr & 0x4E
-            if vs_addr + 1 < len(self.vsram):
-                val = (int(self.vsram[vs_addr]) << 8) | int(self.vsram[vs_addr + 1])
+            if vs_addr < 0x50:
+                val = (
+                    (int(self.vsram[vs_addr]) << 8)
+                    | int(self.vsram[vs_addr + 1])
+                )
         elif code == 0x08:  # CRAM Read (Big-Endian 16-bit)
             c_addr = addr & 0x7E
             if c_addr + 1 < len(self.cram):
@@ -194,8 +197,8 @@ class VDP:
         elif dma_mode == 0x03:
             src_addr = int(self.regs[21]) | (int(self.regs[22]) << 8)
             for _ in range(length):
-                byte_val = self.vram[(src_addr ^ 1) & 0xFFFF]
-                self.vram[(self.address_reg ^ 1) & 0xFFFF] = byte_val
+                byte_val = int(self.vram[src_addr & 0xFFF])
+                self.vram[self.address_reg & 0xFFFF] = byte_val
                 src_addr = (src_addr + 1) & 0xFFFF
                 self.address_reg = (self.address_reg + auto_inc) & 0xFFFF
 
@@ -252,19 +255,21 @@ class VDP:
         plane_h_px = plane_h_tiles * 8
 
         # Read nametable words (big-endian)
+        # Read nametable words (big-endian), wrapping around 64KB VRAM
         num_entries = plane_w_tiles * plane_h_tiles
-        nt_bytes = np.frombuffer(
-            self.vram,
-            dtype=">u2",
-            count=min(num_entries, (0x10000 - (name_table_addr & 0xFFFF)) // 2),
-            offset=name_table_addr & 0xFFFE,
-        )
-        if nt_bytes.size < num_entries:
-            padded = np.zeros(num_entries, dtype=np.uint16)
-            padded[: nt_bytes.size] = nt_bytes
-            nt_words = padded.reshape(plane_h_tiles, plane_w_tiles)
-        else:
-            nt_words = nt_bytes.reshape(plane_h_tiles, plane_w_tiles)
+
+        base = name_table_addr & 0xFFFE
+
+        offsets = (
+            base + np.arange(num_entries * 2, dtype=np.uint32)
+        ) & 0xFFFF
+
+        raw = self.vram[offsets]
+
+        nt_words = (
+            (raw[0::2].astype(np.uint16) << 8)
+            | raw[1::2].astype(np.uint16)
+        ).reshape(plane_h_tiles, plane_w_tiles)
 
         # Horizontal Scroll Table base (Reg 13 * 0x400) & Mode (Reg 11 bits 1-0)
         hscroll_base = (int(self.regs[13]) & 0x3F) << 10
@@ -370,19 +375,21 @@ class VDP:
         win_w_tiles = 64 if screen_w == 320 else 32
         win_h_tiles = 32
 
+        # Read Window Name Table (big-endian), wrapping around 64KB VRAM
         num_entries = win_w_tiles * win_h_tiles
-        nt_bytes = np.frombuffer(
-            self.vram,
-            dtype=">u2",
-            count=min(num_entries, (0x10000 - (win_base & 0xFFFE)) // 2),
-            offset=win_base & 0xFFFE,
-        )
-        if nt_bytes.size < num_entries:
-            padded = np.zeros(num_entries, dtype=np.uint16)
-            padded[: nt_bytes.size] = nt_bytes
-            nt_words = padded.reshape(win_h_tiles, win_w_tiles)
-        else:
-            nt_words = nt_bytes.reshape(win_h_tiles, win_w_tiles)
+
+        base = win_base & 0xFFFE
+
+        offsets = (
+            base + np.arange(num_entries * 2, dtype=np.uint32)
+        ) & 0xFFFF
+
+        raw = self.vram[offsets]
+
+        nt_words = (
+            (raw[0::2].astype(np.uint16) << 8)
+            | raw[1::2].astype(np.uint16)
+        ).reshape(win_h_tiles, win_w_tiles)
 
         tile_col = (xs >> 3) % win_w_tiles
         tile_row = (ys >> 3) % win_h_tiles
