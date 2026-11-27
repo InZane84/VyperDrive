@@ -1,7 +1,7 @@
 #uv run python - <<'PY'
 from vyperdrive.vdp import VDP
 import numpy as np
-from unicorn.m68k_const import UC_M68K_REG_PC
+from unicorn.m68k_const import UC_M68K_REG_PC, UC_M68K_REG_D0
 
 
 # ============================================================
@@ -2209,3 +2209,51 @@ assert unicorn_value == 0x1234
 assert bus_value != unicorn_value
 
 print("TEST 38 PASSED (BUS/CPU MEMORY MAPPING DISCREPANCY REPRODUCED)")
+
+#### test 39 #######
+print("\nTEST 39: ACTUAL 68000 ROM/SRAM ACCESS")
+
+rom39 = bytearray(0x400000)
+
+# Program:
+# MOVE.W ($00200000).L, D0
+# NOP
+# STOP #$2700
+program = bytes([
+    0x30, 0x39, 0x00, 0x20, 0x00, 0x00,
+    0x4E, 0x71,
+    0x4E, 0x72, 0x27, 0x00
+])
+
+rom39[0x100:0x100 + len(program)] = program
+
+# Initial stack pointer and program counter.
+rom39[0:8] = bytes([
+    0x00, 0xFF, 0x00, 0x00,
+    0x00, 0x00, 0x01, 0x00
+])
+
+# ROM value at address 0x200000.
+rom39[0x200000:0x200002] = bytes([0x12, 0x34])
+
+vdp39 = VDP()
+bus39 = MegaDriveBus(bytes(rom39), vdp39)
+cpu39 = M68K(bus39)
+
+# SRAM value at the same address.
+bus39.sram[0:2] = bytes([0xAB, 0xCD])
+
+cpu39.reset()
+
+# Execute the MOVE.W instruction.
+cpu39.uc.emu_start(0x100, 0x106, count=1)
+
+d0 = cpu39.uc.reg_read(UC_M68K_REG_D0) & 0xFFFFFFFF
+
+print(f"ROM value:             0x1234")
+print(f"SRAM value:            0xABCD")
+print(f"68000 D0 after MOVE:   0x{d0:08X}")
+
+assert (d0 & 0xFFFF) == 0x1234
+
+print("TEST 39 PASSED (CPU DIRECT ROM ACCESS REPRODUCED)")
