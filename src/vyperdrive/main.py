@@ -2,7 +2,7 @@ import sys
 import time
 from .bus import MegaDriveBus
 from .m68k import M68K
-from .vdp import VDP
+from .vdp_gemini import VDP
 
 
 class MegaDriveEmulator:
