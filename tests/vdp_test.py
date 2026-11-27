@@ -1955,3 +1955,56 @@ for y in range(8):
     assert tiles[2, y].tolist() == expected2
 
 print("TEST 33 PASSED")
+
+####### test 34 #########
+print("\nTEST 34: CONTROLLED PLANE A RENDERING")
+
+vdp34 = VDP()
+
+# Configure H40 display and 32x32 tile plane.
+vdp34.regs[1] = 0x40       # Display enabled
+vdp34.regs[12] = 0x01      # H40: 320 pixels
+vdp34.regs[16] = 0x00      # 32x32 plane
+
+# Plane A name table base = 0xC000.
+vdp34.regs[2] = 0x30
+
+# Full-screen horizontal scroll table at 0xD000.
+vdp34.regs[13] = 0x34
+vdp34.regs[11] = 0x00      # Full-screen H-scroll, full-screen V-scroll
+
+# No scrolling.
+vdp34.vram[0xD000:0xD004] = np.array(
+    [0, 0, 0, 0], dtype=np.uint8
+)
+vdp34.vsram[:] = 0
+
+# Tile 1: alternating pixel values 1, 2, 3, 4, 5, 6, 7, 8.
+tile_row = np.array([0x12, 0x34, 0x56, 0x78], dtype=np.uint8)
+
+for y in range(8):
+    start = 32 + y * 4
+    vdp34.vram[start:start + 4] = tile_row
+
+# Plane A entry at tile position (0, 0):
+# Tile index = 1, no flips, palette 0, low priority.
+vdp34.vram[0xC000] = 0x00
+vdp34.vram[0xC001] = 0x01
+
+tiles34 = vdp34._decode_all_tiles()
+
+pa_cram, pa_prio = vdp34._render_plane(
+    0xC000, tiles34, False, 320, 224
+)
+
+print("Plane A first row:", pa_cram[0, 0:8].tolist())
+print("Plane A second row:", pa_cram[1, 0:8].tolist())
+print("Plane A priority:", pa_prio[0, 0:8].tolist())
+
+expected = [1, 2, 3, 4, 5, 6, 7, 8]
+
+assert pa_cram[0, 0:8].tolist() == expected
+assert pa_cram[1, 0:8].tolist() == expected
+assert not np.any(pa_prio[0, 0:8])
+
+print("TEST 34 PASSED (PLANE A TILE PLACEMENT VERIFIED)")
