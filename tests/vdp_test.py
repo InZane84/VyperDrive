@@ -2297,13 +2297,13 @@ tiles[3, :, :] = 5
 
 # SAT at VRAM address 0.
 # Y = 128 -> screen Y = 0
-vdp.vram[0:8] = bytes([
+vdp.vram[0:8] = np.frombuffer(bytes([
     0x00, 0x80,  # Y position = 128
     0x00,        # 1 tile wide, 1 tile high
     0x00,        # Link = 0 (end of list)
     0xA0, 0x03,  # Priority=1, palette=1, tile=3
     0x00, 0x80,  # X position = 128
-])
+]), dtype=np.uint8)
 
 spr_cram, spr_prio = vdp._render_sprites(
     tiles, screen_w=320, screen_h=224
