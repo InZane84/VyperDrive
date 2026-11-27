@@ -1064,4 +1064,111 @@ assert read_wrapped == 0x01B2
 
 print("TEST 17 PASSED")
 
+# ============================================================
+# TEST 18: M68K CRAM ADDRESS BOUNDARIES
+# ============================================================
+
+rom18 = bytearray(0x400000)
+
+rom18[0:4] = (0x00FFFF00).to_bytes(4, "big")
+rom18[4:8] = (0x00000100).to_bytes(4, "big")
+
+program18 = b""
+
+# Register 15 = 2
+program18 += move_w_absolute(0x8F02, 0x00C00004)
+
+# ------------------------------------------------------------
+# CRAM WRITE: Address 0xC07F
+# Expected physical CRAM address: 0x7E
+# ------------------------------------------------------------
+
+program18 += move_w_absolute(0xC07F, 0x00C00004)
+program18 += move_w_absolute(0x0003, 0x00C00004)
+
+# Write 0x1357
+program18 += move_w_absolute(0x1357, 0x00C00000)
+
+# ------------------------------------------------------------
+# CRAM READ: Address 0xC07E
+# Expected result: 0x1357
+# ------------------------------------------------------------
+
+program18 += move_w_absolute(0x007E, 0x00C00004)
+program18 += move_w_absolute(0x0023, 0x00C00004)
+
+# MOVE.W ($00C00000).L, D0
+program18 += (
+    (0x3039).to_bytes(2, "big")
+    + (0x00C00000).to_bytes(4, "big")
+)
+
+# ------------------------------------------------------------
+# CRAM WRITE: Address 0x0080
+# Expected physical CRAM address: 0x00
+# ------------------------------------------------------------
+
+program18 += move_w_absolute(0xC080, 0x00C00004)
+program18 += move_w_absolute(0x0000, 0x00C00004)
+
+# Write 0x2468
+program18 += move_w_absolute(0x2468, 0x00C00000)
+
+# ------------------------------------------------------------
+# CRAM READ: Address 0x0000
+# Expected result: 0x2468
+# ------------------------------------------------------------
+
+program18 += move_w_absolute(0x0000, 0x00C00004)
+program18 += move_w_absolute(0x0020, 0x00C00004)
+
+# MOVE.W ($00C00000).L, D1
+program18 += (
+    (0x3239).to_bytes(2, "big")
+    + (0x00C00000).to_bytes(4, "big")
+)
+
+# Infinite loop
+program18 += b"\x60\xFE"
+
+rom18[0x100:0x100 + len(program18)] = program18
+
+# Initialize emulator
+vdp18 = VDP()
+bus18 = MegaDriveBus(bytes(rom18), vdp18)
+
+cpu18 = M68K(bus18)
+bus18.cpu = cpu18
+cpu18.reset()
+
+print("\nTEST 18: M68K CRAM ADDRESS BOUNDARIES")
+
+cpu18.step_slice(cpu18.cycles + 1)
+
+d0 = cpu18.d[0] & 0xFFFF
+d1 = cpu18.d[1] & 0xFFFF
+
+cram_zero = vdp18.cram[0x00:0x02].tolist()
+cram_last = vdp18.cram[0x7E:0x80].tolist()
+
+print(f"Final PC:       0x{cpu18.pc:08X}")
+print(f"D0 (0xC07E):    0x{d0:04X}")
+print(f"D1 (0x0000):    0x{d1:04X}")
+print(f"CRAM[0x00]:     {[hex(x) for x in cram_zero]}")
+print(f"CRAM[0x7E]:     {[hex(x) for x in cram_last]}")
+print(f"VDP Command:    0x{vdp18.control_code:02X}")
+print(f"VDP Address:    0x{vdp18.address_reg:04X}")
+print(f"VDP Latch:      {vdp18.control_latch}")
+
+assert d0 == 0x1357
+assert d1 == 0x2468
+
+assert cram_last == [0x13, 0x57]
+assert cram_zero == [0x24, 0x68]
+
+assert vdp18.control_code == 0x08
+assert not vdp18.control_latch
+
+print("TEST 18 PASSED")
+
 print("\nALL TESTS PASSED")
