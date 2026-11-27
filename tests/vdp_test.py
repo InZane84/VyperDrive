@@ -854,4 +854,90 @@ assert not vdp15.control_latch
 
 print("TEST 15 PASSED")
 
+# ============================================================
+# TEST 16: M68K -> VDP DMA -> VSRAM
+# Source:      0xFF1000 (Work RAM)
+# Destination: 0x0010 (VSRAM)
+# Length:      1 word
+# ============================================================
+
+rom16 = bytearray(0x400000)
+
+rom16[0:4] = (0x00FFFF00).to_bytes(4, "big")
+rom16[4:8] = (0x00000100).to_bytes(4, "big")
+
+program16 = b""
+
+# Register 1: DMA enabled
+program16 += move_w_absolute(0x8110, 0x00C00004)
+
+# Register 15: Auto increment = 2
+program16 += move_w_absolute(0x8F02, 0x00C00004)
+
+# Register 19: Transfer length = 1 word
+program16 += move_w_absolute(0x9301, 0x00C00004)
+
+# Register 20: Transfer length high = 0
+program16 += move_w_absolute(0x9400, 0x00C00004)
+
+# Register 21: Source address low
+program16 += move_w_absolute(0x9500, 0x00C00004)
+
+# Register 22: Source address middle
+program16 += move_w_absolute(0x9688, 0x00C00004)
+
+# Register 23: Source address high, mode 1
+program16 += move_w_absolute(0x977F, 0x00C00004)
+
+# VSRAM DMA command:
+# First word: address 0x0010, CD1:CD0 = 01
+program16 += move_w_absolute(0x4010, 0x00C00004)
+
+# Second word: CD5=1, CD2=1, triggering DMA
+program16 += move_w_absolute(0x0097, 0x00C00004)
+
+# Infinite loop
+program16 += b"\x60\xFE"
+
+rom16[0x100:0x100 + len(program16)] = program16
+
+# Initialize emulator
+vdp16 = VDP()
+bus16 = MegaDriveBus(bytes(rom16), vdp16)
+
+cpu16 = M68K(bus16)
+bus16.cpu = cpu16
+cpu16.reset()
+
+# Initialize 68000 Work RAM source at 0xFF1000
+bus16.ram[0x1000:0x1002] = [0x02, 0xAA]
+
+# Initialize distinctive VSRAM sentinel
+vdp16.vsram[0x00:0x02] = [0x01, 0x55]
+
+print("\nTEST 16: M68K DMA TO VSRAM")
+
+print(f"Source RAM:     {bus16.ram[0x1000:0x1002].tobytes().hex(' ').upper()}")
+
+cpu16.step_slice(cpu16.cycles + 1)
+
+sentinel = vdp16.vsram[0x00:0x02].tolist()
+destination = vdp16.vsram[0x10:0x12].tolist()
+
+print(f"Final PC:       0x{cpu16.pc:08X}")
+print(f"VDP R1:         0x{int(vdp16.regs[1]):02X}")
+print(f"VDP R15:        0x{int(vdp16.regs[15]):02X}")
+print(f"VDP R23:        0x{int(vdp16.regs[23]):02X}")
+print(f"VDP Command:    0x{vdp16.control_code:02X}")
+print(f"VDP Address:    0x{vdp16.address_reg:04X}")
+print(f"VSRAM[0x00]:    {[hex(x) for x in sentinel]}")
+print(f"VSRAM[0x10]:    {[hex(x) for x in destination]}")
+
+assert sentinel == [0x01, 0x55]
+assert destination == [0x02, 0xAA]
+assert vdp16.control_code == 0x25
+assert vdp16.address_reg == 0x0012
+
+print("TEST 16 PASSED")
+
 print("\nALL TESTS PASSED")
