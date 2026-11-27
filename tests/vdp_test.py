@@ -573,4 +573,58 @@ assert actual == [0xA1, 0xB2]
 
 print("TEST 11 PASSED")
 
+# ============================================================
+# TEST 12: M68K ODD-ADDRESS VRAM WORD WRITE
+# ============================================================
+
+rom12 = bytearray(0x400000)
+
+rom12[0:4] = (0x00FFFF00).to_bytes(4, "big")
+rom12[4:8] = (0x00000100).to_bytes(4, "big")
+
+program12 = b""
+
+# Register 15 = 2
+program12 += move_w_absolute(0x8F02, 0x00C00004)
+
+# VRAM write command, destination 0x3001 (ODD)
+program12 += move_w_absolute(0x7001, 0x00C00004)
+program12 += move_w_absolute(0x0000, 0x00C00004)
+
+# Write word 0xA1B2
+program12 += move_w_absolute(0xA1B2, 0x00C00000)
+
+# Infinite loop
+program12 += b"\x60\xFE"
+
+rom12[0x100:0x100 + len(program12)] = program12
+
+vdp12 = VDP()
+bus12 = MegaDriveBus(bytes(rom12), vdp12)
+
+cpu12 = M68K(bus12)
+bus12.cpu = cpu12
+cpu12.reset()
+
+print("\nTEST 12: M68K ODD-ADDRESS VRAM WORD WRITE")
+
+cpu12.step_slice(cpu12.cycles + 1)
+
+actual = vdp12.vram[0x3000:0x3002].tolist()
+
+print(f"Final PC:      0x{cpu12.pc:08X}")
+print(f"VDP R15:       0x{int(vdp12.regs[15]):02X}")
+print(f"VDP Command:   0x{vdp12.control_code:02X}")
+print(f"VDP Address:   0x{vdp12.address_reg:04X}")
+print(f"VDP Latch:     {vdp12.control_latch}")
+print(f"VRAM:          {[hex(x) for x in actual]}")
+
+assert int(vdp12.regs[15]) == 2
+assert vdp12.control_code == 0x01
+assert vdp12.address_reg == 0x3003
+assert vdp12.control_latch is False
+assert actual == [0xB2, 0xA1]
+
+print("TEST 12 PASSED")
+
 print("\nALL TESTS PASSED")
