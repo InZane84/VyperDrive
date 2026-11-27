@@ -1486,4 +1486,63 @@ assert vdp23.address_reg == 0x3002
 
 print("TEST 23 PASSED")
 
-print("\nALL TESTS PASSED")
+# ============================================================
+# TEST 24: M68K BYTE READS FROM VDP STATUS REGISTER
+# ============================================================
+
+def run_status_byte_read(port_address: int):
+    rom = bytearray(0x400000)
+
+    rom[0:4] = (0x00FFFF00).to_bytes(4, "big")
+    rom[4:8] = (0x00000100).to_bytes(4, "big")
+
+    # MOVE.B (absolute long), D0
+    program = (
+        (0x1039).to_bytes(2, "big")
+        + port_address.to_bytes(4, "big")
+        + b"\x60\xFE"
+    )
+
+    rom[0x100:0x100 + len(program)] = program
+
+    vdp = VDP()
+    bus = MegaDriveBus(bytes(rom), vdp)
+
+    cpu = M68K(bus)
+    bus.cpu = cpu
+    cpu.reset()
+
+    # Distinctive status pattern for byte-lane testing.
+    vdp.status = 0xA5E3
+    vdp.control_latch = True
+
+    cpu.step_slice(cpu.cycles + 1)
+
+    return (
+        cpu.d[0] & 0xFF,
+        vdp.status,
+        vdp.control_latch
+    )
+
+
+print("\nTEST 24: M68K VDP STATUS BYTE READS")
+
+even_byte, even_status, even_latch = run_status_byte_read(0x00C00004)
+odd_byte, odd_status, odd_latch = run_status_byte_read(0x00C00005)
+
+print(f"C00004 (even): 0x{even_byte:02X}")
+print(f"C00005 (odd):  0x{odd_byte:02X}")
+
+print(f"Status after even read: 0x{even_status:04X}")
+print(f"Status after odd read:  0x{odd_status:04X}")
+
+print(f"Even read latch: {even_latch}")
+print(f"Odd read latch:  {odd_latch}")
+
+assert even_byte == 0xA5
+assert odd_byte == 0xE3
+
+assert even_latch is False
+assert odd_latch is False
+
+print("TEST 24 PASSED")
