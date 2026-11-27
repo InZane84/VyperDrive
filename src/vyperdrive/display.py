@@ -18,7 +18,7 @@ class VyperDisplay:
         sdl2.SDL_Init(sdl2.SDL_INIT_VIDEO | sdl2.SDL_INIT_EVENTS)
 
         # Window layout: 640x448 (2x main screen) + 256x448 (VRAM tile sheet) = 896x448
-        self.win_w = 8960
+        self.win_w = 896
         self.win_h = 448
         self.window = sdl2.SDL_CreateWindow(
             title.encode("utf-8"),
@@ -92,27 +92,6 @@ class VyperDisplay:
             pad &= ~0x20
         if keys[sdl2.SDL_SCANCODE_A]:  # Button A
             pad &= ~0x40
-        if keys[sdl2.SDL_SCANCODE_RETURN]:  # Start
-            pad &= ~0x80
-        bus.pad1_state = pad
-
-        return self.running
-
-        # Map standard directional + Start/A/B/C keys to bus.pad1_state (active-low)
-        keys = sdl2.SDL_GetKeyboardState(None)
-        pad = 0xFF
-        if keys[sdl2.SDL_SCANCODE_UP]:
-            pad &= ~0x01
-        if keys[sdl2.SDL_SCANCODE_DOWN]:
-            pad &= ~0x02
-        if keys[sdl2.SDL_SCANCODE_LEFT]:
-            pad &= ~0x04
-        if keys[sdl2.SDL_SCANCODE_RIGHT]:
-            pad &= ~0x08
-        if keys[sdl2.SDL_SCANCODE_Z]:  # Button B / A
-            pad &= ~0x10
-        if keys[sdl2.SDL_SCANCODE_X]:  # Button C
-            pad &= ~0x20
         if keys[sdl2.SDL_SCANCODE_RETURN]:  # Start
             pad &= ~0x80
         bus.pad1_state = pad
