@@ -221,7 +221,7 @@ class VDP:
             for i in range(length):
 
                 # Capture actual addresses used by your existing code
-                source_index = src_addr & 0xFFF
+                source_index = src_addr & 0xFFFF
                 dest_index = self.address_reg & 0xFFFF
 
                 # Read source and destination BEFORE the write
