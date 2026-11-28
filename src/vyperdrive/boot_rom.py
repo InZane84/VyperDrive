@@ -201,7 +201,7 @@ def boot_rom(rom_path: str) -> None:
     for base in range(0xE00000, 0x1000000, 0x10000):
         mu.mem_map_ptr(base, 0x10000, 3, wram_ptr)
     mu.mem_map_ptr(0xFFFF0000, 0x10000, 3, wram_ptr)
-    ram_dev.mem = memoryview(wram_buf)  # type: ignore[assignment]
+    ram_dev.mem = memoryview(wram_buf).cast("B")  # type: ignore[assignment]
 
     def hook_io_read(uc: Uc, access: int, addr: int, size: int, value: int, user_data: object) -> None:
         if size == 1:

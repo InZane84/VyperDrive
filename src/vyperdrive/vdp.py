@@ -1068,7 +1068,10 @@ class VDPDevice:
         words_remaining = self.regs.dma_length
 
         for _ in range(words_remaining):
-            word = self.bus.read16(src_addr)
+            # Hardware rule: VDP DMA source registers store 23 bits (A22..A1).
+            # If A22 is set (0x400000..0x7FFFFF), the Genesis bus sets A23=1 -> 0xC00000..0xFFFFFF (Work RAM).
+            bus_addr = (src_addr | 0x800000) if (src_addr & 0x400000) else src_addr
+            word = self.bus.read16(bus_addr)
             writer(word)
             self._advance_addr()
             # 68K DMA source wraps within a 128KB bank (bits 16-1)
