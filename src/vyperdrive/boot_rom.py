@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 import sdl2
 from unicorn.unicorn import Uc
-from unicorn import UC_ARCH_M68K, UC_MODE_BIG_ENDIAN, UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE, UC_HOOK_INTR
+from unicorn import UC_ARCH_M68K, UC_MODE_BIG_ENDIAN, UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE, UC_HOOK_INTR, UC_HOOK_MEM_UNMAPPED
 from unicorn.m68k_const import UC_M68K_REG_A7, UC_M68K_REG_PC, UC_M68K_REG_SR
 
 from .bus import GenesisBus, MemoryRegion
@@ -165,6 +165,13 @@ def boot_rom(rom_path: str) -> None:
 
     mu.hook_add(UC_HOOK_MEM_WRITE, hook_ram_write, begin=0xE00000, end=0xFFFFFF)
     mu.hook_add(UC_HOOK_INTR, hook_cpu_exception, user_data=bus)
+
+    def hook_unmapped(uc: Uc, access: int, addr: int, size: int, value: int, user_data: object) -> bool:
+        fault_pc = int(uc.reg_read(UC_M68K_REG_PC))
+        print(f"[Unmapped 32-bit Access] PC=0x{fault_pc:06X} addr=0x{addr:08X} size={size} val=0x{value:X}")
+        return False
+
+    mu.hook_add(UC_HOOK_MEM_UNMAPPED, hook_unmapped)
 
     # Load Initial SSP ($000000) and Reset Vector PC ($000004)
     initial_sp, reset_pc = struct.unpack(">II", padded_rom[:8])
