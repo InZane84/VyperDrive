@@ -41,7 +41,7 @@ class StubDevice:
             return 0xA0
         if offset in (0x03, 0x05, 0x07):  # Controller data ports (no buttons pressed)
             return 0x7F
-        if offset == (0x0100, 0x1100):  # $A11100 Z80 Bus Request status (0 = bus granted to 68K!)
+        if offset in (0x0100, 0x1100):  # $A11100 Z80 Bus Request status (0 = bus granted to 68K!)
             return 0x00
         return self.mem[offset]
 
@@ -226,24 +226,35 @@ def boot_rom(rom_path: str) -> None:
     ram_dev.mem = memoryview(wram_buf).cast("B")  # type: ignore[assignment]
 
     def hook_io_read(uc: Uc, access: int, addr: int, size: int, value: int, user_data: object) -> None:
-        if int(uc.reg_read(UC_M68K_REG_PC)) == 0x000CF2:
-            print(f"[0x000CF2 IO Read] addr=0x{addr:06X} size={size} -> val=0x{bus.read8(addr):02X}")
+        addr &= 0xFFFFFF
+        #if int(uc.reg_read(UC_M68K_REG_PC)) == 0x000CF2:
+            #print(f"[0x000CF2 IO Read] addr=0x{addr:06X} size={size} -> val=0x{bus.read8(addr):02X}")
         if size == 1:
-            uc.mem_write(addr, bytes([bus.read8(addr)]))
+            val = bus.read8(addr) & 0xFF
+            uc.mem_write(addr, bytes([val]))  # <-- Change bus.read8(addr) to val here
         elif size == 2:
-            uc.mem_write(addr, struct.pack(">H", bus.read16(addr)))
+            val = bus.read16(addr) & 0xFFFF
+            uc.mem_write(addr, struct.pack(">H", val))
+        elif size == 4:
+            hi = bus.read16(addr) & 0xFFFF
+            lo = bus.read16((addr + 2) & 0xFFFFFF) & 0xFFFF
+            val = (hi << 16) | lo
+            uc.mem_write(addr, struct.pack(">I", val))
         else:
-            val32 = (bus.read16(addr) << 16) | bus.read16(addr + 2)
-            uc.mem_write(addr, struct.pack(">I", val32))
+            return
 
     def hook_io_write(uc: Uc, access: int, addr: int, size: int, value: int, user_data: object) -> None:
+        addr &= 0xFFFFFF
         if size == 1:
-            bus.write8(addr, value)
+            #bus.write8(addr, value)
+            bus.write8(addr, value & 0xFF)
         elif size == 2:
-            bus.write16(addr, value)
+            #bus.write16(addr, value)
+            bus.write16(addr, value & 0xFFFF)
         else:
             bus.write16(addr, (value >> 16) & 0xFFFF)
-            bus.write16(addr + 2, value & 0xFFFF)
+            #bus.write16(addr + 2, value & 0xFFFF)
+            bus.write16((addr + 2) & 0xFFFFFF, value & 0xFFFF)
 
     mu.hook_add(UC_HOOK_MEM_READ, hook_io_read, begin=0xA00000, end=0xDFFFFF)
     mu.hook_add(UC_HOOK_MEM_WRITE, hook_io_write, begin=0xA00000, end=0xDFFFFF)
@@ -290,8 +301,9 @@ def boot_rom(rom_path: str) -> None:
                 ):
                     running = False
 
+            insns_per_line = 45
             for line in range(262):
-                mu.emu_start(pc, 0x400000, count=cycles_per_line // 6)
+                mu.emu_start(pc, 0xFFFFFFFF, count=insns_per_line)
                 pc = int(mu.reg_read(UC_M68K_REG_PC))
                 irq = vdp.step_scanline(line)
                 if irq is not None:
