@@ -341,7 +341,7 @@ def run_sdl2(rom_path: str) -> None:
 
     frame_renderer = VDPRenderer(vdp.vram, vdp.cram, vdp.vsram, vdp.regs)
 
-    if sdl2.SDL_Init(sdl2.SDL_INIT_VIDEO | sdl2.SDL_INIT_AUDIO) != 0:
+    if sdl2.SDL_Init(sdl2.SDL_INIT_VIDEO | sdl2.SDL_INIT_AUDIO | sdl2.SDL_INIT_GAMECONTROLLER) != 0:
         raise RuntimeError(f"SDL_Init failed: {sdl2.SDL_GetError()}")
 
     want_spec = sdl2.SDL_AudioSpec(53267, sdl2.AUDIO_S16SYS, 2, 1024)
@@ -381,6 +381,32 @@ def run_sdl2(rom_path: str) -> None:
         sdl2.SDLK_z: 0x40,
         sdl2.SDLK_RETURN: 0x80,
     }
+    pad_btn_map = {
+        sdl2.SDL_CONTROLLER_BUTTON_DPAD_UP: 0x01,
+        sdl2.SDL_CONTROLLER_BUTTON_DPAD_DOWN: 0x02,
+        sdl2.SDL_CONTROLLER_BUTTON_DPAD_LEFT: 0x04,
+        sdl2.SDL_CONTROLLER_BUTTON_DPAD_RIGHT: 0x08,
+        sdl2.SDL_CONTROLLER_BUTTON_B: 0x40,              # PS4 Circle -> Genesis B
+        #sdl2.SDL_CONTROLLER_BUTTON_RIGHTSHOULDER: 0x20,  # PS4 R1 -> Genesis C
+        sdl2.SDL_CONTROLLER_BUTTON_Y: 0x20,              # PS4 Triangle -> Genesis C
+        sdl2.SDL_CONTROLLER_BUTTON_A: 0x10,              # PS4 Cross -> Genesis A
+        sdl2.SDL_CONTROLLER_BUTTON_X: 0x40,              # PS4 Square -> Genesis A
+        sdl2.SDL_CONTROLLER_BUTTON_B: 0x20,
+        sdl2.SDL_CONTROLLER_BUTTON_START: 0x80,          # PS4 Options -> Genesis Start
+    }
+    controller = None
+    for idx in range(sdl2.SDL_NumJoysticks()):
+        if sdl2.SDL_IsGameController(idx):
+            controller = sdl2.SDL_GameControllerOpen(idx)
+            if controller:
+                name = sdl2.SDL_GameControllerName(controller).decode("utf-8", errors="replace")
+                print(f"Controller connected: {name}")
+                break
+
+    kb_mask = 0xFF
+    pad_mask = 0xFF
+    stick_mask = 0xFF
+    DEADZONE = 12000
 
     event = sdl2.SDL_Event()
     running = True
@@ -404,6 +430,41 @@ def run_sdl2(rom_path: str) -> None:
                     sym = event.key.keysym.sym
                     if sym in key_map:
                         io_ports.pad1_state |= key_map[sym]
+                elif event.type == sdl2.SDL_CONTROLLERDEVICEADDED and controller is None:
+                    controller = sdl2.SDL_GameControllerOpen(event.cdevice.which)
+                    if controller:
+                        name = sdl2.SDL_GameControllerName(controller).decode("utf-8", errors="replace")
+                        print(f"Controller connected: {name}")
+                elif event.type == sdl2.SDL_CONTROLLERDEVICEREMOVED and controller is not None:
+                    inst_id = sdl2.SDL_JoystickInstanceID(sdl2.SDL_GameControllerGetJoystick(controller))
+                    if event.cdevice.which == inst_id:
+                        sdl2.SDL_GameControllerClose(controller)
+                        controller = None
+                        pad_mask = 0xFF
+                        stick_mask = 0xFF
+                        print("Controller disconnected")
+                elif event.type == sdl2.SDL_CONTROLLERBUTTONDOWN:
+                    btn = event.cbutton.button
+                    if btn in pad_btn_map:
+                        pad_mask &= ~pad_btn_map[btn]
+                    else: print(f"[PAD] Unmapped button ID: {btn}")
+                elif event.type == sdl2.SDL_CONTROLLERBUTTONUP:
+                    btn = event.cbutton.button
+                    if btn in pad_btn_map:
+                        pad_mask |= pad_btn_map[btn]
+                elif event.type == sdl2.SDL_CONTROLLERAXISMOTION:
+                    axis = event.caxis.axis
+                    val = event.caxis.value
+                    if axis == sdl2.SDL_CONTROLLER_AXIS_LEFTX:
+                        stick_mask = (stick_mask | 0x0C) & ~(
+                            0x04 if val < -DEADZONE else (0x08 if val > DEADZONE else 0)
+                        )
+                    elif axis == sdl2.SDL_CONTROLLER_AXIS_LEFTY:
+                        stick_mask = (stick_mask | 0x03) & ~(
+                            0x01 if val < -DEADZONE else (0x02 if val > DEADZONE else 0)
+                        )
+
+            io_ports.pad1_state = kb_mask & pad_mask & stick_mask
 
             # Run 262 NTSC scanlines (step_scanline with render=False; whole-frame render below)
             for line in range(262):
@@ -459,6 +520,8 @@ def run_sdl2(rom_path: str) -> None:
         sdl2.SDL_DestroyTexture(texture)
         sdl2.SDL_DestroyRenderer(renderer)
         sdl2.SDL_DestroyWindow(window)
+        if controller is not None:
+            sdl2.SDL_GameControllerClose(controller)
         sdl2.SDL_Quit()
 
 
