@@ -1134,7 +1134,36 @@ class VDPDevice:
             return
 
         # Sega Genesis VDP quirk: 8-bit writes to Data/Control duplicate the byte into both halves
-        self.write16(offset & ~1, (byte << 8) | byte)    
+        self.write16(offset & ~1, (byte << 8) | byte)
+
+    def step_scanline(self, line: int) -> int | None:
+        """Advances VDP by 1 scanline (0..261 NTSC) and returns IRQ level (4 or 6) if triggered."""
+        self.scanline = line
+        active_height = self.regs.screen_height  # 224 (NTSC) or 240 (PAL)
+
+        # 1. Active display lines (0..223)
+        if line < active_height:
+            self.status.vblank = 0
+            self.renderer.render_scanline(line)
+
+            # H-Int counter decrements on every active scanline
+            if line == 0:
+                self._hint_counter = self.regs.hint_counter
+            else:
+                self._hint_counter -= 1
+                if self._hint_counter < 0:
+                    self._hint_counter = self.regs.hint_counter
+                    if self.regs.hint_enable:
+                        return 4  # Level 4 Horizontal Interrupt
+
+        # 2. Start of V-Blank (line 224)
+        elif line == active_height:
+            self.status.vblank = 1
+            self.status.vint_active = 1
+            if self.regs.vint_enable:
+                return 6  # Level 6 Vertical Blank Interrupt
+
+        return None
 
 
 class VDPRegisters:
