@@ -133,21 +133,21 @@ def bind_genesis_bus(mem: machine68k.Memory, bus: GenesisBus, rom_data: bytes) -
 
     # 3. Route Z80, I/O, and VDP (0xA00000 - 0xDFFFFF -> pages 0xA0..0xDF = 64 pages)
     mem.set_special_range_read_funcs(
-        0xA0,
-        64,
+        0x40,
+        160,
         r8=bus.read8,
         r16=bus.read16,
         r32=lambda addr: (bus.read16(addr) << 16) | bus.read16(addr + 2),
     )
     mem.set_special_range_write_funcs(
-        0xA0,
-        64,
+        0x40,
+        160,
         w8=bus.write8,
         w16=bus.write16,
         w32=lambda addr, val: (
             bus.write16(addr, (val >> 16) & 0xFFFF),
             bus.write16(addr + 2, val & 0xFFFF),
-        ),
+        )[-1],
     )
 
     # 4. Mirror 0xE00000 - 0xFEFFFF (pages 0xE0..0xFE = 31 pages) into 0xFF0000 native RAM
