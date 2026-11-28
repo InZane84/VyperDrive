@@ -182,8 +182,7 @@ def boot_rom(rom_path: str) -> None:
     bus.regions[3].device = vdp
 
     # Map Z80 Bus Request/Reset ($A11100-$A112FF) and TMSS ($A14000-$A14003)
-    bus.regions.append(MemoryRegion("Z80_CTRL", 0xA11100, 0xA112FF, z80_dev, mask=0x0001FF))
-    bus.regions.append(MemoryRegion("TMSS",     0xA14000, 0xA14003, z80_dev, mask=0x000003))
+    bus.regions.append(MemoryRegion("IO_Z80_CTRL", 0xA10020, 0xA1FFFF, z80_dev, mask=0x00FFFF))
 
     mu = Uc(UC_ARCH_M68K, UC_MODE_BIG_ENDIAN)
 
