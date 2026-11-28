@@ -229,12 +229,7 @@ def boot_rom(rom_path: str) -> None:
     mu.mem_write(0x000000, padded_rom)
     mu.mem_map(0xA00000, 0x400000)
 
-    # Map 68000 Work RAM ($00FF0000 - $00FFFFFF)
-    mu.mem_map(0x00FF0000, 0x10000, UC_PROT_ALL)
-
-    # Map 32-bit sign-extended Work RAM mirror ($FFFF0000 - $FFFFFFFF)
-    # Needed because Genesis games set SP via MOVEA.W #$FE00, SP -> 0xFFFFFE00
-    mu.mem_map(0xFFFF0000, 0x10000, UC_PROT_ALL)
+    
     
     wram_buf = (ctypes.c_uint8 * 0x10000)()
     wram_ptr = ctypes.addressof(wram_buf)
