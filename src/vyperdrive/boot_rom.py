@@ -203,6 +203,8 @@ def boot_rom(rom_path: str) -> None:
     ram_dev.mem = memoryview(wram_buf).cast("B")  # type: ignore[assignment]
 
     def hook_io_read(uc: Uc, access: int, addr: int, size: int, value: int, user_data: object) -> None:
+        if int(uc.reg_read(UC_M68K_REG_PC)) == 0x000CF2:
+            print(f"[0x000CF2 IO Read] addr=0x{addr:06X} size={size} -> val=0x{bus.read8(addr):02X}")
         if size == 1:
             uc.mem_write(addr, bytes([bus.read8(addr)]))
         elif size == 2:
