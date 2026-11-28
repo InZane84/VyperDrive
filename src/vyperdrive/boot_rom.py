@@ -1,4 +1,4 @@
-import sys, array
+import sys
 import time
 from pathlib import Path
 
@@ -112,53 +112,29 @@ class Z80StubDevice:
 # ---------------------------------------------------------------------------
 # 2. Custom Memory Bridge for machine68k -> GenesisBus
 # ---------------------------------------------------------------------------
-def bind_genesis_bus(mem: machine68k.Memory, bus: GenesisBus, rom_data: bytes) -> None:
-    """Backs ROM (0x00-0x3F) and Work RAM (0xFF) with native C memory,
-    protects ROM from writes, and routes I/O, Z80, VDP, and RAM mirrors."""
-    # 1. Mirror ROM across the full 4 MiB cartridge region (0x000000 - 0x3FFFFF)
-    rom_len = len(rom_data)
-    for addr in range(0x400000):
-        mem.w8(addr, rom_data[addr % rom_len])
-
-    
-
-    # 3. Route Z80, I/O, and VDP (0xA00000 - 0xDFFFFF -> pages 0xA0..0xDF = 64 pages)
+def bind_genesis_bus(mem: machine68k.Memory, bus: GenesisBus) -> None:
+    """Binds the full 24-bit address space of a machine68k Memory object to GenesisBus."""
+    # Map the full 24-bit address space (0x000000 - 0xFFFFFF -> 256 x 64 KiB pages)
     mem.set_special_range_read_funcs(
-        0x40,
-        160,
+        0x00,
+        256,
         r8=bus.read8,
         r16=bus.read16,
         r32=lambda addr: (bus.read16(addr) << 16) | bus.read16(addr + 2),
     )
     mem.set_special_range_write_funcs(
-        0x40,
-        160,
+        0x00,
+        256,
         w8=bus.write8,
         w16=bus.write16,
         w32=lambda addr, val: (
             bus.write16(addr, (val >> 16) & 0xFFFF),
             bus.write16(addr + 2, val & 0xFFFF),
-        )[-1],
-    )
-
-    # 4. Mirror 0xE00000 - 0xFEFFFF (pages 0xE0..0xFE = 31 pages) into 0xFF0000 native RAM
-    mem.set_special_range_read_funcs(
-        0xE0,
-        31,
-        r8=lambda addr: mem.r8(0xFF0000 | (addr & 0xFFFF)),
-        r16=lambda addr: mem.r16(0xFF0000 | (addr & 0xFFFF)),
-        r32=lambda addr: mem.r32(0xFF0000 | (addr & 0xFFFF)),
-    )
-    mem.set_special_range_write_funcs(
-        0xE0,
-        31,
-        w8=lambda addr, val: mem.w8(0xFF0000 | (addr & 0xFFFF), val),
-        w16=lambda addr, val: mem.w16(0xFF0000 | (addr & 0xFFFF), val),
-        w32=lambda addr, val: mem.w32(0xFF0000 | (addr & 0xFFFF), val),
+        ),
     )
 
 
-def trigger_m68k_irq(cpu: machine68k.CPU, mem: machine68k.Memory, level: int) -> bool:
+def trigger_m68k_irq(cpu: machine68k.CPU, bus: GenesisBus, level: int) -> bool:
     """Emulates an M68000 autovectored hardware interrupt (levels 1-7)."""
     sr = cpu.r_sr()
     mask = (sr >> 8) & 0x07
@@ -174,20 +150,21 @@ def trigger_m68k_irq(cpu: machine68k.CPU, mem: machine68k.Memory, level: int) ->
     # Push 32-bit PC and 16-bit original SR onto supervisor stack
     sp = (cpu.r_sp() - 6) & 0xFFFFFFFF
     cpu.w_sp(sp)
-    mem.w16(sp, sr & 0xFFFF)
-    mem.w16(sp + 2, (pc >> 16) & 0xFFFF)
-    mem.w16(sp + 4, pc & 0xFFFF)
+    #bus.write16(sp, (sr >> 16) & 0xFFFF)  # unused, placeholder
+    bus.write16(sp, sr & 0xFFFF)
+    bus.write16(sp + 2, (pc >> 16) & 0xFFFF)
+    bus.write16(sp + 4, pc & 0xFFFF)
 
     # Fetch autovector (vectors 25..31 -> addresses 0x0064..0x007C)
     vec_addr = (24 + level) * 4
-    cpu.w_pc(mem.r32(vec_addr))
+    handler_pc = (bus.read16(vec_addr) << 16) | bus.read16(vec_addr + 2)
+    cpu.w_pc(handler_pc)
     return True
 
 # ---------------------------------------------------------------------------
 # 3. Main Headless Boot Loop
 # ---------------------------------------------------------------------------
-# def run_headless(rom_path: str, max_frames: int |)
-def run_headless(rom_path: str, max_frames: int | None= None) -> None:
+def run_headless(rom_path: str, max_frames: int = 600) -> None:
     rom_bytes = Path(rom_path).read_bytes()
 
     rom = ROMDevice(rom_bytes)
@@ -195,63 +172,62 @@ def run_headless(rom_path: str, max_frames: int | None= None) -> None:
     io_ports = IOPortsDevice()
     z80 = Z80StubDevice()
 
-    # Allocate 16384 KiB (16 MiB) native C memory for full 24-bit M68000 space
-    mach = machine68k.Machine(machine68k.CPUType.M68000, 16384)
-    cpu = mach.cpu
-    mem = mach.mem
-
-    # VDP DMA reads directly from machine68k Memory so 0xFF0000 Work RAM is visible
+    # Create VDP with a temporary bus proxy, then wire the real GenesisBus
     class BusProxy:
+        bus: GenesisBus
+
         def read16(self, raw_addr: int) -> int:
-            return mem.r16(raw_addr & 0xFFFFFF)
+            return self.bus.read16(raw_addr)
 
     proxy = BusProxy()
     vdp = VDPDevice(bus=proxy)
     bus = GenesisBus(rom=rom, work_ram=work_ram, vdp=vdp, io_ports=io_ports, z80=z80)
+    proxy.bus = bus
 
-    bind_genesis_bus(mem, bus, bytes(rom.data))
+    # Initialize Musashi M68000 core
+    #bind_genesis_bus(WorkRAMDevice, bus)
+    
+    mach = machine68k.Machine(machine68k.CPUType.M68000, 0)
+    cpu = mach.cpu
+    bind_genesis_bus(mach.mem, bus)
     cpu.pulse_reset()
 
-    initial_sp = mem.r32(0x000000)
-    initial_pc = mem.r32(0x000004)
+    initial_sp = (bus.read16(0x000000) << 16) | bus.read16(0x000002)
+    initial_pc = (bus.read16(0x000004) << 16) | bus.read16(0x000006)
     print(f"Booting {Path(rom_path).name} | Initial SP=0x{initial_sp:08X} PC=0x{initial_pc:08X}")
 
-    window_start = time.perf_counter()
+    start_time = time.perf_counter()
 
-    frame = 1
-    while max_frames is None or frame <= max_frames:
+    for frame in range(1, max_frames + 1):
         # NTSC frame = 262 scanlines, ~488 68K cycles per scanline (7.67 MHz / 60 Hz / 262)
         for line in range(262):
             vdp.h_counter = 0
             irq = vdp.step_scanline(line)
             if irq is not None:
-                cpu.set_irq(irq)
+                trigger_m68k_irq(cpu, bus, irq)
 
             mach.execute(488)
 
-            if irq is not None:
-                cpu.set_irq(0)
+            # Clear IRQ line once acknowledged so it doesn't re-fire endlessly
+            #if irq is not None:
+            #    cpu.set_irq(0)
 
-        # Print instantaneous FPS every 60 frames (1 simulated second)
+        # Print telemetry every 60 frames (1 simulated second)
         if frame % 60 == 0:
-            now = time.perf_counter()
-            fps = 60.0 / (now - window_start)
-            window_start = now
-
             pc = cpu.r_pc()
             sr = cpu.r_sr()
             disp = "ON" if vdp.regs.display_enable else "OFF"
             vint = "ON" if vdp.regs.vint_enable else "OFF"
+            elapsed = time.perf_counter() - start_time
+            fps = frame / elapsed
             print(
                 f"Frame {frame:4d} ({fps:5.1f} FPS) | PC=0x{pc:06X} SR=0x{sr:04X} | "
                 f"Display={disp} V-Int={vint} PlaneA=0x{vdp.regs.plane_a_addr:04X}"
             )
-        frame +=1
 
 
 if __name__ == "__main__":
     if len(sys.argv) < 2:
         print("Usage: python -m vyperdrive.boot_rom <path_to_rom.md>")
         sys.exit(1)
-    max_frames = int(sys.argv[2]) if len(sys.argv) > 2 else None
-    run_headless(sys.argv[1], max_frames=max_frames)
+    run_headless(sys.argv[1])
