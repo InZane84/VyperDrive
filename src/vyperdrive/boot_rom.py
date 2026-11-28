@@ -359,7 +359,7 @@ def run_sdl2(rom_path: str) -> None:
         sdl2.SDL_PauseAudioDevice(audio_dev, 0)
 
     window = sdl2.SDL_CreateWindow(
-        f"VyperDrive - {current_rom.name}".encode("utf-8"),
+        b"VyperDrive - It'z Inzane!",
         sdl2.SDL_WINDOWPOS_CENTERED,
         sdl2.SDL_WINDOWPOS_CENTERED,
         640,
@@ -384,7 +384,8 @@ def run_sdl2(rom_path: str) -> None:
     def handle_load_rom(new_rom: Path) -> None:
         nonlocal current_rom, rom, work_ram, io_ports, psg, vdp, z80, bus, mach, cpu, frame_renderer
         current_rom = new_rom
-        sdl2.SDL_SetWindowTitle(window, f"VyperDrive - {current_rom.name}".encode("utf-8"))
+        #sdl2.SDL_SetWindowTitle(window, f"VyperDrive - {current_rom.name}".encode("utf-8"))
+        sdl2.SDL_SetWindowTitle(window, b"VyperDrive - It'z InZane!")
         rom, work_ram, io_ports, psg, vdp, z80, bus, mach, cpu, frame_renderer = boot_machine(current_rom)
 
     def handle_quit() -> None:
@@ -421,7 +422,7 @@ def run_sdl2(rom_path: str) -> None:
     frame_duration = 1.0 / 60.0
     next_frame_time = time.perf_counter()
     skipped_frames = 0
-    MAX_FRAME_SKIP = 2
+    MAX_FRAME_SKIP = 1
     w, h = tex_w, tex_h
 
     try:
