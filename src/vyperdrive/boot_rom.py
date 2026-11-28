@@ -199,8 +199,8 @@ def boot_rom(rom_path: str) -> None:
     wram_buf = (ctypes.c_uint8 * 0x10000)()
     wram_ptr = ctypes.addressof(wram_buf)
     for base in range(0xE00000, 0x1000000, 0x10000):
-        mu.mem_map_ptr(base, 0x10000, 3, wram_ptr)
-    mu.mem_map_ptr(0xFFFF0000, 0x10000, 3, wram_ptr)
+        mu.mem_map_ptr(base, 0x10000, 7, wram_ptr) # 7 = UC_PROT_ALL (Read + Write + Exec)
+    mu.mem_map_ptr(0xFFFF0000, 0x10000, 7, wram_ptr)
     ram_dev.mem = memoryview(wram_buf).cast("B")  # type: ignore[assignment]
 
     def hook_io_read(uc: Uc, access: int, addr: int, size: int, value: int, user_data: object) -> None:
