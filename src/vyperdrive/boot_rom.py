@@ -117,10 +117,10 @@ def bind_genesis_bus(mem: machine68k.Memory, bus: GenesisBus, rom_data: bytes) -
     protects ROM from writes, and routes I/O, Z80, VDP, and RAM mirrors."""
     # 1. Load 4 MiB ROM image into native C memory at 0x000000 (0x00 - 0x3F)
     rom_words = array.array("H", rom_data)
-    if sys.byteorder == "little":
-        rom_words.byteswap()
-    #mem.w_block(0x000000, rom_data)
-    mem.w_block(0x000000, rom_words.tobytes())
+    #if sys.byteorder == "little":
+    #    rom_words.byteswap()
+    mem.w_block(0x000000, rom_data)
+    #mem.w_block(0x000000, rom_words.tobytes())
 
     # 2. Read-only write handler for ROM (0x000000 - 0x3FFFFF -> pages 0x00..0x3F = 64 pages)
     mem.set_special_range_write_funcs(
