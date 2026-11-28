@@ -158,7 +158,7 @@ def run_headless(rom_path: str, max_frames: int = 600) -> None:
     proxy.bus = bus
 
     # Initialize Musashi M68000 core
-    bind_genesis_bus(WorkRAMDevice, bus)
+    #bind_genesis_bus(WorkRAMDevice, bus)
     
     mach = machine68k.Machine(machine68k.CPUType.M68000, 0)
     cpu = mach.cpu
