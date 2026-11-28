@@ -262,6 +262,42 @@ def run_headless(rom_path: str, max_frames: int = 600) -> None:
             )
 
 
+class SysCtrlDevice:
+    """Handles $A10020-$A1FFFF: Z80 BusReq ($A11100), Z80 Reset ($A11200), and TMSS ($A14000)."""
+
+    def __init__(self, z80_sys: GenesisSoundSystem) -> None:
+        self.z80 = z80_sys
+        self.tmss = bytearray(4)
+
+    def read8(self, offset: int) -> int:
+        addr = 0xA10000 | (offset & 0xFFFF)
+        if addr == 0xA11100:
+            # Bit 0: 0 = Z80 bus granted to 68K, 1 = Z80 running
+            return 0x00 if (self.z80.bus_req or not self.z80.reset) else 0x01
+        if addr == 0xA11200:
+            return 0x01 if self.z80.reset else 0x00
+        return 0x00
+
+    def write8(self, offset: int, value: int) -> None:
+        addr = 0xA10000 | (offset & 0xFFFF)
+        value &= 0xFF
+        if addr == 0xA11100:
+            self.z80.bus_req = value & 0x01
+        elif addr == 0xA11200:
+            new_reset = value & 0x01
+            if not self.z80.reset and new_reset:
+                self.z80.reset_z80()
+            self.z80.reset = new_reset
+        elif 0xA14000 <= addr <= 0xA14003:
+            self.tmss[addr & 0x03] = value
+
+    def read16(self, offset: int) -> int:
+        return (self.read8(offset) << 8) | self.read8(offset + 1)
+
+    def write16(self, offset: int, value: int) -> None:
+        self.write8(offset, (value >> 8) & 0xFF)
+        self.write8(offset + 1, value & 0xFF)
+
 def run_sdl2(rom_path: str) -> None:
     rom_bytes = Path(rom_path).read_bytes()
 
@@ -272,15 +308,25 @@ def run_sdl2(rom_path: str) -> None:
     class BusProxy:
         bus: GenesisBus
 
+        def read8(self, raw_addr: int) -> int:
+            return self.bus.read8(raw_addr)
+
+        def write8(self, raw_addr: int, val: int) -> None:
+            self.bus.write8(raw_addr, val)
+
         def read16(self, raw_addr: int) -> int:
             return self.bus.read16(raw_addr)
 
     proxy = BusProxy()
-    psg = SN76489(sample_rate=44100)
+    psg = SN76489(sample_rate=53267)
     vdp = VDPDevice(bus=proxy, psg=psg)
-    z80 = GenesisSoundSystem(bus=proxy, psg=psg, sample_rate=44100)
+    z80 = GenesisSoundSystem(bus=proxy, psg=psg, sample_rate=53267)
 
     bus = GenesisBus(rom=rom, work_ram=work_ram, vdp=vdp, io_ports=io_ports, z80=z80)
+    sys_ctrl = SysCtrlDevice(z80)
+    for r in bus.regions:
+        if r.name == "SYS_CTRL":
+            r.device = sys_ctrl
     proxy.bus = bus
 
     mach = machine68k.Machine(machine68k.CPUType.M68000, 0)
@@ -298,12 +344,12 @@ def run_sdl2(rom_path: str) -> None:
     if sdl2.SDL_Init(sdl2.SDL_INIT_VIDEO | sdl2.SDL_INIT_AUDIO) != 0:
         raise RuntimeError(f"SDL_Init failed: {sdl2.SDL_GetError()}")
 
-    want_spec = sdl2.SDL_AudioSpec(44100, sdl2.AUDIO_S16SYS, 2, 1024)
+    want_spec = sdl2.SDL_AudioSpec(53267, sdl2.AUDIO_S16SYS, 2, 1024)
     have_spec = sdl2.SDL_AudioSpec(0, 0, 0, 0)
     
     audio_dev = sdl2.SDL_OpenAudioDevice(None, 0, want_spec, have_spec, 0)
     if audio_dev > 0:
-        silence = np.zeros((735 * 2, 2), dtype=np.int16)
+        silence = np.zeros((888 * 2, 2), dtype=np.int16)
         sdl2.SDL_QueueAudio(audio_dev, silence.ctypes.data_as(ctypes.c_void_p), silence.nbytes)
         sdl2.SDL_PauseAudioDevice(audio_dev, 0)
 
@@ -386,11 +432,11 @@ def run_sdl2(rom_path: str) -> None:
 
             # Always advance/drain 1 frame of FM + PSG audio so buffers never accumulate
             if audio_dev > 0:
-                fm_stereo = z80.generate_stereo_samples(735).astype(np.int32)
-                psg_mono = (psg.generate_samples(735).astype(np.float32) * 0.65).astype(np.int32)
+                fm_stereo = z80.generate_stereo_samples(888).astype(np.int32)
+                psg_mono = (psg.generate_samples(888).astype(np.float32) * 0.65).astype(np.int32)
                 fm_stereo[:, 0] += psg_mono
                 fm_stereo[:, 1] += psg_mono
-                if sdl2.SDL_GetQueuedAudioSize(audio_dev) < 44100 * 4 // 8:
+                if sdl2.SDL_GetQueuedAudioSize(audio_dev) < 53267 * 4 // 6:
                     mixed = np.clip(fm_stereo, -32768, 32767).astype(np.int16)
                     sdl2.SDL_QueueAudio(audio_dev, mixed.ctypes.data_as(ctypes.c_void_p), mixed.nbytes)
 

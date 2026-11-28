@@ -93,10 +93,6 @@ class GenesisSoundSystem:
     # ------------------------------------------------------------------
     def read8(self, offset: int) -> int:
         offset &= 0xFFFF
-        if offset == 0x1100:
-            return 0x00 if (self.bus_req or not self.reset) else 0x01
-        if offset == 0x1200:
-            return 0x01 if self.reset else 0x00
         if offset < 0x4000:
             return self.z80_ram[offset & 0x1FFF]
         if 0x4000 <= offset < 0x6000:
@@ -106,20 +102,13 @@ class GenesisSoundSystem:
     def write8(self, offset: int, value: int) -> None:
         offset &= 0xFFFF
         value &= 0xFF
-        if offset == 0x1100:
-            self.bus_req = value & 0x01
-            return
-        if offset == 0x1200:
-            new_reset = value & 0x01
-            if not self.reset and new_reset:
-                self.reset_z80()
-            self.reset = new_reset
-            return
         if offset < 0x4000:
             self.z80_ram[offset & 0x1FFF] = value
         elif 0x4000 <= offset < 0x6000:
             self.ym.write(offset & 0x03, value)
-        elif offset == 0x7F11:
+        elif 0x6000 <= offset < 0x6100:
+            self.bank_reg = ((self.bank_reg >> 1) | ((value & 0x01) << 8)) & 0x1FF
+        elif 0x7F11 <= offset <= 0x7F17 and (offset & 1):
             if self.psg is not None:
                 self.psg.write(value)
 
@@ -129,6 +118,7 @@ class GenesisSoundSystem:
     def write16(self, offset: int, value: int) -> None:
         self.write8(offset, (value >> 8) & 0xFF)
         self.write8(offset + 1, value & 0xFF)
+
 
     # ------------------------------------------------------------------
     # Per-Scanline Sub-Stepping (Accurate Timers, DAC Drums & Mid-Frame FM)
