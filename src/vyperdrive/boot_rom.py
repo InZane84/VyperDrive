@@ -104,35 +104,33 @@ def dispatch_m68k_vector(uc: Uc, bus: GenesisBus, vector_num: int, new_mask: int
     return handler_pc
 
 def hook_cpu_exception(uc: Uc, intno: int, user_data: GenesisBus) -> None:
-    # user_data = bus
+    fault_pc = int(uc.reg_read(UC_M68K_REG_PC)) & 0xFFFFFF
 
     if intno == 4:
-        fault_pc = int(uc.reg_read(UC_M68K_REG_PC))
         opcode = user_data.read16(fault_pc)
 
         # Emulate missing Unicorn opcode: MOVEM.W (An)+, <reg_list> (0x4C98..0x4C9F)
         if (opcode & 0xFFF8) == 0x4C98:
             an_idx = opcode & 0x07
             an_reg = M68K_REGS_16[8 + an_idx]
-            reg_mask = user_data.read16(fault_pc + 2)
+            reg_mask = user_data.read16((fault_pc + 2) & 0xFFFFFF)
             addr = int(uc.reg_read(an_reg)) & 0xFFFFFF
 
             for bit in range(16):
                 if (reg_mask >> bit) & 1:
                     word = user_data.read16(addr)
-                    # M68K hardware rule: MOVEM.W sign-extends each 16-bit word to 32 bits!
-                    val32 = (word - 0x10000) & 0xFFFFFFFF if (word & 0x8000) else word
-                    # Don't overwrite the post-increment pointer register if listed in mask
+                    # M68K hardware rule: MOVEM.W sign-extends each 16-bit word to 32 bits
+                    val32 = (word | 0xFFFF0000) if (word & 0x8000) else word
                     if bit != (8 + an_idx):
                         uc.reg_write(M68K_REGS_16[bit], val32)
                     addr = (addr + 2) & 0xFFFFFF
 
             uc.reg_write(an_reg, addr)
             uc.reg_write(UC_M68K_REG_PC, (fault_pc + 4) & 0xFFFFFF)
+            uc.emu_stop()  # Required so Unicorn resumes cleanly at the updated PC!
             return
 
         header = bytes(user_data.read8(0x100 + i) for i in range(16))
-
         sp = int(uc.reg_read(UC_M68K_REG_A7))
         code_dump = " ".join(f"{user_data.read16((fault_pc - 8 + i * 2) & 0xFFFFFF):04X}" for i in range(10))
         stack_dump = " ".join(f"{user_data.read16((sp + i * 2) & 0xFFFFFF):04X}" for i in range(8))
@@ -151,9 +149,14 @@ def hook_cpu_exception(uc: Uc, intno: int, user_data: GenesisBus) -> None:
         )
 
     if intno in (2, 3):
-        fault_pc = int(uc.reg_read(UC_M68K_REG_PC))
         raise RuntimeError(f"[68K Fault] Vector #{intno} at PC=0x{fault_pc:06X}")
+
+    # Advance PC past 2-byte TRAP #n instructions (Vectors 32..47) before pushing return PC
+    if 32 <= intno <= 47:
+        uc.reg_write(UC_M68K_REG_PC, (fault_pc + 2) & 0xFFFFFF)
+
     dispatch_m68k_vector(uc, user_data, intno)
+    uc.emu_stop()  # Required so Unicorn jumps to the vector handler on next emu_start!
 
 
 
