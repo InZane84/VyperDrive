@@ -168,6 +168,7 @@ def boot_rom(rom_path: str) -> None:
 
     # Load Initial SSP ($000000) and Reset Vector PC ($000004)
     initial_sp, reset_pc = struct.unpack(">II", padded_rom[:8])
+    initial_sp = (initial_sp & 0x00FFFFFF) or 0x00FFFFFE
     mu.reg_write(UC_M68K_REG_A7, initial_sp)
     mu.reg_write(UC_M68K_REG_SR, 0x2700)
 
