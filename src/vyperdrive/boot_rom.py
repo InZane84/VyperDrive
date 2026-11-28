@@ -112,25 +112,54 @@ class Z80StubDevice:
 # ---------------------------------------------------------------------------
 # 2. Custom Memory Bridge for machine68k -> GenesisBus
 # ---------------------------------------------------------------------------
-def bind_genesis_bus(mem: machine68k.Memory, bus: GenesisBus) -> None:
-    """Binds the full 24-bit address space of a machine68k Memory object to GenesisBus."""
-    # Map the full 24-bit address space (0x000000 - 0xFFFFFF -> 256 x 64 KiB pages)
+def bind_genesis_bus(
+    mem: machine68k.Memory,
+    bus: GenesisBus,
+    rom_data: bytes,
+    work_ram: WorkRAMDevice,
+) -> None:
+    """Binds the full 24-bit address space of machine68k with O(1) ROM/RAM fast-paths."""
+    wram = work_ram.ram
+    r8_tbl: list = [None] * 256
+    r16_tbl: list = [None] * 256
+    w8_tbl: list = [None] * 256
+    w16_tbl: list = [None] * 256
+
+    rom_r8 = rom_data.__getitem__
+    rom_r16 = lambda addr: (rom_data[addr] << 8) | rom_data[addr + 1]
+    noop_w = lambda addr, val: None
+
+    wram_r8 = lambda addr: wram[addr & 0xFFFF]
+    wram_r16 = lambda addr: (wram[addr & 0xFFFF] << 8) | wram[(addr + 1) & 0xFFFF]
+    wram_w8 = lambda addr, val: wram.__setitem__(addr & 0xFFFF, val & 0xFF)
+    wram_w16 = lambda addr, val: (
+        wram.__setitem__(addr & 0xFFFF, (val >> 8) & 0xFF),
+        wram.__setitem__((addr + 1) & 0xFFFF, val & 0xFF),
+    )
+
+    for p_idx in range(0x00, 0x40):
+        r8_tbl[p_idx], r16_tbl[p_idx], w8_tbl[p_idx], w16_tbl[p_idx] = rom_r8, rom_r16, noop_w, noop_w
+    for p_idx in range(0x40, 0xE0):
+        r8_tbl[p_idx], r16_tbl[p_idx], w8_tbl[p_idx], w16_tbl[p_idx] = bus.read8, bus.read16, bus.write8, bus.write16
+    for p_idx in range(0xE0, 0x100):
+        r8_tbl[p_idx], r16_tbl[p_idx], w8_tbl[p_idx], w16_tbl[p_idx] = wram_r8, wram_r16, wram_w8, wram_w16
+
     mem.set_special_range_read_funcs(
         0x00,
         256,
-        r8=bus.read8,
-        r16=bus.read16,
-        r32=lambda addr: (bus.read16(addr) << 16) | bus.read16(addr + 2),
+        r8=lambda addr: r8_tbl[addr >> 16](addr),
+        r16=lambda addr: r16_tbl[addr >> 16](addr),
+        r32=lambda addr: (r16_tbl[addr >> 16](addr) << 16) | r16_tbl[(addr + 2) >> 16](addr + 2),
     )
     mem.set_special_range_write_funcs(
         0x00,
         256,
-        w8=bus.write8,
-        w16=bus.write16,
+        w8=lambda addr, val: w8_tbl[addr >> 16](addr, val),
+        w16=lambda addr, val: w16_tbl[addr >> 16](addr, val),
         w32=lambda addr, val: (
-            bus.write16(addr, (val >> 16) & 0xFFFF),
-            bus.write16(addr + 2, val & 0xFFFF),
-        ),
+            w16_tbl[addr >> 16](addr, (val >> 16) & 0xFFFF),
+            w16_tbl[(addr + 2) >> 16](addr + 2, val & 0xFFFF),
+        )[-1],
     )
 
 
@@ -189,7 +218,7 @@ def run_headless(rom_path: str, max_frames: int = 600) -> None:
     
     mach = machine68k.Machine(machine68k.CPUType.M68000, 0)
     cpu = mach.cpu
-    bind_genesis_bus(mach.mem, bus)
+    bind_genesis_bus(mach.mem, bus, bytes(rom.data), work_ram)
     cpu.pulse_reset()
 
     initial_sp = (bus.read16(0x000000) << 16) | bus.read16(0x000002)
@@ -202,7 +231,7 @@ def run_headless(rom_path: str, max_frames: int = 600) -> None:
         # NTSC frame = 262 scanlines, ~488 68K cycles per scanline (7.67 MHz / 60 Hz / 262)
         for line in range(262):
             vdp.h_counter = 0
-            irq = vdp.step_scanline(line)
+            irq = vdp.step_scanline(line, render=False)
             if irq is not None:
                 trigger_m68k_irq(cpu, bus, irq)
 

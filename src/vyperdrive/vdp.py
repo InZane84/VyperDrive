@@ -1158,7 +1158,7 @@ class VDPDevice:
         # Sega Genesis VDP quirk: 8-bit writes to Data/Control duplicate the byte into both halves
         self.write16(offset & ~1, (byte << 8) | byte)
 
-    def step_scanline(self, line: int) -> int | None:
+    def step_scanline(self, line: int, render: bool = True) -> int | None:
         """Advances VDP by 1 scanline (0..261 NTSC) and returns IRQ level (4 or 6) if triggered."""
         self.scanline = line
         active_height = self.regs.screen_height  # 224 (NTSC) or 240 (PAL)
@@ -1166,7 +1166,8 @@ class VDPDevice:
         # 1. Active display lines (0..223)
         if line < active_height:
             self.status.vblank = 0
-            self.renderer.render_scanline(line)
+            if render:
+                self.renderer.render_scanline(line)
 
             # H-Int counter decrements on every active scanline
             if line == 0:
@@ -1405,6 +1406,11 @@ class ScanlineRenderer:
 
         # Pre-allocate the maximum PAL framebuffer (240 x 320 x 3) once
         self.framebuffer = np.zeros((240, 320, 3), dtype=np.uint8)
+        self._x_coords_map = {
+            256: np.arange(256, dtype=np.int16),
+            320: np.arange(320, dtype=np.int16),
+        }
+        self._plane_cache: dict[tuple[int, int, int], tuple[bytes, VDPEntryTable]] = {}
 
     def render_scanline(self, y: int) -> None:
         """Composites a single horizontal scanline `y` using the VDP's exact state on that line."""
@@ -1420,7 +1426,7 @@ class ScanlineRenderer:
         tiles = self.patterns.decode_all()
 
         # 2. Sample H-Scroll and V-Scroll specifically for scanline `y`
-        x_coords = np.arange(w, dtype=np.int16)
+        x_coords = self._x_coords_map[w]
         hscroll = HScrollTable(self.vram, self.regs.hscroll_addr, self.regs.hscroll_mode, y + 1)
         vscroll = VScrollTable(self.vsram, self.regs.vscroll_mode, w)
 
@@ -1482,7 +1488,14 @@ class ScanlineRenderer:
     ) -> tuple[NDArray[np.uint8], NDArray[np.uint16]]:
         pw = self.regs.plane_width_tiles
         ph = self.regs.plane_height_tiles
-        entries = VDPPlane(self.vram, base_addr=base_addr, width=pw, height=ph).entries
+        raw_grid = self.vram.words(offset=base_addr, count=pw * ph, shape=(ph, pw))
+        grid_key = raw_grid.tobytes()
+        cached_plane = self._plane_cache.get((base_addr, pw, ph))
+        if cached_plane is not None and cached_plane[0] == grid_key:
+            entries = cached_plane[1]
+        else:
+            entries = VDPEntryTable(raw_grid)
+            self._plane_cache[(base_addr, pw, ph)] = (grid_key, entries)
 
         map_x = (x_coords - h_offset) % (pw * 8)
         map_y = (y + v_offsets) % (ph * 8)
@@ -1545,26 +1558,38 @@ class ScanlineRenderer:
         idx = 0
         visited: set[int] = set()
 
+        spr_y_list = spr_table.y.tolist()
+        spr_x_list = spr_table.x.tolist()
+        spr_h_list = (spr_table.height_tiles * 8).tolist()
+        spr_w_list = (spr_table.width_tiles * 8).tolist()
+        spr_link_list = spr_table.link.tolist()
+        attrs_all = spr_table.attrs
+        h_flip_list = attrs_all.h_flip.tolist()
+        v_flip_list = attrs_all.v_flip.tolist()
+        tile_idx_list = attrs_all.tile_idx.tolist()
+        pal_line_list = attrs_all.pal_line.tolist()
+        priority_list = attrs_all.priority.tolist()
+
         while idx < max_sprites and idx not in visited:
             visited.add(idx)
-            sy = int(spr_table.y[idx])
-            sh = int(spr_table.height_tiles[idx]) * 8
+            sy = spr_y_list[idx]
+            sh = spr_h_list[idx]
 
             if sy <= y < sy + sh:
-                sw = int(spr_table.width_tiles[idx]) * 8
+                sw = spr_w_list[idx]
                 line_sprites.append((idx, sy, sh, sw))
                 pixels_drawn += sw
                 if len(line_sprites) >= max_per_line or pixels_drawn >= max_pixels:
                     break
 
-            next_idx = int(spr_table.link[idx])
+            next_idx = spr_link_list[idx]
             if next_idx == 0:
                 break
             idx = next_idx
 
         # 2. Composite matching sprites in reverse order
         for s_idx, sy, sh, sw in reversed(line_sprites):
-            sx = int(spr_table.x[s_idx])
+            sx = spr_x_list[s_idx]
             if sx + sw <= 0 or sx >= w:
                 continue
 
@@ -1572,21 +1597,20 @@ class ScanlineRenderer:
             local_x = np.arange(x0 - sx, x1 - sx, dtype=np.int16)
             local_y = y - sy
 
-            attrs = spr_table.attrs[s_idx]
-            if attrs.h_flip:
+            if h_flip_list[s_idx]:
                 local_x = (sw - 1) - local_x
-            if attrs.v_flip:
+            if v_flip_list[s_idx]:
                 local_y = (sh - 1) - local_y
 
             ht = sh >> 3
             tile_col = local_x >> 3
             tile_row = local_y >> 3
-            tile_id = (attrs.tile_idx + tile_col * ht + tile_row) & 0x07FF
+            tile_id = (tile_idx_list[s_idx] + tile_col * ht + tile_row) & 0x07FF
 
             color_nibble = tiles[tile_id, local_y & 0x07, local_x & 0x07]
-            cram_idx = ((attrs.pal_line << 4) | color_nibble).astype(np.uint8)
+            cram_idx = ((pal_line_list[s_idx] << 4) | color_nibble).astype(np.uint8)
 
-            target = spr_hi if attrs.priority else spr_lo
+            target = spr_hi if priority_list[s_idx] else spr_lo
             opaque = color_nibble != 0
             target[x0:x1][opaque] = cram_idx[opaque]
 
