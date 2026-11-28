@@ -733,9 +733,14 @@ class PatternTable:
 
     def __init__(self, vram: VideoMemory) -> None:
         self._vram = vram
+        self._cache_key: bytes | None = None
+        self._cache_tiles: NDArray[np.uint8] | None = None
 
     def decode_all(self) -> NDArray[np.uint8]:
         raw_bytes = self._vram.bytes(offset=0, count=2048 * 32)
+        key = raw_bytes.tobytes()
+        if key == self._cache_key and self._cache_tiles is not None:
+            return self._cache_tiles
         #raw_bytes = np.frombuffer(self._vram, dtype=np.uint8, count=2048 * 32)
         hi_nibbles = (raw_bytes >> 4) & 0x0F
         lo_nibbles = raw_bytes & 0x0F
@@ -743,6 +748,9 @@ class PatternTable:
         pixels = np.empty(2048 * 64, dtype=np.uint8)
         pixels[0::2] = hi_nibbles
         pixels[1::2] = lo_nibbles
+        tiles = pixels.reshape(2048, 8, 8)
+        self._cache_key = key
+        self._cache_tiles = tiles
         return pixels.reshape(2048, 8, 8)
 
 
@@ -753,12 +761,23 @@ class CRAMView:
 
     def __init__(self, cram: VideoMemory):
         self._cram = cram
+        self._cache_key: bytes | None = None
+        self._cache_rgb: NDArray[np.uint8] | None = None
 
     @property
     def rgb888(self) -> NDArray[np.uint8]:
-        colors = CRAMColor(self._cram.words(offset=0, count=64, shape=(4, 16)))
+        raw_words = self._cram.words(offset=0, count=64, shape=(4, 16))
+        key = raw_words.tobytes()
+        if key == self._cache_key and self._cache_rgb is not None:
+            return self._cache_rgb
+        #colors = CRAMColor(self._cram.words(offset=0, count=64, shape=(4, 16)))
+        colors = CRAMColor(raw_words)
+        rgb = np.stack([colors.red * 36, colors.green * 36, colors.blue * 36], axis=-1).astype(np.uint8)
+        self._cache_key = key
+        self._cache_rgb = rgb
+        return rgb
         # Scale 3-bit hardware levels (0..7) to 8-bit RGB (0..252)
-        return np.stack([colors.red * 36, colors.green * 36, colors.blue * 36], axis=-1).astype(np.uint8)
+        #return np.stack([colors.red * 36, colors.green * 36, colors.blue * 36], axis=-1).astype(np.uint8)
 
 
 #VDP Control Port Command Word (Replaces 0xE000 / 0xC000 / CD0-CD5 masks) ---
