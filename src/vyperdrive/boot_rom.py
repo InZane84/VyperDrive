@@ -134,6 +134,33 @@ def bind_genesis_bus(mem: machine68k.Memory, bus: GenesisBus) -> None:
     )
 
 
+def trigger_m68k_irq(cpu: machine68k.CPU, bus: GenesisBus, level: int) -> bool:
+    """Emulates an M68000 autovectored hardware interrupt (levels 1-7)."""
+    sr = cpu.r_sr()
+    mask = (sr >> 8) & 0x07
+    if level != 7 and level <= mask:
+        return False
+
+    pc = cpu.r_pc()
+
+    # Enter supervisor mode (updates active SP to ISP if currently in user mode)
+    new_sr = (sr & 0x78FF) | 0x2000 | ((level & 0x07) << 8)
+    cpu.w_sr(new_sr)
+
+    # Push 32-bit PC and 16-bit original SR onto supervisor stack
+    sp = (cpu.r_sp() - 6) & 0xFFFFFFFF
+    cpu.w_sp(sp)
+    #bus.write16(sp, (sr >> 16) & 0xFFFF)  # unused, placeholder
+    bus.write16(sp, sr & 0xFFFF)
+    bus.write16(sp + 2, (pc >> 16) & 0xFFFF)
+    bus.write16(sp + 4, pc & 0xFFFF)
+
+    # Fetch autovector (vectors 25..31 -> addresses 0x0064..0x007C)
+    vec_addr = (24 + level) * 4
+    handler_pc = (bus.read16(vec_addr) << 16) | bus.read16(vec_addr + 2)
+    cpu.w_pc(handler_pc)
+    return True
+
 # ---------------------------------------------------------------------------
 # 3. Main Headless Boot Loop
 # ---------------------------------------------------------------------------
@@ -177,7 +204,7 @@ def run_headless(rom_path: str, max_frames: int = 600) -> None:
             vdp.h_counter = 0
             irq = vdp.step_scanline(line)
             if irq is not None:
-                cpu.set_irq(irq)
+                trigger_m68k_irq(cpu, bus, irq)
 
             mach.execute(488)
 
