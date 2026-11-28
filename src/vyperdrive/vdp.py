@@ -954,6 +954,9 @@ class VDPDevice:
         self.cmd = VDPCommandLatch(0)
         self.pending_second_word = False
         self.pending_dma_fill = False
+
+        self.pending_vint = False
+
         self.target = VDPTarget.VRAM_READ
         self.addr = 0
 
@@ -1022,7 +1025,10 @@ class VDPDevice:
         if not self.pending_second_word:
             packet = VDPRegisterWrite(word)
             if packet.is_register_write:
+                old_vint = self.regs.vint_enable
                 self.regs.write(packet.reg_num, packet.data)
+                if packet.reg_num == 1 and not old_vint and self.regs.vint_enable and self.status.vint_active:
+                    self.pending_vint = True
                 return
 
             # First word of a 32-bit address/DMA command

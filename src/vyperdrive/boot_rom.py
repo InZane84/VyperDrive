@@ -171,6 +171,8 @@ def bind_genesis_bus(
     )
 
 
+_cpu_saved_isp: dict[int, int] = {}
+
 def trigger_m68k_irq(cpu: machine68k.CPU, bus: GenesisBus, level: int) -> bool:
     """Emulates an M68000 autovectored hardware interrupt (levels 1-7)."""
     sr = cpu.r_sr()
@@ -179,18 +181,29 @@ def trigger_m68k_irq(cpu: machine68k.CPU, bus: GenesisBus, level: int) -> bool:
         return False
 
     pc = cpu.r_pc()
+    in_user_mode = (sr & 0x2000) == 0
 
-    # Enter supervisor mode (updates active SP to ISP if currently in user mode)
+    if in_user_mode:
+        # Capture User SP before w_sr() clobbers USP/ISP in machine68k!
+        usp = cpu.r_sp()
+        isp = _cpu_saved_isp.get(id(cpu), 0xFFFFFC00)
+    else:
+        usp = cpu.r_usp()
+        isp = cpu.r_sp()
+
+    # Push 6-byte M68000 exception frame onto Supervisor Stack (ISP)
+    isp = (isp - 6) & 0xFFFFFFFF
+    bus.write16(isp, sr & 0xFFFF)
+    bus.write16(isp + 2, (pc >> 16) & 0xFFFF)
+    bus.write16(isp + 4, pc & 0xFFFF)
+
+    # Switch to Supervisor Mode, then explicitly restore BOTH ISP and USP
     new_sr = (sr & 0x78FF) | 0x2000 | ((level & 0x07) << 8)
     cpu.w_sr(new_sr)
-
-    # Push 32-bit PC and 16-bit original SR onto supervisor stack
-    sp = (cpu.r_sp() - 6) & 0xFFFFFFFF
-    cpu.w_sp(sp)
-    #bus.write16(sp, (sr >> 16) & 0xFFFF)  # unused, placeholder
-    bus.write16(sp, sr & 0xFFFF)
-    bus.write16(sp + 2, (pc >> 16) & 0xFFFF)
-    bus.write16(sp + 4, pc & 0xFFFF)
+    cpu.w_isp(isp)
+    cpu.w_sp(isp)
+    cpu.w_usp(usp)
+    _cpu_saved_isp[id(cpu)] = isp
 
     # Fetch autovector (vectors 25..31 -> addresses 0x0064..0x007C)
     vec_addr = (24 + level) * 4
@@ -336,6 +349,11 @@ def run_sdl2(rom_path: str) -> None:
         mach = machine68k.Machine(machine68k.CPUType.M68000, 0)
         cpu = mach.cpu
         bind_genesis_bus(mach.mem, bus, bytes(rom.data), work_ram)
+
+        
+
+        
+
         cpu.pulse_reset()
 
         initial_sp = (bus.read16(0x000000) << 16) | bus.read16(0x000002)
@@ -489,6 +507,9 @@ def run_sdl2(rom_path: str) -> None:
                     if irq is not None:
                         trigger_m68k_irq(cpu, bus, irq)
                     mach.execute(488)
+                    if vdp.pending_vint:
+                        vdp.pending_vint = False
+                        trigger_m68k_irq(cpu, bus, 6)
                     z80.step_scanline(line)
 
             # Always push 60 Hz audio first so sound never underruns or clips
