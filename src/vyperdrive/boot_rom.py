@@ -39,7 +39,7 @@ class StubDevice:
             return 0xA0
         if offset in (0x03, 0x05, 0x07):  # Controller data ports (no buttons pressed)
             return 0x7F
-        if offset == 0x0100:  # $A11100 Z80 Bus Request status (0 = bus granted to 68K!)
+        if offset == (0x0100, 0x1100):  # $A11100 Z80 Bus Request status (0 = bus granted to 68K!)
             return 0x00
         return self.mem[offset & 0xFFFF]
 
