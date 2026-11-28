@@ -205,11 +205,24 @@ class GenesisBus:
         io_ports: BusDevice,
         z80: BusDevice,
     ) -> None:
+        
         self.regions: list[MemoryRegion] = [
-            MemoryRegion("ROM",      0x000000, 0x3FFFFF, rom,      mask=0x3FFFFF),
-            MemoryRegion("Z80_BUS",  0xA00000, 0xA0FFFF, z80,      mask=0x00FFFF),
+            # Cartridge ROM/SRAM ($000000 - $3FFFFF)
+            MemoryRegion("ROM", 0x000000, 0x3FFFFF, rom, mask=0x3FFFFF),
+
+            # Z80 Address Space ($A00000 - $A0FFFF, 64KB window)
+            MemoryRegion("Z80_BUS", 0xA00000, 0xA0FFFF, z80, mask=0x00FFFF),
+
+            # Joypad/Version/Serial I/O Ports ($A10000 - $A1001F, mirrored every 32 bytes)
             MemoryRegion("IO_PORTS", 0xA10000, 0xA1001F, io_ports, mask=0x00001F),
-            MemoryRegion("VDP",      0xC00000, 0xC0001F, vdp,      mask=0x00001F),
+
+            # System Control:Memory Mode ($A11000), Z80 BusReq ($A11100), Z80 Reset ($A11200), TMSS ($A14000)
+            MemoryRegion("SYS_CTRL", 0xA10020, 0xA1FFFF, z80, mask=0x00FFFF),
+
+            # VDP & PSG Ports ($C00000 - $DFFFFF, mirrored every 32 bytes across $C0-$DF)
+            MemoryRegion("VDP", 0xC00000, 0xDFFFFF, vdp, mask=0x00001F),
+            
+            # 68000 Work RAM ($E00000 - $FFFFFF, 64KB mirrored 32 times)
             MemoryRegion("WORK_RAM", 0xE00000, 0xFFFFFF, work_ram, mask=0x00FFFF),
         ]
 

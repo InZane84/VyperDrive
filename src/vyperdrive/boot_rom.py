@@ -179,10 +179,10 @@ def boot_rom(rom_path: str) -> None:
 
     bus = GenesisBus(rom=rom_dev, work_ram=ram_dev, vdp=None, io_ports=io_dev, z80=z80_dev)  # type: ignore[arg-type]
     vdp = VDPDevice(bus)
-    bus.regions[3].device = vdp
+    next(r for r in bus.regions if r.name == "VDP").device = vdp
 
     # Map Z80 Bus Request/Reset ($A11100-$A112FF) and TMSS ($A14000-$A14003)
-    bus.regions.append(MemoryRegion("IO_Z80_CTRL", 0xA10020, 0xA1FFFF, z80_dev, mask=0x00FFFF))
+    #bus.regions.append(MemoryRegion("IO_Z80_CTRL", 0xA10020, 0xA1FFFF, z80_dev, mask=0x00FFFF))
 
     mu = Uc(UC_ARCH_M68K, UC_MODE_BIG_ENDIAN)
 
