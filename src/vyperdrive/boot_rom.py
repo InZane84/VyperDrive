@@ -7,6 +7,8 @@ import sdl2
 from unicorn.unicorn import Uc
 from unicorn import UC_ARCH_M68K, UC_MODE_BIG_ENDIAN, UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE, UC_HOOK_INTR, UC_HOOK_MEM_UNMAPPED
 from unicorn.m68k_const import UC_M68K_REG_A7, UC_M68K_REG_PC, UC_M68K_REG_SR
+
+
 from unicorn.m68k_const import (
     UC_M68K_REG_D0, UC_M68K_REG_D1, UC_M68K_REG_D2, UC_M68K_REG_D3,
     UC_M68K_REG_D4, UC_M68K_REG_D5, UC_M68K_REG_D6, UC_M68K_REG_D7,
@@ -182,6 +184,10 @@ def boot_rom(rom_path: str) -> None:
     bus.regions.append(MemoryRegion("TMSS",     0xA14000, 0xA14003, z80_dev, mask=0x000003))
 
     mu = Uc(UC_ARCH_M68K, UC_MODE_BIG_ENDIAN)
+
+    from unicorn.m68k_const import UC_CPU_M68K_M68000
+    mu = Uc(UC_ARCH_M68K, UC_MODE_BIG_ENDIAN)
+    mu.ctl_set_cpu_model(UC_CPU_M68K_M68000)
 
     # Map ROM ($000000-$3FFFFF), I/O+VDP ($A00000-$DFFFFF), and Work RAM ($E00000-$FFFFFF)
     mu.mem_map(0x000000, 0x400000)
