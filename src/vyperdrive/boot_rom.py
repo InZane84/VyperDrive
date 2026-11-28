@@ -326,11 +326,11 @@ def boot_rom(rom_path: str) -> None:
             insns_per_line = 45
             for line in range(262):
                 mu.emu_start(pc, 0xFFFFFFFF, count=insns_per_line)
-                pc = int(mu.reg_read(UC_M68K_REG_PC))
+                pc = int(mu.reg_read(UC_M68K_REG_PC)) & 0x00FFFFFF
                 irq = vdp.step_scanline(line)
                 if irq is not None:
                     trigger_m68k_irq(mu, bus, irq)
-                    pc = int(mu.reg_read(UC_M68K_REG_PC))
+                    pc = int(mu.reg_read(UC_M68K_REG_PC)) & 0x00FFFFFF
             frame_count += 1
             if frame_count % 60 == 0:
                 sr = int(mu.reg_read(UC_M68K_REG_SR))
@@ -355,7 +355,10 @@ def boot_rom(rom_path: str) -> None:
             sdl2.SDL_RenderCopy(renderer, texture, None, None)
             sdl2.SDL_RenderPresent(renderer)
 
+            target_dt = 1.0 / 60.0
             elapsed = time.perf_counter() - frame_start
+            if elapsed < target_dt:
+                time.sleep(target_dt - elapsed)
     finally:
         sdl2.SDL_DestroyTexture(texture)
         sdl2.SDL_DestroyRenderer(renderer)
