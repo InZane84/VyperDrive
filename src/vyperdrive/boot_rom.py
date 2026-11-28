@@ -267,12 +267,18 @@ def boot_rom(rom_path: str) -> None:
                 # debug info - black screen on booting columns 3
                 frame_count += 1
                 if frame_count % 60 == 0:
+                    sr = int(mu.reg_read(UC_M68K_REG_SR))
+                    sp = int(mu.reg_read(UC_M68K_REG_A7))
+                    vint_vec = (bus.read16(0x78) << 16) | bus.read16(0x7A)
                     vram_nonzero = int(np.count_nonzero(vdp.vram.buf))
                     cram_nonzero = int(np.count_nonzero(vdp.cram.buf))
                     print(
                         f"[Frame {frame_count}] PC=0x{pc:06X} | Disp={vdp.regs.display_enable} "
                         f"VIntEn={vdp.regs.vint_enable} PlaneA=0x{vdp.regs.plane_a_addr:04X} "
                         f"VRAM_nz={vram_nonzero} CRAM_nz={cram_nonzero}"
+                        f"[Frame {frame_count}] PC=0x{pc:06X} (op=0x{bus.read16(pc):04X}) SR=0x{sr:04X} SP=0x{sp:08X} "
+                        f"VIntVec=0x{vint_vec:06X} | Disp={vdp.regs.display_enable} "
+                        f"VIntEn={vdp.regs.vint_enable} VRAM_nz={vram_nonzero} CRAM_nz={cram_nonzero}"
                     )
 
 
