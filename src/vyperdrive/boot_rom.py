@@ -234,9 +234,12 @@ def run_headless(rom_path: str, max_frames: int | None= None) -> None:
             vdp.h_counter = 0
             irq = vdp.step_scanline(line)
             if irq is not None:
-                trigger_m68k_irq(cpu, mem, irq)
+                cpu.set_irq(irq)
 
             mach.execute(488)
+
+            if irq is not None:
+                cpu.set_irq(0)
 
         # Print instantaneous FPS every 60 frames (1 simulated second)
         if frame % 60 == 0:
