@@ -3,8 +3,8 @@ import time
 from pathlib import Path
 
 import machine68k
-from .bus import BusDevice, GenesisBus
-from .vdp import VDPDevice
+from vyperdrive.bus import GenesisBus
+from vyperdrive.vdp import VDPDevice
 
 
 # ---------------------------------------------------------------------------
@@ -110,31 +110,29 @@ class Z80StubDevice:
 # ---------------------------------------------------------------------------
 # 2. Custom Memory Bridge for machine68k -> GenesisBus
 # ---------------------------------------------------------------------------
-class BusMemoryBridge(machine68k.Memory):
-    """Routes all Musashi 68K memory accesses through GenesisBus."""
+def create_machine68k_mem(bus: GenesisBus) -> machine68k.Memory:
+    """Creates a 0-KiB machine68k Memory object backed entirely by GenesisBus callbacks."""
+    mem = machine68k.Memory(0)
 
-    def __init__(self, bus: GenesisBus) -> None:
-        super().__init__(ram_size_kib=0)
-        self.bus = bus
-
-    def read8(self, addr: int) -> int:
-        return self.bus.read8(addr)
-
-    def write8(self, addr: int, val: int) -> None:
-        self.bus.write8(addr, val)
-
-    def read16(self, addr: int) -> int:
-        return self.bus.read16(addr)
-
-    def write16(self, addr: int, val: int) -> None:
-        self.bus.write16(addr, val)
-
-    def read32(self, addr: int) -> int:
-        return (self.bus.read16(addr) << 16) | self.bus.read16(addr + 2)
-
-    def write32(self, addr: int, val: int) -> None:
-        self.bus.write16(addr, (val >> 16) & 0xFFFF)
-        self.bus.write16(addr + 2, val & 0xFFFF)
+    # Map the full 24-bit address space (0x000000 - 0xFFFFFF -> 256 x 64 KiB pages)
+    mem.set_special_range_read_funcs(
+        0x00,
+        256,
+        r8=bus.read8,
+        r16=bus.read16,
+        r32=lambda addr: (bus.read16(addr) << 16) | bus.read16(addr + 2),
+    )
+    mem.set_special_range_write_funcs(
+        0x00,
+        256,
+        w8=bus.write8,
+        w16=bus.write16,
+        w32=lambda addr, val: (
+            bus.write16(addr, (val >> 16) & 0xFFFF),
+            bus.write16(addr + 2, val & 0xFFFF),
+        ),
+    )
+    return mem
 
 
 # ---------------------------------------------------------------------------
@@ -151,6 +149,7 @@ def run_headless(rom_path: str, max_frames: int = 600) -> None:
     # Create VDP with a temporary bus proxy, then wire the real GenesisBus
     class BusProxy:
         bus: GenesisBus
+
         def read16(self, raw_addr: int) -> int:
             return self.bus.read16(raw_addr)
 
@@ -160,13 +159,13 @@ def run_headless(rom_path: str, max_frames: int = 600) -> None:
     proxy.bus = bus
 
     # Initialize Musashi M68000 core
-    mem = BusMemoryBridge(bus)
+    mem = create_machine68k_mem(bus)
     cpu = machine68k.CPU(machine68k.CPUType.M68000)
     mach = machine68k.Machine(cpu, mem)
     cpu.pulse_reset()
 
-    initial_sp = bus.read32(0x000000)
-    initial_pc = bus.read32(0x000004)
+    initial_sp = (bus.read16(0x000000) << 16) | bus.read16(0x000002)
+    initial_pc = (bus.read16(0x000004) << 16) | bus.read16(0x000006)
     print(f"Booting {Path(rom_path).name} | Initial SP=0x{initial_sp:08X} PC=0x{initial_pc:08X}")
 
     start_time = time.perf_counter()
@@ -201,6 +200,6 @@ def run_headless(rom_path: str, max_frames: int = 600) -> None:
 
 if __name__ == "__main__":
     if len(sys.argv) < 2:
-        print("Usage: python boot_headless.py <path_to_rom.bin>")
+        print("Usage: python -m vyperdrive.boot_rom <path_to_rom.md>")
         sys.exit(1)
     run_headless(sys.argv[1])
