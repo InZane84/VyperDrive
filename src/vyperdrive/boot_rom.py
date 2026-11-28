@@ -35,16 +35,22 @@ class StubDevice:
         self.mem = bytearray(0x10000)
 
     def read8(self, offset: int) -> int:
+        offset &= 0xFFFF
         if offset == 0x01:  # $A10001 Version register (NTSC USA, no TMSS lock)
             return 0xA0
         if offset in (0x03, 0x05, 0x07):  # Controller data ports (no buttons pressed)
             return 0x7F
         if offset == (0x0100, 0x1100):  # $A11100 Z80 Bus Request status (0 = bus granted to 68K!)
             return 0x00
-        return self.mem[offset & 0xFFFF]
+        return self.mem[offset]
 
     def write8(self, offset: int, value: int) -> None:
-        self.mem[offset & 0xFFFF] = value & 0xFF
+        offset &= 0xFFFF
+        if offset in (0x0100, 0x1100):  # Z80 Bus Request latch (always granted immediately)
+            self.mem[offset] = 0x00
+            return
+        self.mem[offset] = value & 0xFF
+        
 
     def read16(self, offset: int) -> int:
         return (self.read8(offset) << 8) | self.read8(offset + 1)
