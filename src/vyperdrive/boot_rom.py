@@ -191,7 +191,8 @@ def trigger_m68k_irq(cpu: machine68k.CPU, mem: machine68k.Memory, level: int) ->
 # ---------------------------------------------------------------------------
 # 3. Main Headless Boot Loop
 # ---------------------------------------------------------------------------
-def run_headless(rom_path: str, max_frames: int = 600) -> None:
+# def run_headless(rom_path: str, max_frames: int |)
+def run_headless(rom_path: str, max_frames: int | None= None) -> None:
     rom_bytes = Path(rom_path).read_bytes()
 
     rom = ROMDevice(rom_bytes)
@@ -222,7 +223,8 @@ def run_headless(rom_path: str, max_frames: int = 600) -> None:
 
     window_start = time.perf_counter()
 
-    for frame in range(1, max_frames + 1):
+    frame = 1
+    while max_frames is None or frame <= max_frames:
         # NTSC frame = 262 scanlines, ~488 68K cycles per scanline (7.67 MHz / 60 Hz / 262)
         for line in range(262):
             vdp.h_counter = 0
@@ -252,4 +254,5 @@ if __name__ == "__main__":
     if len(sys.argv) < 2:
         print("Usage: python -m vyperdrive.boot_rom <path_to_rom.md>")
         sys.exit(1)
-    run_headless(sys.argv[1])
+    max_frames = int(sys.argv[2]) if len(sys.argv) > 2 else None
+    run_headless(sys.argv[1], max_frames=max_frames)
