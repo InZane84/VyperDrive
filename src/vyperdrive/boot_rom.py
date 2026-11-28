@@ -418,10 +418,14 @@ def run_sdl2(rom_path: str) -> None:
     frame = 0
     window_start = time.perf_counter()
 
+    frame_duration = 1.0 / 60.0
+    next_frame_time = time.perf_counter()
+    skipped_frames = 0
+    MAX_FRAME_SKIP = 2
+    w, h = tex_w, tex_h
+
     try:
         while running:
-            frame_start = time.perf_counter()
-
             while sdl2.SDL_PollEvent(ctypes.byref(event)) != 0:
                 if event.type == sdl2.SDL_QUIT:
                     running = False
@@ -486,23 +490,7 @@ def run_sdl2(rom_path: str) -> None:
                     mach.execute(488)
                     z80.step_scanline(line)
 
-            fb = np.ascontiguousarray(frame_renderer.render_frame())
-            h, w, _ = fb.shape
-            if (w, h) != (tex_w, tex_h):
-                sdl2.SDL_DestroyTexture(texture)
-                tex_w, tex_h = w, h
-                texture = sdl2.SDL_CreateTexture(
-                    renderer, sdl2.SDL_PIXELFORMAT_RGB24, sdl2.SDL_TEXTUREACCESS_STREAMING, tex_w, tex_h
-                )
-
-            sdl2.SDL_RenderSetLogicalSize(renderer, w, h)
-            sdl2.SDL_UpdateTexture(texture, None, fb.ctypes.data_as(ctypes.c_void_p), w * 3)
-            sdl2.SDL_RenderClear(renderer)
-            sdl2.SDL_RenderCopy(renderer, texture, None, None)
-
-            overlay.render(current_rom.name, last_fps)
-            sdl2.SDL_RenderPresent(renderer)
-
+            # Always push 60 Hz audio first so sound never underruns or clips
             if audio_dev > 0:
                 if is_paused:
                     if sdl2.SDL_GetQueuedAudioSize(audio_dev) < 53267 * 4 // 15:
@@ -517,6 +505,30 @@ def run_sdl2(rom_path: str) -> None:
                         mixed = np.clip(fm_stereo, -32768, 32767).astype(np.int16)
                         sdl2.SDL_QueueAudio(audio_dev, mixed.ctypes.data_as(ctypes.c_void_p), mixed.nbytes)
 
+            # Auto-frameskip: skip software VDP frame_renderer + texture upload when behind schedule
+            behind = time.perf_counter() - next_frame_time
+            do_render = is_paused or (behind <= frame_duration * 0.6) or (skipped_frames >= MAX_FRAME_SKIP)
+            if do_render:
+                skipped_frames = 0
+                if not is_paused:
+                    fb = np.ascontiguousarray(frame_renderer.render_frame())
+                    h, w, _ = fb.shape
+                    if (w, h) != (tex_w, tex_h):
+                        sdl2.SDL_DestroyTexture(texture)
+                        tex_w, tex_h = w, h
+                        texture = sdl2.SDL_CreateTexture(
+                            renderer, sdl2.SDL_PIXELFORMAT_RGB24, sdl2.SDL_TEXTUREACCESS_STREAMING, tex_w, tex_h
+                        )
+                    sdl2.SDL_RenderSetLogicalSize(renderer, w, h)
+                    sdl2.SDL_UpdateTexture(texture, None, fb.ctypes.data_as(ctypes.c_void_p), w * 3)
+
+                sdl2.SDL_RenderClear(renderer)
+                sdl2.SDL_RenderCopy(renderer, texture, None, None)
+                overlay.render(current_rom.name, last_fps)
+                sdl2.SDL_RenderPresent(renderer)
+            else:
+                skipped_frames += 1
+
             frame += 1
             if frame % 60 == 0:
                 now = time.perf_counter()
@@ -526,9 +538,13 @@ def run_sdl2(rom_path: str) -> None:
                 disp = "ON" if vdp.regs.display_enable else "OFF"
                 print(f"Frame {frame:4d} ({last_fps:5.1f} FPS) | PC=0x{pc:06X} | Display={disp} ({w}x{h})")
 
-            dt = time.perf_counter() - frame_start
-            if dt < (1.0 / 60.0):
-                time.sleep((1.0 / 60.0) - dt)
+            next_frame_time += frame_duration
+            rem = next_frame_time - time.perf_counter()
+            if rem > 0.001:
+                time.sleep(rem - 0.0005)
+            elif rem < -frame_duration * 4:
+                next_frame_time = time.perf_counter()
+
     finally:
         overlay.shutdown()
         if controller is not None:
