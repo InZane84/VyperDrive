@@ -7,6 +7,20 @@ import sdl2
 from unicorn.unicorn import Uc
 from unicorn import UC_ARCH_M68K, UC_MODE_BIG_ENDIAN, UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE, UC_HOOK_INTR, UC_HOOK_MEM_UNMAPPED
 from unicorn.m68k_const import UC_M68K_REG_A7, UC_M68K_REG_PC, UC_M68K_REG_SR
+from unicorn.m68k_const import (
+    UC_M68K_REG_D0, UC_M68K_REG_D1, UC_M68K_REG_D2, UC_M68K_REG_D3,
+    UC_M68K_REG_D4, UC_M68K_REG_D5, UC_M68K_REG_D6, UC_M68K_REG_D7,
+    UC_M68K_REG_A0, UC_M68K_REG_A1, UC_M68K_REG_A2, UC_M68K_REG_A3,
+    UC_M68K_REG_A4, UC_M68K_REG_A5, UC_M68K_REG_A6, UC_M68K_REG_A7,
+    UC_M68K_REG_PC, UC_M68K_REG_SR,
+)
+
+M68K_REGS_16 = (
+    UC_M68K_REG_D0, UC_M68K_REG_D1, UC_M68K_REG_D2, UC_M68K_REG_D3,
+    UC_M68K_REG_D4, UC_M68K_REG_D5, UC_M68K_REG_D6, UC_M68K_REG_D7,
+    UC_M68K_REG_A0, UC_M68K_REG_A1, UC_M68K_REG_A2, UC_M68K_REG_A3,
+    UC_M68K_REG_A4, UC_M68K_REG_A5, UC_M68K_REG_A6, UC_M68K_REG_A7,
+)
 
 from .bus import GenesisBus, MemoryRegion
 from .vdp import VDPDevice
@@ -70,10 +84,39 @@ def dispatch_m68k_vector(uc: Uc, bus: GenesisBus, vector_num: int, new_mask: int
         uc.reg_write(UC_M68K_REG_PC, handler_pc)
 
 def hook_cpu_exception(uc: Uc, intno: int, user_data: GenesisBus) -> None:
-    # Print diagnostic if it's an unexpected fault (2=Bus, 3=Address, 4=Illegal)
-    if intno in (2, 3, 4):
+    if intno == 4:
         fault_pc = int(uc.reg_read(UC_M68K_REG_PC))
-        print(f"[68K Exception] Vector #{intno} at PC=0x{fault_pc:06X}")
+        opcode = user_data.read16(fault_pc)
+
+        # Emulate missing Unicorn opcode: MOVEM.W (An)+, <reg_list> (0x4C98..0x4C9F)
+        if (opcode & 0xFFF8) == 0x4C98:
+            an_idx = opcode & 0x07
+            an_reg = M68K_REGS_16[8 + an_idx]
+            reg_mask = user_data.read16(fault_pc + 2)
+            addr = int(uc.reg_read(an_reg)) & 0xFFFFFF
+
+            for bit in range(16):
+                if (reg_mask >> bit) & 1:
+                    word = user_data.read16(addr)
+                    # M68K hardware rule: MOVEM.W sign-extends each 16-bit word to 32 bits!
+                    val32 = (word - 0x10000) & 0xFFFFFFFF if (word & 0x8000) else word
+                    # Don't overwrite the post-increment pointer register if listed in mask
+                    if bit != (8 + an_idx):
+                        uc.reg_write(M68K_REGS_16[bit], val32)
+                    addr = (addr + 2) & 0xFFFFFF
+
+            uc.reg_write(an_reg, addr)
+            uc.reg_write(UC_M68K_REG_PC, (fault_pc + 4) & 0xFFFFFF)
+            return
+
+        header = bytes(user_data.read8(0x100 + i) for i in range(16))
+        raise RuntimeError(
+            f"[68K Exception] Vector #{intno} at PC=0x{fault_pc:06X} | Opcode=0x{opcode:04X} | Header={header!r}"
+        )
+
+    if intno in (2, 3):
+        fault_pc = int(uc.reg_read(UC_M68K_REG_PC))
+        raise RuntimeError(f"[68K Fault] Vector #{intno} at PC=0x{fault_pc:06X}")
     dispatch_m68k_vector(uc, user_data, intno)
 
 
@@ -105,9 +148,24 @@ def trigger_m68k_irq(mu: Uc, bus: GenesisBus, level: int) -> None:
     handler_pc = (bus.read16(vec_addr) << 16) | bus.read16(vec_addr + 2)
     mu.reg_write(UC_M68K_REG_PC, handler_pc)
 
+def load_genesis_rom(rom_path: str) -> bytes:
+    raw = Path(rom_path).read_bytes()
+    print(f"Loaded ROM: {len(raw)} bytes (mod 1024 = {len(raw) % 1024})")
+    if len(raw) % 1024 == 512:
+        print("Detected 512-byte SMD header -> de-interleaving to linear .bin...")
+        body = raw[512:]
+        linear = bytearray(len(body))
+        for b in range(len(body) // 16384):
+            src = body[b * 16384 : (b + 1) * 16384]
+            dst = b * 16384
+            linear[dst + 1 : dst + 16384 : 2] = src[:8192]
+            linear[dst     : dst + 16384 : 2] = src[8192:]
+        return bytes(linear)
+    return raw
+
 
 def boot_rom(rom_path: str) -> None:
-    rom_data = Path(rom_path).read_bytes()
+    rom_data = load_genesis_rom(rom_path)
     padded_rom = rom_data.ljust(0x400000, b"\xFF")
 
     rom_dev = ROMDevice(padded_rom)
