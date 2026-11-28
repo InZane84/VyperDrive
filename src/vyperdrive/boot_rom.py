@@ -1,6 +1,7 @@
 import ctypes
 import struct
 import sys
+import time
 from pathlib import Path
 import numpy as np
 import sdl2
@@ -94,6 +95,8 @@ def dispatch_m68k_vector(uc: Uc, bus: GenesisBus, vector_num: int, new_mask: int
         uc.reg_write(UC_M68K_REG_PC, handler_pc)
 
 def hook_cpu_exception(uc: Uc, intno: int, user_data: GenesisBus) -> None:
+    # user_data = bus
+
     if intno == 4:
         fault_pc = int(uc.reg_read(UC_M68K_REG_PC))
         opcode = user_data.read16(fault_pc)
@@ -120,6 +123,14 @@ def hook_cpu_exception(uc: Uc, intno: int, user_data: GenesisBus) -> None:
             return
 
         header = bytes(user_data.read8(0x100 + i) for i in range(16))
+
+        sp = int(uc.reg_read(UC_M68K_REG_A7))
+        code_dump = " ".join(f"{user_data.read16((fault_pc - 8 + i * 2) & 0xFFFFFF):04X}" for i in range(10))
+        stack_dump = " ".join(f"{user_data.read16((sp + i * 2) & 0xFFFFFF):04X}" for i in range(8))
+        print(f"[Crash Dump] PC=0x{fault_pc:06X} SP=0x{sp:08X}")
+        print(f"  Code[-8..+10]: {code_dump}")
+        print(f"  Stack[SP..+14]: {stack_dump}")
+
         raise RuntimeError(
             f"[68K Exception] Vector #{intno} at PC=0x{fault_pc:06X} | Opcode=0x{opcode:04X} | Header={header!r}"
         )
@@ -266,6 +277,7 @@ def boot_rom(rom_path: str) -> None:
 
     try:
         while running:
+            frame_start = time.perf_counter()
             while sdl2.SDL_PollEvent(ctypes.byref(event)) != 0:
                 if event.type == sdl2.SDL_QUIT or (
                     event.type == sdl2.SDL_KEYDOWN and event.key.keysym.sym == sdl2.SDLK_ESCAPE
@@ -306,6 +318,8 @@ def boot_rom(rom_path: str) -> None:
             sdl2.SDL_RenderClear(renderer)
             sdl2.SDL_RenderCopy(renderer, texture, None, None)
             sdl2.SDL_RenderPresent(renderer)
+
+            elapsed = time.perf_counter() - frame_start
     finally:
         sdl2.SDL_DestroyTexture(texture)
         sdl2.SDL_DestroyRenderer(renderer)
