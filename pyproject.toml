@@ -13,6 +13,8 @@ dependencies = [
     "pysdl2>=0.9.17",
     "pysdl2-dll>=2.32.10",
     "unicorn>=2.1.4",
+    "ymfm-py>=0.2.0",
+    "z80>=1.2.0",
 ]
 
 [project.scripts]

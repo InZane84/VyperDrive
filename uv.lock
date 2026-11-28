@@ -122,6 +122,8 @@ dependencies = [
     { name = "pysdl2" },
     { name = "pysdl2-dll" },
     { name = "unicorn" },
+    { name = "ymfm-py" },
+    { name = "z80" },
 ]
 
 [package.metadata]
@@ -131,4 +133,26 @@ requires-dist = [
     { name = "pysdl2", specifier = ">=0.9.17" },
     { name = "pysdl2-dll", specifier = ">=2.32.10" },
     { name = "unicorn", specifier = ">=2.1.4" },
+    { name = "ymfm-py", specifier = ">=0.2.0" },
+    { name = "z80", specifier = ">=1.2.0" },
 ]
+
+[[package]]
+name = "ymfm-py"
+version = "0.2.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/ee/8e/2df53e77a8cac77bd650f938071e8d298aef8676fdcd8235d6001127df6f/ymfm_py-0.2.0.tar.gz", hash = "sha256:9914b825cf0df8f10fc22f9ebdca80f7e5b8c8a15ac394f2ca7822624f6c62e4", size = 238811, upload-time = "2026-01-15T04:57:52.05Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/e3/8e/12a5ff4b88922df726c5d698fc0cdf17423a760e22d0d08fd3bb1180e3f2/ymfm_py-0.2.0-cp314-cp314-macosx_10_15_x86_64.whl", hash = "sha256:471589d98e76d7585030d43bd1d4d9c0a45d8a67894f87163f1bac2bff13e71d", size = 339514, upload-time = "2026-01-15T04:57:44.579Z" },
+    { url = "https://files.pythonhosted.org/packages/07/3a/2fcdaa730357792f93fb6977ea916c7abb9de05e34ef4c0c52cb975f7b3c/ymfm_py-0.2.0-cp314-cp314-macosx_11_0_arm64.whl", hash = "sha256:5ff5f8cb655364c9f7c1425882972aa6a92ef368b565921d76dd2a30fea5b5b6", size = 321279, upload-time = "2026-01-15T04:57:45.599Z" },
+    { url = "https://files.pythonhosted.org/packages/ed/d7/1a599635c37e733d7f14ba9bced884d2e5c1a8a9425e891a032d0d7a0385/ymfm_py-0.2.0-cp314-cp314-manylinux_2_24_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:5d6e74e31c5148b34065d9d177c58894b4a7e2a895e7e5137f96beed3e61bc71", size = 368171, upload-time = "2026-01-15T04:57:46.874Z" },
+    { url = "https://files.pythonhosted.org/packages/33/5a/24f09bf3f95b31963928a6aa0d7ae66666b0f64363ac54229afbd4538b69/ymfm_py-0.2.0-cp314-cp314-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:9bf2724d75692645d562355ae5db7d301d3a62862b49587a01b1c806e0d946cd", size = 389363, upload-time = "2026-01-15T04:57:48.358Z" },
+    { url = "https://files.pythonhosted.org/packages/5c/0e/8a7ef7160c2beb9fff89cd82d54515f0ef5892d9d93b8690d1fb867a14de/ymfm_py-0.2.0-cp314-cp314-win_amd64.whl", hash = "sha256:f4de8aba707aee806cf04e0df3b0e927c28da5fa6cff531ef6e83b046e6e7f92", size = 300204, upload-time = "2026-01-15T04:57:49.686Z" },
+    { url = "https://files.pythonhosted.org/packages/c6/4f/3b5e7ec4d8164b2595f41a5996ef55f6fe73c6a4e90815d26ee35efc4250/ymfm_py-0.2.0-cp314-cp314-win_arm64.whl", hash = "sha256:12005bfe049c38becca0afa9f7d91b3274f04fc295c5311cdb5cba77d9349cb6", size = 288593, upload-time = "2026-01-15T04:57:50.928Z" },
+]
+
+[[package]]
+name = "z80"
+version = "1.2.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/53/90/48ad77da0b0f44dc6ad968ed0a319bb5cab99ca2a1c87423383e3c90c358/z80-1.2.0.tar.gz", hash = "sha256:55631c306d731564a74bd4df00c51abec0d5d72a3afc3c039c7126d7c8cb924c", size = 84176, upload-time = "2026-09-04T22:12:26.547Z" }
