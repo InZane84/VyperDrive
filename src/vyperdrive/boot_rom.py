@@ -148,32 +148,42 @@ def hook_cpu_exception(uc: Uc, intno: int, user_data: GenesisBus) -> None:
 
 
 
-def trigger_m68k_irq(mu: Uc, bus: GenesisBus, level: int) -> None:
+def trigger_m68k_irq(mu: Uc, bus: GenesisBus, irq_level: int) -> bool:
     """Pushes SR then PC onto the 68000 stack and jumps to the autovector (24 + level)."""
     sr = int(mu.reg_read(UC_M68K_REG_SR))
     current_mask = (sr >> 8) & 0x07
-    if level <= current_mask:
-        return  # Masked by 68000 interrupt priority level
 
-    pc = int(mu.reg_read(UC_M68K_REG_PC))
-    sp = (int(mu.reg_read(UC_M68K_REG_A7)) - 6) & 0xFFFFFFFF
-    mu.reg_write(UC_M68K_REG_A7, sp)
+    # Level 7 (NMI) is non-maskable; Levels 1-6 require irq_level > current_mask
+    if irq_level < 7 and irq_level <= current_mask:
+        return False
+
+    pc = int(mu.reg_read(UC_M68K_REG_PC)) & 0x00FFFFFF
+    new_sp = (int(mu.reg_read(UC_M68K_REG_A7)) - 6) & 0xFFFFFFFF
+    sp_24 = new_sp & 0x00FFFFFF
 
     # Authentic M68K exception frame: 16-bit SR at SP, 32-bit PC at SP+2
-    frame_bytes = struct.pack(">HI", sr & 0xFFFF, pc & 0xFFFFFFFF)
-    mu.mem_write(sp, frame_bytes)
-    bus.write16(sp, sr & 0xFFFF)
-    bus.write16(sp + 2, (pc >> 16) & 0xFFFF)
-    bus.write16(sp + 4, pc & 0xFFFF)
+    frame_bytes = struct.pack(">HI", sr & 0xFFFF, pc)
+    mu.mem_write(sp_24, frame_bytes)
+    if new_sp != sp_24:
+        try:
+            mu.mem_write(new_sp, frame_bytes)  # Keep 0xFFFFxxxx mirror in sync if mapped
+        except Exception:
+            pass
 
-    # Set Supervisor bit (bit 13) and raise interrupt mask to `level`
-    new_sr = ((sr | 0x2000) & ~0x0700) | (level << 8)
+    bus.write16(sp_24, sr & 0xFFFF)
+    bus.write16((sp_24 + 2) & 0x00FFFFFF, (pc >> 16) & 0xFFFF)
+    bus.write16((sp_24 + 4) & 0x00FFFFFF, pc & 0xFFFF)
+
+    # Set Supervisor bit (bit 13) and raise interrupt mask to `irq_level`
+    new_sr = ((sr | 0x2000) & ~0x0700) | ((irq_level & 0x07) << 8)
+    mu.reg_write(UC_M68K_REG_A7, new_sp)
     mu.reg_write(UC_M68K_REG_SR, new_sr)
 
-    # Fetch autovector from ROM vector table ($60 + level * 4)
-    vec_addr = (24 + level) * 4
-    handler_pc = (bus.read16(vec_addr) << 16) | bus.read16(vec_addr + 2)
+    # Fetch autovector from ROM vector table ($60 + irq_level * 4)
+    vec_addr = (24 + irq_level) * 4
+    handler_pc = ((bus.read16(vec_addr) << 16) | bus.read16(vec_addr + 2)) & 0x00FFFFFF
     mu.reg_write(UC_M68K_REG_PC, handler_pc)
+    return True
 
 def load_genesis_rom(rom_path: str) -> bytes:
     raw = Path(rom_path).read_bytes()
