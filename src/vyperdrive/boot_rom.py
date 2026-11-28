@@ -129,6 +129,8 @@ def hook_cpu_exception(uc: Uc, intno: int, user_data: GenesisBus) -> None:
         stack_dump = " ".join(f"{user_data.read16((sp + i * 2) & 0xFFFFFF):04X}" for i in range(8))
         caller_dump = " ".join(f"{user_data.read16(0x000340 + i * 2):04X}" for i in range(22))
         sub_dump = " ".join(f"{user_data.read16(0x000368 + i * 2):04X}" for i in range(20))
+        vint_dump = " ".join(f"{user_data.read16(0x000208 + i * 2):04X}" for i in range(16))
+        print(f"  VInt[0x000208..0x000226]: {vint_dump}")
         print(f"  Sub[0x000368..0x00038E]: {sub_dump}")
         print(f"  Caller[0x000340..0x00036A]: {caller_dump}")
         print(f"[Crash Dump] PC=0x{fault_pc:06X} SP=0x{sp:08X}")
