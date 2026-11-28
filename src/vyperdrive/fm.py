@@ -11,11 +11,11 @@ from numpy.typing import NDArray
 
 
 class GenesisSoundSystem:
-    """Emulates the Genesis Z80 sound CPU, 9-bit 68K bank window, and YM2612 FM chip."""
+    """Emulates the Genesis Z80 sound CPU, 9-bit 68K bank window, and YM2612 FM + Timers."""
 
     YM2612_CLOCK = 7_670_453
 
-    def __init__(self, bus: Any, psg: Any, sample_rate: int = 44_100) -> None:
+    def __init__(self, bus: Any, psg: Any, sample_rate: int = 53_267) -> None:
         self.bus = bus
         self.psg = psg
         self.sample_rate = sample_rate
@@ -37,10 +37,22 @@ class GenesisSoundSystem:
         self._frame_chunks: list[NDArray[np.int32]] = []
         self._one_sample_buf = np.zeros((1, 2), dtype=np.int32)
 
-        # Initialize native C++ Z80 CPU
+        # YM2612 Hardware Timer A & Timer B state (required by Konami/Capcom Z80 drivers)
+        self._ym_addr0 = 0
+        self._timer_a_val = 0
+        self._timer_b_val = 0
+        self._timer_ctrl = 0
+        self._timer_a_cnt = 0
+        self._timer_b_cnt = 0
+        self._timer_status = 0
+
+        # First-order DC-blocking high-pass filter state (eliminates DAC/FM DC offset buzz)
+        self._hp_prev_in = np.zeros(2, dtype=np.float32)
+        self._hp_prev_out = np.zeros(2, dtype=np.float32)
+
+        # Initialize native C++ Z80 CPU with live memory callbacks across all 64 KB
         self.cpu = z80.Z80Machine()
-        self.cpu.set_memory_block(0x0000, self.z80_ram)
-        self.cpu.mark_addrs(0x2000, 0xE000, self.cpu.READ_MARK | self.cpu.WRITE_MARK)
+        self.cpu.mark_addrs(0x0000, 0x10000, self.cpu.READ_MARK | self.cpu.WRITE_MARK)
         self.cpu.set_read_callback(self._z80_read)
         self.cpu.set_write_callback(self._z80_write)
         self.cpu.set_input_callback(lambda port: 0xFF)
@@ -56,17 +68,73 @@ class GenesisSoundSystem:
         self.cpu.halted = False
         self._z80_int_pending = False
         self.bank_reg = 0
+        self._ym_addr0 = 0
+        self._timer_a_val = 0
+        self._timer_b_val = 0
+        self._timer_ctrl = 0
+        self._timer_a_cnt = 0
+        self._timer_b_cnt = 0
+        self._timer_status = 0
+        self._hp_prev_in.fill(0.0)
+        self._hp_prev_out.fill(0.0)
         self.ym.reset()
 
+# ------------------------------------------------------------------
+    # YM2612 Register & Status Wrapper (Adds Hardware Timer A / Timer B)
     # ------------------------------------------------------------------
-    # Z80 Memory Map ($2000-$FFFF; $0000-$1FFF runs natively in C++)
+    def _ym_read_status(self) -> int:
+        # Bit 7 = Busy (0 when ready), Bit 1 = Timer B overflow, Bit 0 = Timer A overflow
+        return (self.ym.read_status() & 0xFC) | (self._timer_status & 0x03)
+
+    def _ym_write(self, port: int, val: int) -> None:
+        port &= 0x03
+        val &= 0xFF
+        if port == 0:
+            self._ym_addr0 = val
+        elif port == 1:
+            reg = self._ym_addr0
+            if reg == 0x24:
+                self._timer_a_val = (self._timer_a_val & 0x003) | (val << 2)
+            elif reg == 0x25:
+                self._timer_a_val = (self._timer_a_val & 0x3FC) | (val & 0x03)
+            elif reg == 0x26:
+                self._timer_b_val = val
+            elif reg == 0x27:
+                if val & 0x10:
+                    self._timer_status &= ~0x01
+                if val & 0x20:
+                    self._timer_status &= ~0x02
+                if (val & 0x01) and not (self._timer_ctrl & 0x01):
+                    self._timer_a_cnt = 1024 - self._timer_a_val
+                if (val & 0x02) and not (self._timer_ctrl & 0x02):
+                    self._timer_b_cnt = (256 - self._timer_b_val) * 16
+                self._timer_ctrl = val
+        self.ym.write(port, val)
+
+    def _tick_timers(self, samples: int) -> None:
+        if self._timer_ctrl & 0x01:
+            self._timer_a_cnt -= samples
+            while self._timer_a_cnt <= 0:
+                if self._timer_ctrl & 0x04:
+                    self._timer_status |= 0x01
+                self._timer_a_cnt += max(1, 1024 - self._timer_a_val)
+
+        if self._timer_ctrl & 0x02:
+            self._timer_b_cnt -= samples
+            while self._timer_b_cnt <= 0:
+                if self._timer_ctrl & 0x08:
+                    self._timer_status |= 0x02
+                self._timer_b_cnt += max(16, (256 - self._timer_b_val) * 16)
+
+    # ------------------------------------------------------------------
+    # Z80 Memory Map ($0000-$FFFF)
     # ------------------------------------------------------------------
     def _z80_read(self, addr: int) -> int:
         addr &= 0xFFFF
         if addr < 0x4000:
             return self.z80_ram[addr & 0x1FFF]
         if addr < 0x6000:
-            return self.ym.read_status() & 0xFF
+            return self._ym_read_status()
         if addr >= 0x8000:
             m68k_addr = ((self.bank_reg & 0x1FF) << 15) | (addr & 0x7FFF)
             return self.bus.read8(m68k_addr) & 0xFF
@@ -78,10 +146,10 @@ class GenesisSoundSystem:
         if addr < 0x4000:
             self.z80_ram[addr & 0x1FFF] = val
         elif addr < 0x6000:
-            self.ym.write(addr & 0x03, val)
+            self._ym_write(addr & 0x03, val)
         elif addr < 0x6100:
             self.bank_reg = ((self.bank_reg >> 1) | ((val & 0x01) << 8)) & 0x1FF
-        elif addr == 0x7F11:
+        elif 0x7F10 <= addr < 0x7F20 and (addr & 1):
             if self.psg is not None:
                 self.psg.write(val)
         elif addr >= 0x8000:
@@ -96,7 +164,7 @@ class GenesisSoundSystem:
         if offset < 0x4000:
             return self.z80_ram[offset & 0x1FFF]
         if 0x4000 <= offset < 0x6000:
-            return self.ym.read_status() & 0xFF
+            return self._ym_read_status()
         return 0xFF
 
     def write8(self, offset: int, value: int) -> None:
@@ -105,7 +173,7 @@ class GenesisSoundSystem:
         if offset < 0x4000:
             self.z80_ram[offset & 0x1FFF] = value
         elif 0x4000 <= offset < 0x6000:
-            self.ym.write(offset & 0x03, value)
+            self._ym_write(offset & 0x03, value)
         elif 0x6000 <= offset < 0x6100:
             self.bank_reg = ((self.bank_reg >> 1) | ((value & 0x01) << 8)) & 0x1FF
         elif 0x7F11 <= offset <= 0x7F17 and (offset & 1):
@@ -119,7 +187,6 @@ class GenesisSoundSystem:
         self.write8(offset, (value >> 8) & 0xFF)
         self.write8(offset + 1, value & 0xFF)
 
-
     # ------------------------------------------------------------------
     # Per-Scanline Sub-Stepping (Accurate Timers, DAC Drums & Mid-Frame FM)
     # ------------------------------------------------------------------
@@ -130,7 +197,6 @@ class GenesisSoundSystem:
         elif line == 225:
             self._z80_int_pending = False
 
-        # Sub-step 4x per scanline (~57 T-states & ~0.85 YM2612 samples per slice)
         sub_samples = (self._samples_per_sec / (60.0 * 262.0)) * 0.25
         for _ in range(4):
             if self.bus_req == 0 and self.reset == 1:
@@ -144,6 +210,7 @@ class GenesisSoundSystem:
             n_samp = int(self._sample_accum)
             if n_samp > 0:
                 self._sample_accum -= n_samp
+                self._tick_timers(n_samp)
                 if n_samp == 1:
                     self.ym.generate_into(self._one_sample_buf)
                     self._frame_chunks.append(self._one_sample_buf.copy())
@@ -152,8 +219,8 @@ class GenesisSoundSystem:
                     self.ym.generate_into(chunk)
                     self._frame_chunks.append(chunk)
 
-    def generate_stereo_samples(self, num_samples: int = 735) -> NDArray[np.int16]:
-        """Drains accumulated frame FM + DAC audio and resamples to `(num_samples, 2)` stereo int16."""
+    def generate_stereo_samples(self, num_samples: int = 888) -> NDArray[np.int16]:
+        """Drains accumulated frame FM + DAC audio, removes DC offset, and resamples."""
         if not self._frame_chunks:
             return np.zeros((num_samples, 2), dtype=np.int16)
 
@@ -170,5 +237,16 @@ class GenesisSoundSystem:
             right = np.interp(dst_x, src_x, native[:, 1].astype(np.float32))
             resampled = np.column_stack((left, right))
 
-        # Apply 0.75 headroom scaling to prevent clipping when mixed with PSG
-        return np.clip(resampled * 0.75, -32768, 32767).astype(np.int16)
+        # First-order DC-blocking high-pass filter (y[n] = x[n] - x[n-1] + 0.996 * y[n-1])
+        filtered = np.empty_like(resampled)
+        prev_in = self._hp_prev_in
+        prev_out = self._hp_prev_out
+        for i in range(num_samples):
+            cur_in = resampled[i]
+            prev_out = cur_in - prev_in + 0.996 * prev_out
+            filtered[i] = prev_out
+            prev_in = cur_in
+        self._hp_prev_in = prev_in
+        self._hp_prev_out = prev_out
+
+        return np.clip(filtered * 0.75, -32768, 32767).astype(np.int16)
