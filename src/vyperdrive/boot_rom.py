@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 import sdl2
 from unicorn.unicorn import Uc
-from unicorn import UC_ARCH_M68K, UC_MODE_BIG_ENDIAN, UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE, UC_HOOK_INTR, UC_HOOK_MEM_UNMAPPED
+from unicorn import UC_ARCH_M68K, UC_MODE_BIG_ENDIAN, UC_HOOK_MEM_READ,UC_HOOK_MEM_WRITE, UC_HOOK_INTR, UC_HOOK_MEM_UNMAPPED, UC_PROT_ALL
 from unicorn.m68k_const import UC_M68K_REG_A7, UC_M68K_REG_PC, UC_M68K_REG_SR
 
 
@@ -70,23 +70,19 @@ class ROMDevice(StubDevice):
         return self.rom[offset] if offset < len(self.rom) else 0xFF
 
 
-def dispatch_m68k_vector(uc: Uc, bus: GenesisBus, vector_num: int, new_mask: int | None = None) -> int:
-    """Pushes SR & PC onto the 68000 stack, updates SR/PC, and returns the new handler PC."""
+def dispatch_m68k_vector(uc: Uc, bus: GenesisBus, vector_num: int, new_mask: int | None = None) -> None:
+    """Pushes SR & PC onto the 68000 stack and jumps to vector_num * 4."""
     sr = int(uc.reg_read(UC_M68K_REG_SR))
     pc = int(uc.reg_read(UC_M68K_REG_PC)) & 0x00FFFFFF
     sp = (int(uc.reg_read(UC_M68K_REG_A7)) - 6) & 0xFFFFFFFF
     sp_24 = sp & 0x00FFFFFF
-
     uc.reg_write(UC_M68K_REG_A7, sp)
 
-    # Push 16-bit SR at SP and 32-bit PC at SP+2 (keep 24-bit & 32-bit RAM mirrors in sync)
+    # Push 16-bit SR at SP and 32-bit PC at SP+2 (mirrors to Work RAM)
     frame_bytes = struct.pack(">HI", sr & 0xFFFF, pc)
     uc.mem_write(sp_24, frame_bytes)
     if sp != sp_24:
-        try:
-            uc.mem_write(sp, frame_bytes)
-        except Exception:
-            pass
+        uc.mem_write(sp, frame_bytes)  # Sync 0xFFFFxxxx mirror for RTE
 
     bus.write16(sp_24, sr & 0xFFFF)
     bus.write16((sp_24 + 2) & 0x00FFFFFF, (pc >> 16) & 0xFFFF)
@@ -101,7 +97,6 @@ def dispatch_m68k_vector(uc: Uc, bus: GenesisBus, vector_num: int, new_mask: int
     vec_addr = (vector_num & 0xFF) * 4
     handler_pc = ((bus.read16(vec_addr) << 16) | bus.read16(vec_addr + 2)) & 0x00FFFFFF
     uc.reg_write(UC_M68K_REG_PC, handler_pc)
-    return handler_pc
 
 def hook_cpu_exception(uc: Uc, intno: int, user_data: GenesisBus) -> None:
     fault_pc = int(uc.reg_read(UC_M68K_REG_PC)) & 0xFFFFFF
@@ -160,42 +155,36 @@ def hook_cpu_exception(uc: Uc, intno: int, user_data: GenesisBus) -> None:
 
 
 
-def trigger_m68k_irq(mu: Uc, bus: GenesisBus, irq_level: int) -> bool:
+def trigger_m68k_irq(mu: Uc, bus: GenesisBus, level: int) -> None:
     """Pushes SR then PC onto the 68000 stack and jumps to the autovector (24 + level)."""
     sr = int(mu.reg_read(UC_M68K_REG_SR))
     current_mask = (sr >> 8) & 0x07
-
-    # Level 7 (NMI) is non-maskable; Levels 1-6 require irq_level > current_mask
-    if irq_level < 7 and irq_level <= current_mask:
-        return False
+    if level < 7 and level <= current_mask:
+        return  # Masked by 68000 interrupt priority level
 
     pc = int(mu.reg_read(UC_M68K_REG_PC)) & 0x00FFFFFF
-    new_sp = (int(mu.reg_read(UC_M68K_REG_A7)) - 6) & 0xFFFFFFFF
-    sp_24 = new_sp & 0x00FFFFFF
+    sp = (int(mu.reg_read(UC_M68K_REG_A7)) - 6) & 0xFFFFFFFF
+    sp_24 = sp & 0x00FFFFFF
+    mu.reg_write(UC_M68K_REG_A7, sp)
 
     # Authentic M68K exception frame: 16-bit SR at SP, 32-bit PC at SP+2
     frame_bytes = struct.pack(">HI", sr & 0xFFFF, pc)
     mu.mem_write(sp_24, frame_bytes)
-    if new_sp != sp_24:
-        try:
-            mu.mem_write(new_sp, frame_bytes)  # Keep 0xFFFFxxxx mirror in sync if mapped
-        except Exception:
-            pass
+    if sp != sp_24:
+        mu.mem_write(sp, frame_bytes)  # Sync 0xFFFFxxxx mirror for RTE
 
     bus.write16(sp_24, sr & 0xFFFF)
     bus.write16((sp_24 + 2) & 0x00FFFFFF, (pc >> 16) & 0xFFFF)
     bus.write16((sp_24 + 4) & 0x00FFFFFF, pc & 0xFFFF)
 
-    # Set Supervisor bit (bit 13) and raise interrupt mask to `irq_level`
-    new_sr = ((sr | 0x2000) & ~0x0700) | ((irq_level & 0x07) << 8)
-    mu.reg_write(UC_M68K_REG_A7, new_sp)
+    # Set Supervisor bit (bit 13) and raise interrupt mask to `level`
+    new_sr = ((sr | 0x2000) & ~0x0700) | ((level & 0x07) << 8)
     mu.reg_write(UC_M68K_REG_SR, new_sr)
 
-    # Fetch autovector from ROM vector table ($60 + irq_level * 4)
-    vec_addr = (24 + irq_level) * 4
+    # Fetch autovector from ROM vector table ($60 + level * 4)
+    vec_addr = (24 + level) * 4
     handler_pc = ((bus.read16(vec_addr) << 16) | bus.read16(vec_addr + 2)) & 0x00FFFFFF
     mu.reg_write(UC_M68K_REG_PC, handler_pc)
-    return True
 
 def load_genesis_rom(rom_path: str) -> bytes:
     raw = Path(rom_path).read_bytes()
@@ -239,6 +228,13 @@ def boot_rom(rom_path: str) -> None:
     mu.mem_map(0x000000, 0x400000)
     mu.mem_write(0x000000, padded_rom)
     mu.mem_map(0xA00000, 0x400000)
+
+    # Map 68000 Work RAM ($00FF0000 - $00FFFFFF)
+    mu.mem_map(0x00FF0000, 0x10000, UC_PROT_ALL)
+
+    # Map 32-bit sign-extended Work RAM mirror ($FFFF0000 - $FFFFFFFF)
+    # Needed because Genesis games set SP via MOVEA.W #$FE00, SP -> 0xFFFFFE00
+    mu.mem_map(0xFFFF0000, 0x10000, UC_PROT_ALL)
     
     wram_buf = (ctypes.c_uint8 * 0x10000)()
     wram_ptr = ctypes.addressof(wram_buf)
