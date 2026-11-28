@@ -114,28 +114,52 @@ class Z80StubDevice:
 # ---------------------------------------------------------------------------
 def bind_genesis_bus(mem: machine68k.Memory, bus: GenesisBus, rom_data: bytes) -> None:
     """Backs ROM (0x00-0x3F) and Work RAM (0xFF) with native C memory,
-    and routes I/O, Z80, VDP, and RAM mirrors (0xA0-0xFE) to GenesisBus."""
-    # Load 4 MiB ROM image into native C memory at 0x000000 (0x00 - 0x3F)
+    protects ROM from writes, and routes I/O, Z80, VDP, and RAM mirrors."""
+    # 1. Load 4 MiB ROM image into native C memory at 0x000000 (0x00 - 0x3F)
     mem.w_block(0x000000, rom_data)
 
-    # Only intercept 0xA00000 - 0xFEFFFF (pages 0xA0..0xFE = 95 pages)
-    # Page 0xFF (0xFF0000 - 0xFFFFFF) stays native C RAM for fast Work RAM!
+    # 2. Read-only write handler for ROM (0x000000 - 0x3FFFFF -> pages 0x00..0x3F = 64 pages)
+    mem.set_special_range_write_funcs(
+        0x00,
+        64,
+        w8=lambda addr, val: None,
+        w16=lambda addr, val: None,
+        w32=lambda addr, val: None,
+    )
+
+    # 3. Route Z80, I/O, and VDP (0xA00000 - 0xDFFFFF -> pages 0xA0..0xDF = 64 pages)
     mem.set_special_range_read_funcs(
         0xA0,
-        95,
+        64,
         r8=bus.read8,
         r16=bus.read16,
         r32=lambda addr: (bus.read16(addr) << 16) | bus.read16(addr + 2),
     )
     mem.set_special_range_write_funcs(
         0xA0,
-        95,
+        64,
         w8=bus.write8,
         w16=bus.write16,
         w32=lambda addr, val: (
             bus.write16(addr, (val >> 16) & 0xFFFF),
             bus.write16(addr + 2, val & 0xFFFF),
         ),
+    )
+
+    # 4. Mirror 0xE00000 - 0xFEFFFF (pages 0xE0..0xFE = 31 pages) into 0xFF0000 native RAM
+    mem.set_special_range_read_funcs(
+        0xE0,
+        31,
+        r8=lambda addr: mem.r8(0xFF0000 | (addr & 0xFFFF)),
+        r16=lambda addr: mem.r16(0xFF0000 | (addr & 0xFFFF)),
+        r32=lambda addr: mem.r32(0xFF0000 | (addr & 0xFFFF)),
+    )
+    mem.set_special_range_write_funcs(
+        0xE0,
+        31,
+        w8=lambda addr, val: mem.w8(0xFF0000 | (addr & 0xFFFF), val),
+        w16=lambda addr, val: mem.w16(0xFF0000 | (addr & 0xFFFF), val),
+        w32=lambda addr, val: mem.w32(0xFF0000 | (addr & 0xFFFF), val),
     )
 
 
