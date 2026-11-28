@@ -248,6 +248,7 @@ def run_headless(rom_path: str, max_frames: int | None= None) -> None:
                 f"Frame {frame:4d} ({fps:5.1f} FPS) | PC=0x{pc:06X} SR=0x{sr:04X} | "
                 f"Display={disp} V-Int={vint} PlaneA=0x{vdp.regs.plane_a_addr:04X}"
             )
+        frame +=1
 
 
 if __name__ == "__main__":
