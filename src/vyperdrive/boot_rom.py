@@ -9,6 +9,8 @@ import sdl2
 from vyperdrive.bus import GenesisBus
 from vyperdrive.vdp import VDPDevice, VDPRenderer
 
+from vyperdrive.psg import SN76489
+
 
 # uv run python -m vyperdrive.boot_rom ~/emu/Columns\ 3\ \(U\).md
 
@@ -273,7 +275,8 @@ def run_sdl2(rom_path: str) -> None:
             return self.bus.read16(raw_addr)
 
     proxy = BusProxy()
-    vdp = VDPDevice(bus=proxy)
+    psg = SN76489(sample_rate=44100)
+    vdp = VDPDevice(bus=proxy, psg=psg)
     bus = GenesisBus(rom=rom, work_ram=work_ram, vdp=vdp, io_ports=io_ports, z80=z80)
     proxy.bus = bus
 
@@ -289,8 +292,14 @@ def run_sdl2(rom_path: str) -> None:
 
     frame_renderer = VDPRenderer(vdp.vram, vdp.cram, vdp.vsram, vdp.regs)
 
-    if sdl2.SDL_Init(sdl2.SDL_INIT_VIDEO) != 0:
+    if sdl2.SDL_Init(sdl2.SDL_INIT_VIDEO | sdl2.SDL_INIT_AUDIO) != 0:
         raise RuntimeError(f"SDL_Init failed: {sdl2.SDL_GetError()}")
+
+    want_spec = sdl2.SDL_AudioSpec(44100, sdl2.AUDIO_S16SYS, 1, 1024)
+    have_spec = sdl2.SDL_AudioSpec(0, 0, 0, 0)
+    audio_dev = sdl2.SDL_OpenAudioDevice(None, 0, want_spec, have_spec, 0)
+    if audio_dev > 0:
+        sdl2.SDL_PauseAudioDevice(audio_dev, 0)
 
     window = sdl2.SDL_CreateWindow(
         f"VyperDrive - {Path(rom_path).name}".encode("utf-8"),
@@ -368,6 +377,11 @@ def run_sdl2(rom_path: str) -> None:
             sdl2.SDL_RenderCopy(renderer, texture, None, None)
             sdl2.SDL_RenderPresent(renderer)
 
+            # Generate 1 frame of SN76489 PSG audio (44100 Hz / 60 Hz = 735 samples)
+            if audio_dev > 0 and sdl2.SDL_GetQueuedAudioSize(audio_dev) < 44100 * 2 // 10:
+                samples = psg.generate_samples(735)
+                sdl2.SDL_QueueAudio(audio_dev, samples.ctypes.data_as(ctypes.c_void_p), samples.nbytes)
+
             frame += 1
             if frame % 60 == 0:
                 now = time.perf_counter()
@@ -382,6 +396,8 @@ def run_sdl2(rom_path: str) -> None:
             if dt < (1.0 / 60.0):
                 time.sleep((1.0 / 60.0) - dt)
     finally:
+        if audio_dev > 0:
+            sdl2.SDL_CloseAudioDevice(audio_dev)
         sdl2.SDL_DestroyTexture(texture)
         sdl2.SDL_DestroyRenderer(renderer)
         sdl2.SDL_DestroyWindow(window)
