@@ -7,6 +7,8 @@ from vyperdrive.bus import GenesisBus
 from vyperdrive.vdp import VDPDevice
 
 
+# uv run python -m vyperdrive.boot_rom ~/emu/Columns\ 3\ \(U\).md
+
 # ---------------------------------------------------------------------------
 # 1. Lightweight BusDevice wrappers for GenesisBus
 # ---------------------------------------------------------------------------
@@ -110,10 +112,8 @@ class Z80StubDevice:
 # ---------------------------------------------------------------------------
 # 2. Custom Memory Bridge for machine68k -> GenesisBus
 # ---------------------------------------------------------------------------
-def create_machine68k_mem(bus: GenesisBus) -> machine68k.Memory:
-    """Creates a 0-KiB machine68k Memory object backed entirely by GenesisBus callbacks."""
-    mem = machine68k.Memory(0)
-
+def bind_genesis_bus(mem: machine68k.Memory, bus: GenesisBus) -> None:
+    """Binds the full 24-bit address space of a machine68k Memory object to GenesisBus."""
     # Map the full 24-bit address space (0x000000 - 0xFFFFFF -> 256 x 64 KiB pages)
     mem.set_special_range_read_funcs(
         0x00,
@@ -132,7 +132,6 @@ def create_machine68k_mem(bus: GenesisBus) -> machine68k.Memory:
             bus.write16(addr + 2, val & 0xFFFF),
         ),
     )
-    return mem
 
 
 # ---------------------------------------------------------------------------
@@ -159,9 +158,11 @@ def run_headless(rom_path: str, max_frames: int = 600) -> None:
     proxy.bus = bus
 
     # Initialize Musashi M68000 core
-    mem = create_machine68k_mem(bus)
-    cpu = machine68k.CPU(machine68k.CPUType.M68000)
-    mach = machine68k.Machine(cpu, mem)
+    bind_genesis_bus(WorkRAMDevice, bus)
+    
+    mach = machine68k.Machine(machine68k.CPUType.M68000, 0)
+    cpu = mach.cpu
+    bind_genesis_bus(mach.mem, bus)
     cpu.pulse_reset()
 
     initial_sp = (bus.read16(0x000000) << 16) | bus.read16(0x000002)
