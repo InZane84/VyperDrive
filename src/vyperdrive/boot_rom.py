@@ -70,29 +70,38 @@ class ROMDevice(StubDevice):
         return self.rom[offset] if offset < len(self.rom) else 0xFF
 
 
-def dispatch_m68k_vector(uc: Uc, bus: GenesisBus, vector_num: int, new_mask: int | None = None) -> None:
-        """Pushes SR & PC onto the 68000 stack and jumps to vector_num * 4."""
-        sr = int(uc.reg_read(UC_M68K_REG_SR))
-        pc = int(uc.reg_read(UC_M68K_REG_PC))
-        sp = (int(uc.reg_read(UC_M68K_REG_A7)) - 6) & 0xFFFFFFFF
-        uc.reg_write(UC_M68K_REG_A7, sp)
+def dispatch_m68k_vector(uc: Uc, bus: GenesisBus, vector_num: int, new_mask: int | None = None) -> int:
+    """Pushes SR & PC onto the 68000 stack, updates SR/PC, and returns the new handler PC."""
+    sr = int(uc.reg_read(UC_M68K_REG_SR))
+    pc = int(uc.reg_read(UC_M68K_REG_PC)) & 0x00FFFFFF
+    sp = (int(uc.reg_read(UC_M68K_REG_A7)) - 6) & 0xFFFFFFFF
+    sp_24 = sp & 0x00FFFFFF
 
-        # Push 16-bit SR at SP and 32-bit PC at SP+2 (mirrors to Work RAM)
-        frame_bytes = struct.pack(">HI", sr & 0xFFFF, pc & 0xFFFFFFFF)
-        uc.mem_write(sp & 0xFFFFFF, frame_bytes)
-        bus.write16(sp, sr & 0xFFFF)
-        bus.write16(sp + 2, (pc >> 16) & 0xFFFF)
-        bus.write16(sp + 4, pc & 0xFFFF)
+    uc.reg_write(UC_M68K_REG_A7, sp)
 
-        # Enter Supervisor mode (bit 13), optionally update interrupt mask
-        updated_sr = sr | 0x2000
-        if new_mask is not None:
-            updated_sr = (updated_sr & ~0x0700) | (new_mask << 8)
-        uc.reg_write(UC_M68K_REG_SR, updated_sr)
+    # Push 16-bit SR at SP and 32-bit PC at SP+2 (keep 24-bit & 32-bit RAM mirrors in sync)
+    frame_bytes = struct.pack(">HI", sr & 0xFFFF, pc)
+    uc.mem_write(sp_24, frame_bytes)
+    if sp != sp_24:
+        try:
+            uc.mem_write(sp, frame_bytes)
+        except Exception:
+            pass
 
-        vec_addr = (vector_num & 0xFF) * 4
-        handler_pc = (bus.read16(vec_addr) << 16) | bus.read16(vec_addr + 2)
-        uc.reg_write(UC_M68K_REG_PC, handler_pc)
+    bus.write16(sp_24, sr & 0xFFFF)
+    bus.write16((sp_24 + 2) & 0x00FFFFFF, (pc >> 16) & 0xFFFF)
+    bus.write16((sp_24 + 4) & 0x00FFFFFF, pc & 0xFFFF)
+
+    # Enter Supervisor mode (bit 13), optionally update interrupt mask
+    updated_sr = sr | 0x2000
+    if new_mask is not None:
+        updated_sr = (updated_sr & ~0x0700) | ((new_mask & 0x07) << 8)
+    uc.reg_write(UC_M68K_REG_SR, updated_sr)
+
+    vec_addr = (vector_num & 0xFF) * 4
+    handler_pc = ((bus.read16(vec_addr) << 16) | bus.read16(vec_addr + 2)) & 0x00FFFFFF
+    uc.reg_write(UC_M68K_REG_PC, handler_pc)
+    return handler_pc
 
 def hook_cpu_exception(uc: Uc, intno: int, user_data: GenesisBus) -> None:
     # user_data = bus
