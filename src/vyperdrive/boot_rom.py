@@ -500,10 +500,15 @@ def run_sdl2(rom_path: str) -> None:
             io_ports.pad1_state = kb_mask & pad_mask & stick_mask
 
             is_paused = overlay.visible or overlay.paused
+
+            # --- 1. COMPUTE do_render BEFORE THE SCANLINE LOOP ---
+            behind = time.perf_counter() - next_frame_time
+            do_render = is_paused or (behind <= frame_duration * 0.6) or (skipped_frames >= MAX_FRAME_SKIP)
+
             if not is_paused:
                 for line in range(262):
                     vdp.h_counter = 0
-                    irq = vdp.step_scanline(line, render=False)
+                    irq = vdp.step_scanline(line, render=do_render)
                     if irq is not None:
                         trigger_m68k_irq(cpu, bus, irq)
                     mach.execute(488)
@@ -533,7 +538,9 @@ def run_sdl2(rom_path: str) -> None:
             if do_render:
                 skipped_frames = 0
                 if not is_paused:
-                    fb = np.ascontiguousarray(frame_renderer.render_frame())
+                    sh = vdp.regs.screen_height
+                    sw = vdp.regs.screen_width
+                    fb = np.ascontiguousarray(vdp.renderer.framebuffer[:sh, :sw])
                     h, w, _ = fb.shape
                     if (w, h) != (tex_w, tex_h):
                         sdl2.SDL_DestroyTexture(texture)

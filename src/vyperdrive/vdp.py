@@ -3,6 +3,20 @@ from enum import IntEnum
 from typing import Any, Self,Protocol
 from collections.abc import Callable
 
+import ctypes
+from pathlib import Path
+
+_vdp_lib = ctypes.CDLL(str(Path(__file__).with_name("_vdp_fast.so")))
+_vdp_lib.render_scanline_c.argtypes = [
+    ctypes.c_int,
+    ctypes.c_int,
+    ctypes.POINTER(ctypes.c_uint8),
+    ctypes.POINTER(ctypes.c_uint8),
+    ctypes.POINTER(ctypes.c_uint8),
+    ctypes.POINTER(ctypes.c_uint8),
+    ctypes.POINTER(ctypes.c_uint8),
+]
+_vdp_lib.render_scanline_c.restype = None
 
 import numpy as np
 from numpy.typing import NDArray
@@ -733,25 +747,20 @@ class PatternTable:
 
     def __init__(self, vram: VideoMemory) -> None:
         self._vram = vram
-        self._cache_key: bytes | None = None
         self._cache_tiles: NDArray[np.uint8] | None = None
 
-    def decode_all(self) -> NDArray[np.uint8]:
-        raw_bytes = self._vram.bytes(offset=0, count=2048 * 32)
-        key = raw_bytes.tobytes()
-        if key == self._cache_key and self._cache_tiles is not None:
+    def decode_all(self, force_refresh: bool = False) -> NDArray[np.uint8]:
+        if not force_refresh and self._cache_tiles is not None:
             return self._cache_tiles
-        #raw_bytes = np.frombuffer(self._vram, dtype=np.uint8, count=2048 * 32)
+        raw_bytes = self._vram.bytes(offset=0, count=2048 * 32)
         hi_nibbles = (raw_bytes >> 4) & 0x0F
         lo_nibbles = raw_bytes & 0x0F
-        # Interleave high and low nibbles into 64 pixels per tile -> (2048, 8, 8)
         pixels = np.empty(2048 * 64, dtype=np.uint8)
         pixels[0::2] = hi_nibbles
         pixels[1::2] = lo_nibbles
-        tiles = pixels.reshape(2048, 8, 8)
-        self._cache_key = key
-        self._cache_tiles = tiles
-        return pixels.reshape(2048, 8, 8)
+        self._cache_tiles = pixels.reshape(2048, 8, 8)
+        return self._cache_tiles
+
 
 
 # CRAM Color Palette (Decodes 9-bit BGR -> RGB888 automatically) ---
@@ -761,21 +770,17 @@ class CRAMView:
 
     def __init__(self, cram: VideoMemory):
         self._cram = cram
-        self._cache_key: bytes | None = None
         self._cache_rgb: NDArray[np.uint8] | None = None
 
     @property
     def rgb888(self) -> NDArray[np.uint8]:
-        raw_words = self._cram.words(offset=0, count=64, shape=(4, 16))
-        key = raw_words.tobytes()
-        if key == self._cache_key and self._cache_rgb is not None:
+        if not self._cram.dirty and self._cache_rgb is not None:
             return self._cache_rgb
-        #colors = CRAMColor(self._cram.words(offset=0, count=64, shape=(4, 16)))
+        raw_words = self._cram.words(offset=0, count=64, shape=(4, 16))
         colors = CRAMColor(raw_words)
-        rgb = np.stack([colors.red * 36, colors.green * 36, colors.blue * 36], axis=-1).astype(np.uint8)
-        self._cache_key = key
-        self._cache_rgb = rgb
-        return rgb
+        self._cache_rgb = np.stack([colors.red * 36, colors.green * 36, colors.blue * 36], axis=-1).astype(np.uint8)
+        self._cram.dirty = False
+        return self._cache_rgb
         # Scale 3-bit hardware levels (0..7) to 8-bit RGB (0..252)
         #return np.stack([colors.red * 36, colors.green * 36, colors.blue * 36], axis=-1).astype(np.uint8)
 
@@ -812,6 +817,7 @@ class VideoMemory:
         self.buf: bytearray = bytearray(size_bytes)
         self.size: int = size_bytes
         self.mask: int | None = addr_mask  # Power-of-2 mask (0xFFFF for VRAM, 0x7F for CRAM), or None for VSRAM
+        self.dirty: bool = True
 
     def _wrap(self, addr: int) -> int:
         return (addr & self.mask) if self.mask is not None else (addr % self.size)
@@ -821,6 +827,7 @@ class VideoMemory:
 
     def write8(self, addr: int, val: int) -> None:
         self.buf[self._wrap(addr)] = val & 0xFF
+        self.dirty = True
 
     def read16(self, addr: int) -> int:
         a = self._wrap(addr & ~1)
@@ -830,6 +837,7 @@ class VideoMemory:
         a = self._wrap(addr & ~1)
         self.buf[a]     = (val >> 8) & 0xFF
         self.buf[a + 1] = val & 0xFF
+        self.dirty = True
 
     def words(self, offset: int = 0, count: int | None = None, shape: tuple[int, ...] | None = None) -> np.ndarray:
         """Returns a native uint16 NumPy view/array of big-endian 16-bit words starting at `offset`."""
@@ -933,12 +941,14 @@ class VDPDevice:
     status: VDPStatusRegister
     cmd: VDPCommandLatch
     pending_second_word: bool
-    pending_dma_fill = bool
+    pending_dma_fill: bool
+    pending_vint: bool
     target: int
     addr: int
 
     scanline: int
     h_counter: int
+    _hint_counter: int
     psg: Any
     renderer: ScanlineRenderer
 
@@ -954,7 +964,6 @@ class VDPDevice:
         self.cmd = VDPCommandLatch(0)
         self.pending_second_word = False
         self.pending_dma_fill = False
-
         self.pending_vint = False
 
         self.target = VDPTarget.VRAM_READ
@@ -962,6 +971,7 @@ class VDPDevice:
 
         self.scanline = 0
         self.h_counter = 0
+        self._hint_counter = 0
         self.psg = psg
         self.renderer = ScanlineRenderer(self.vram, self.cram, self.vsram, self.regs)
 
@@ -1135,7 +1145,7 @@ class VDPDevice:
         self.regs.dma_len_low  = 0
         self.regs.dma_len_high  = 0
         self.regs.dma_src_low  = word_addr & 0xFF
-        self.regs.dma_src_mid = (word_addr >> 8) & 0xFF
+        self.regs.dma_src_mid  = (word_addr >> 8) & 0xFF
 
     # --- H/V Counter & PSG Port Handlers ---
     def _read_hv_counter(self) -> int:
@@ -1175,22 +1185,25 @@ class VDPDevice:
             if render:
                 self.renderer.render_scanline(line)
 
-            # H-Int counter decrements on every active scanline
-            if line == 0:
+            self._hint_counter -= 1
+            if self._hint_counter < 0:
                 self._hint_counter = self.regs.hint_counter
-            else:
-                self._hint_counter -= 1
-                if self._hint_counter < 0:
-                    self._hint_counter = self.regs.hint_counter
-                    if self.regs.hint_enable:
-                        return 4  # Level 4 Horizontal Interrupt
+                if self.regs.hint_enable:
+                    return 4  # Level 4 Horizontal Interrupt
 
-        # 2. Start of V-Blank (line 224)
+        # 2. Start of V-Blank (line 224): H-Int counter still decrements once on line 224
         elif line == active_height:
             self.status.vblank = 1
             self.status.vint_active = 1
+            self._hint_counter -= 1
+            if self._hint_counter < 0:
+                self._hint_counter = self.regs.hint_counter
             if self.regs.vint_enable:
                 return 6  # Level 6 Vertical Blank Interrupt
+
+        # 3. Remaining V-Blank lines reload H-Int counter continuously from Reg 10
+        else:
+            self._hint_counter = self.regs.hint_counter
 
         return None
 
@@ -1338,7 +1351,7 @@ class VScrollTable:
         # Load 20 pairs of big-endian 16-bit words -> shape (20, 2)
         # Column 0 = Plane A, Column 1 = Plane B
         raw = vsram.words(offset=0, count=20 * 2, shape=(20, 2))
-        self._table = (raw & 0x03FF).astype(np.int16)
+        self._table = (raw & 0x07FF).astype(np.int16)
         self._mode = mode
         self._width = screen_width
 
@@ -1359,6 +1372,7 @@ class VScrollTable:
     def plane_b(self) -> np.ndarray:
         """Returns 1D array of shape (screen_width,) with vertical pixel shifts for Plane B."""
         return self._resolve_plane(1)
+
 
 
 #==================================================================================
@@ -1387,12 +1401,11 @@ class VDPPlane:
 
 
 class ScanlineRenderer:
-    """Vectorized per-scanline VDP compositor supporting mid-frame raster effects."""
+    """Native C-accelerated per-scanline VDP compositor supporting mid-frame raster effects."""
     vram: VideoMemory
     cram: VideoMemory
     vsram: VideoMemory
     regs: VDPRegisters
-    patterns: PatternTable
     cram_view: CRAMView
     framebuffer: NDArray[np.uint8]
 
@@ -1407,220 +1420,25 @@ class ScanlineRenderer:
         self.cram = cram
         self.vsram = vsram
         self.regs = regs
-        self.patterns = PatternTable(vram)
         self.cram_view = CRAMView(cram)
-
-        # Pre-allocate the maximum PAL framebuffer (240 x 320 x 3) once
         self.framebuffer = np.zeros((240, 320, 3), dtype=np.uint8)
-        self._x_coords_map = {
-            256: np.arange(256, dtype=np.int16),
-            320: np.arange(320, dtype=np.int16),
-        }
-        self._plane_cache: dict[tuple[int, int, int], tuple[bytes, VDPEntryTable]] = {}
+
+        self._vram_arr = np.frombuffer(self.vram.buf, dtype=np.uint8)
+        self._vsram_arr = np.frombuffer(self.vsram.buf, dtype=np.uint8)
+        self._regs_arr = np.frombuffer(self.regs._regs, dtype=np.uint8)
+
+        self._vram_ptr = self._vram_arr.ctypes.data_as(ctypes.POINTER(ctypes.c_uint8))
+        self._vsram_ptr = self._vsram_arr.ctypes.data_as(ctypes.POINTER(ctypes.c_uint8))
+        self._regs_ptr = self._regs_arr.ctypes.data_as(ctypes.POINTER(ctypes.c_uint8))
 
     def render_scanline(self, y: int) -> None:
-        """Composites a single horizontal scanline `y` using the VDP's exact state on that line."""
-        w = self.regs.screen_width
-        palette_rgb = self.cram_view.rgb888  # Live CRAM snapshot -> (4, 16, 3)
-
-        # If display is blanked on this line, fill scanline with Backdrop Color (Reg 7)
-        if not self.regs.display_enable:
-            self.framebuffer[y, :w] = palette_rgb[self.regs.bg_pal_line, self.regs.bg_color_idx]
-            return
-
-        # 1. Decode 4bpp tiles -> (2048, 8, 8)
-        tiles = self.patterns.decode_all()
-
-        # 2. Sample H-Scroll and V-Scroll specifically for scanline `y`
-        x_coords = self._x_coords_map[w]
-        hscroll = HScrollTable(self.vram, self.regs.hscroll_addr, self.regs.hscroll_mode, y + 1)
-        vscroll = VScrollTable(self.vsram, self.regs.vscroll_mode, w)
-
-        # 3. Sample Plane B & Plane A (1D arrays of length `w`)
-        plane_b_idx, plane_b_pri = self._sample_plane_line(
-            base_addr=self.regs.plane_b_addr,
-            y=y,
-            x_coords=x_coords,
-            h_offset=int(hscroll.plane_b[y]),
-            v_offsets=vscroll.plane_b,
-            tiles=tiles,
+        w = 320 if (self.regs._regs[12] & 0x01) else 256
+        pal = np.ascontiguousarray(self.cram_view.rgb888)
+        pal_ptr = pal.ctypes.data_as(ctypes.POINTER(ctypes.c_uint8))
+        row_ptr = self.framebuffer[y].ctypes.data_as(ctypes.POINTER(ctypes.c_uint8))
+        _vdp_lib.render_scanline_c(
+            y, w, self._vram_ptr, self._vsram_ptr, self._regs_ptr, pal_ptr, row_ptr
         )
-        plane_a_idx, plane_a_pri = self._sample_plane_line(
-            base_addr=self.regs.plane_a_addr,
-            y=y,
-            x_coords=x_coords,
-            h_offset=int(hscroll.plane_a[y]),
-            v_offsets=vscroll.plane_a,
-            tiles=tiles,
-        )
-
-        # 4. Overlay Window Plane onto Plane A where active on scanline `y`
-        win_mask = self._window_line_mask(y, x_coords)
-        if np.any(win_mask):
-            win_idx, win_pri = self._sample_window_line(y, x_coords, tiles)
-            plane_a_idx = np.where(win_mask, win_idx, plane_a_idx)
-            plane_a_pri = np.where(win_mask, win_pri, plane_a_pri)
-
-        # 5. Render Sprites intersecting scanline `y`
-        spr_lo_idx, spr_hi_idx = self._render_sprite_line(y, w, tiles)
-
-        # 6. Composite 1D Scanline Back-to-Front
-        backdrop_idx = (self.regs.bg_pal_line << 4) | self.regs.bg_color_idx
-        line_idx = np.full(w, backdrop_idx, dtype=np.uint8)
-
-        def blit_line(layer_idx: NDArray[np.uint8], condition: NDArray[np.bool_]) -> None:
-            opaque = ((layer_idx & 0x0F) != 0) & condition
-            line_idx[opaque] = layer_idx[opaque]
-
-        blit_line(plane_b_idx, plane_b_pri == 0)   # 1. Low-priority Plane B
-        blit_line(plane_a_idx, plane_a_pri == 0)   # 2. Low-priority Plane A / Window
-        blit_line(spr_lo_idx,  spr_lo_idx != 0)    # 3. Low-priority Sprites
-        blit_line(plane_b_idx, plane_b_pri == 1)   # 4. High-priority Plane B
-        blit_line(plane_a_idx, plane_a_pri == 1)   # 5. High-priority Plane A / Window
-        blit_line(spr_hi_idx,  spr_hi_idx != 0)    # 6. High-priority Sprites
-
-        # 7. Write RGB888 colors directly into row `y` of the pre-allocated framebuffer
-        self.framebuffer[y, :w] = palette_rgb.reshape(64, 3)[line_idx]
-
-    # --- 1D Plane Line Sampler ---
-    def _sample_plane_line(
-        self,
-        base_addr: int,
-        y: int,
-        x_coords: NDArray[np.int16],
-        h_offset: int,
-        v_offsets: NDArray[np.int16],
-        tiles: NDArray[np.uint8],
-    ) -> tuple[NDArray[np.uint8], NDArray[np.uint16]]:
-        pw = self.regs.plane_width_tiles
-        ph = self.regs.plane_height_tiles
-        raw_grid = self.vram.words(offset=base_addr, count=pw * ph, shape=(ph, pw))
-        grid_key = raw_grid.tobytes()
-        cached_plane = self._plane_cache.get((base_addr, pw, ph))
-        if cached_plane is not None and cached_plane[0] == grid_key:
-            entries = cached_plane[1]
-        else:
-            entries = VDPEntryTable(raw_grid)
-            self._plane_cache[(base_addr, pw, ph)] = (grid_key, entries)
-
-        map_x = (x_coords - h_offset) % (pw * 8)
-        map_y = (y + v_offsets) % (ph * 8)
-        return self._sample_line_entries(entries, map_x, map_y, tiles)
-
-    def _sample_window_line(
-        self,
-        y: int,
-        x_coords: NDArray[np.int16],
-        tiles: NDArray[np.uint8],
-    ) -> tuple[NDArray[np.uint8], NDArray[np.uint16]]:
-        win_w = 64 if self.regs.h40_mode else 32
-        entries = VDPPlane(self.vram, base_addr=self.regs.window_addr, width=win_w, height=32).entries
-        map_y = np.full_like(x_coords, y)
-        return self._sample_line_entries(entries, x_coords, map_y, tiles)
-
-    def _sample_line_entries(
-        self,
-        entries: VDPEntryTable,
-        map_x: NDArray[np.int16],
-        map_y: NDArray[np.int16],
-        tiles: NDArray[np.uint8],
-    ) -> tuple[NDArray[np.uint8], NDArray[np.uint16]]:
-        cell = entries[map_y >> 3, map_x >> 3]
-        px_x = np.where(cell.h_flip == 1, 7 - (map_x & 0x07), map_x & 0x07)
-        px_y = np.where(cell.v_flip == 1, 7 - (map_y & 0x07), map_y & 0x07)
-
-        color_nibble = tiles[cell.tile_idx, px_y, px_x]
-        cram_idx = ((cell.pal_line << 4) | color_nibble).astype(np.uint8)
-        return cram_idx, cell.priority
-
-    # --- 1D Window Split Check ---
-    def _window_line_mask(self, y: int, x_coords: NDArray[np.int16]) -> NDArray[np.bool_]:
-        v_edge = self.regs.window_v_pos * 8
-        in_v = (y >= v_edge) if self.regs.window_down else (y < v_edge)
-        if in_v:
-            return np.ones_like(x_coords, dtype=bool)
-
-        h_edge = self.regs.window_h_pos * 16
-        return (x_coords >= h_edge) if self.regs.window_right else (x_coords < h_edge)
-
-    # --- 1D Sprite Line Compositor (With Authentic Hardware Limits) ---
-    def _render_sprite_line(
-        self,
-        y: int,
-        w: int,
-        tiles: NDArray[np.uint8],
-    ) -> tuple[NDArray[np.uint8], NDArray[np.uint8]]:
-        spr_table = SpriteAttributeTable(self.vram, base_addr=self.regs.sprite_addr)
-        spr_lo = np.zeros(w, dtype=np.uint8)
-        spr_hi = np.zeros(w, dtype=np.uint8)
-
-        max_sprites = 80 if self.regs.h40_mode else 64
-        max_per_line = 20 if self.regs.h40_mode else 16
-        max_pixels = 320 if self.regs.h40_mode else 256
-
-        # 1. Collect sprites on scanline `y` in linked-list order
-        line_sprites: list[tuple[int, int, int, int]] = []
-        pixels_drawn = 0
-        idx = 0
-        visited: set[int] = set()
-
-        spr_y_list = spr_table.y.tolist()
-        spr_x_list = spr_table.x.tolist()
-        spr_h_list = (spr_table.height_tiles * 8).tolist()
-        spr_w_list = (spr_table.width_tiles * 8).tolist()
-        spr_link_list = spr_table.link.tolist()
-        attrs_all = spr_table.attrs
-        h_flip_list = attrs_all.h_flip.tolist()
-        v_flip_list = attrs_all.v_flip.tolist()
-        tile_idx_list = attrs_all.tile_idx.tolist()
-        pal_line_list = attrs_all.pal_line.tolist()
-        priority_list = attrs_all.priority.tolist()
-
-        while idx < max_sprites and idx not in visited:
-            visited.add(idx)
-            sy = spr_y_list[idx]
-            sh = spr_h_list[idx]
-
-            if sy <= y < sy + sh:
-                sw = spr_w_list[idx]
-                line_sprites.append((idx, sy, sh, sw))
-                pixels_drawn += sw
-                if len(line_sprites) >= max_per_line or pixels_drawn >= max_pixels:
-                    break
-
-            next_idx = spr_link_list[idx]
-            if next_idx == 0:
-                break
-            idx = next_idx
-
-        # 2. Composite matching sprites in reverse order
-        for s_idx, sy, sh, sw in reversed(line_sprites):
-            sx = spr_x_list[s_idx]
-            if sx + sw <= 0 or sx >= w:
-                continue
-
-            x0, x1 = max(0, sx), min(w, sx + sw)
-            local_x = np.arange(x0 - sx, x1 - sx, dtype=np.int16)
-            local_y = y - sy
-
-            if h_flip_list[s_idx]:
-                local_x = (sw - 1) - local_x
-            if v_flip_list[s_idx]:
-                local_y = (sh - 1) - local_y
-
-            ht = sh >> 3
-            tile_col = local_x >> 3
-            tile_row = local_y >> 3
-            tile_id = (tile_idx_list[s_idx] + tile_col * ht + tile_row) & 0x07FF
-
-            color_nibble = tiles[tile_id, local_y & 0x07, local_x & 0x07]
-            cram_idx = ((pal_line_list[s_idx] << 4) | color_nibble).astype(np.uint8)
-
-            target = spr_hi if priority_list[s_idx] else spr_lo
-            opaque = color_nibble != 0
-            target[x0:x1][opaque] = cram_idx[opaque]
-
-        return spr_lo, spr_hi
 
 
 class VDPRenderer:
