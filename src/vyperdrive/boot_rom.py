@@ -128,6 +128,8 @@ def hook_cpu_exception(uc: Uc, intno: int, user_data: GenesisBus) -> None:
         code_dump = " ".join(f"{user_data.read16((fault_pc - 8 + i * 2) & 0xFFFFFF):04X}" for i in range(10))
         stack_dump = " ".join(f"{user_data.read16((sp + i * 2) & 0xFFFFFF):04X}" for i in range(8))
         caller_dump = " ".join(f"{user_data.read16(0x000340 + i * 2):04X}" for i in range(22))
+        sub_dump = " ".join(f"{user_data.read16(0x000368 + i * 2):04X}" for i in range(20))
+        print(f"  Sub[0x000368..0x00038E]: {sub_dump}")
         print(f"  Caller[0x000340..0x00036A]: {caller_dump}")
         print(f"[Crash Dump] PC=0x{fault_pc:06X} SP=0x{sp:08X}")
         print(f"  Code[-8..+10]: {code_dump}")
@@ -293,8 +295,7 @@ def boot_rom(rom_path: str) -> None:
                 if irq is not None:
                     trigger_m68k_irq(mu, bus, irq)
                     pc = int(mu.reg_read(UC_M68K_REG_PC))
-                # debug info - black screen on booting columns 3
-                frame_count += 1
+            frame_count += 1
             if frame_count % 60 == 0:
                 sr = int(mu.reg_read(UC_M68K_REG_SR))
                 sp = int(mu.reg_read(UC_M68K_REG_A7))
