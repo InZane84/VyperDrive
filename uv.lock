@@ -3,6 +3,22 @@ revision = 5
 requires-python = ">=3.14"
 
 [[package]]
+name = "machine68k"
+version = "0.5.2"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/56/3f/8d0ba0ddcf7acf34d0c9fd25a3e7594c0f8d4fdb5fce318758d115cfa292/machine68k-0.5.2.tar.gz", hash = "sha256:db184466f81a1926103cacb8d459b594633f89e556eb72fb4c7377cc3ac364ec", size = 473797, upload-time = "2026-11-19T20:04:22.265Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/66/3b/021a116d4668214b9be6f50b9f194e725367ed5882bd0c05336278793e6f/machine68k-0.5.2-cp314-cp314-macosx_10_15_x86_64.whl", hash = "sha256:8d62737a3018bdd5d6ad7b4a4ad680b909afcd5016cdda748f9bdcb83b65795d", size = 592949, upload-time = "2026-11-19T20:04:09.819Z" },
+    { url = "https://files.pythonhosted.org/packages/ab/92/570596edf4a6541925540ee06b0f60485349aa35ad1bb1e7cbe9cfc6bd54/machine68k-0.5.2-cp314-cp314-macosx_11_0_arm64.whl", hash = "sha256:5eb10fa6f1925ce442485fd6f06c0bd037affe2fcefdcf1e7b45e83cfc9ea43f", size = 561592, upload-time = "2026-11-19T20:04:11.481Z" },
+    { url = "https://files.pythonhosted.org/packages/61/13/10b0e1ec68482d14977355beb468c078ec3af0ee8a02c3415b30641b171a/machine68k-0.5.2-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:e8cbc9fe6e1b21fd6bdf492dafa19d986a24d0c8e0acda7911ffdc63324784c7", size = 2764641, upload-time = "2026-11-19T20:04:12.943Z" },
+    { url = "https://files.pythonhosted.org/packages/3a/af/72f9bfe7b59ba959083d296a0c0c7653455197492ed824f4b7cdd290bef5/machine68k-0.5.2-cp314-cp314-win_amd64.whl", hash = "sha256:0d70f5afff54c9ecda3d9ce070c8c0e2f73fc31fa633dc236dd7087a4f3ace1e", size = 525304, upload-time = "2026-11-19T20:04:14.714Z" },
+    { url = "https://files.pythonhosted.org/packages/1b/6e/aae914495135c2bb6a71c45451255ada671e183031a64ea59390eaa78142/machine68k-0.5.2-cp315-cp315-macosx_10_15_x86_64.whl", hash = "sha256:466c4617e94bbbcaaa4ffc7df6f0d4eb0477a61cb3cf757502c0fdc5d8f8fb1d", size = 592788, upload-time = "2026-11-19T20:04:16.116Z" },
+    { url = "https://files.pythonhosted.org/packages/3f/48/9111c8665a80952501d849dc73d78d0f1a82419ee9811ff7234350e7599d/machine68k-0.5.2-cp315-cp315-macosx_11_0_arm64.whl", hash = "sha256:feaeaad1fc1f9e1af8daa664187238c1c442d3866552f3132593ad337c0723da", size = 559718, upload-time = "2026-11-19T20:04:17.542Z" },
+    { url = "https://files.pythonhosted.org/packages/6b/bc/be9247a064efafa3ca98233ba8b4c18e62ad39bda8388a19e57f19f653ad/machine68k-0.5.2-cp315-cp315-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:12b2fcc62759bfb650e4868e75c46451dfabd7a9bc0c1ce9ea49014a3a32cff7", size = 2774867, upload-time = "2026-11-19T20:04:18.92Z" },
+    { url = "https://files.pythonhosted.org/packages/38/0c/ba3712d537f58b79a76ca8655ce3c72b08cf95b2a59188bb3f603d9aaeae/machine68k-0.5.2-cp315-cp315-win_amd64.whl", hash = "sha256:c6a90fefe4f2e5331297cf0ef1bb228fced9ca75faa99d918bfa898f98474d99", size = 525579, upload-time = "2026-11-19T20:04:20.507Z" },
+]
+
+[[package]]
 name = "numpy"
 version = "2.5.5"
 source = { registry = "https://pypi.org/simple" }
@@ -101,6 +117,7 @@ name = "vyperdrive"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
+    { name = "machine68k" },
     { name = "numpy" },
     { name = "pysdl2" },
     { name = "pysdl2-dll" },
@@ -109,6 +126,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
+    { name = "machine68k", specifier = ">=0.5.2" },
     { name = "numpy", specifier = ">=2.5.5" },
     { name = "pysdl2", specifier = ">=0.9.17" },
     { name = "pysdl2-dll", specifier = ">=2.32.10" },

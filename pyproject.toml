@@ -8,6 +8,7 @@ authors = [
 ]
 requires-python = ">=3.14"
 dependencies = [
+    "machine68k>=0.5.2",
     "numpy>=2.5.5",
     "pysdl2>=0.9.17",
     "pysdl2-dll>=2.32.10",
