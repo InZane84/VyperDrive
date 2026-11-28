@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 import sdl2
 from unicorn.unicorn import Uc
-from unicorn import UC_ARCH_M68K, UC_MODE_BIG_ENDIAN, UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE
+from unicorn import UC_ARCH_M68K, UC_MODE_BIG_ENDIAN, UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE, UC_HOOK_INTR
 from unicorn.m68k_const import UC_M68K_REG_A7, UC_M68K_REG_PC, UC_M68K_REG_SR
 
 from .bus import GenesisBus, MemoryRegion
@@ -43,6 +43,39 @@ class ROMDevice(StubDevice):
 
     def read8(self, offset: int) -> int:
         return self.rom[offset] if offset < len(self.rom) else 0xFF
+
+
+def dispatch_m68k_vector(uc: Uc, bus: GenesisBus, vector_num: int, new_mask: int | None = None) -> None:
+        """Pushes SR & PC onto the 68000 stack and jumps to vector_num * 4."""
+        sr = int(uc.reg_read(UC_M68K_REG_SR))
+        pc = int(uc.reg_read(UC_M68K_REG_PC))
+        sp = (int(uc.reg_read(UC_M68K_REG_A7)) - 6) & 0xFFFFFFFF
+        uc.reg_write(UC_M68K_REG_A7, sp)
+
+        # Push 16-bit SR at SP and 32-bit PC at SP+2 (mirrors to Work RAM)
+        frame_bytes = struct.pack(">HI", sr & 0xFFFF, pc & 0xFFFFFFFF)
+        uc.mem_write(sp & 0xFFFFFF, frame_bytes)
+        bus.write16(sp, sr & 0xFFFF)
+        bus.write16(sp + 2, (pc >> 16) & 0xFFFF)
+        bus.write16(sp + 4, pc & 0xFFFF)
+
+        # Enter Supervisor mode (bit 13), optionally update interrupt mask
+        updated_sr = sr | 0x2000
+        if new_mask is not None:
+            updated_sr = (updated_sr & ~0x0700) | (new_mask << 8)
+        uc.reg_write(UC_M68K_REG_SR, updated_sr)
+
+        vec_addr = (vector_num & 0xFF) * 4
+        handler_pc = (bus.read16(vec_addr) << 16) | bus.read16(vec_addr + 2)
+        uc.reg_write(UC_M68K_REG_PC, handler_pc)
+
+def hook_cpu_exception(uc: Uc, intno: int, user_data: GenesisBus) -> None:
+    # Print diagnostic if it's an unexpected fault (2=Bus, 3=Address, 4=Illegal)
+    if intno in (2, 3, 4):
+        fault_pc = int(uc.reg_read(UC_M68K_REG_PC))
+        print(f"[68K Exception] Vector #{intno} at PC=0x{fault_pc:06X}")
+    dispatch_m68k_vector(uc, user_data, intno)
+
 
 
 def trigger_m68k_irq(mu: Uc, bus: GenesisBus, level: int) -> None:
@@ -131,6 +164,7 @@ def boot_rom(rom_path: str) -> None:
             ram_dev.write16(offset + 2, value & 0xFFFF)
 
     mu.hook_add(UC_HOOK_MEM_WRITE, hook_ram_write, begin=0xE00000, end=0xFFFFFF)
+    mu.hook_add(UC_HOOK_INTR, hook_cpu_exception, user_data=bus)
 
     # Load Initial SSP ($000000) and Reset Vector PC ($000004)
     initial_sp, reset_pc = struct.unpack(">II", padded_rom[:8])
