@@ -120,14 +120,7 @@ def bind_genesis_bus(mem: machine68k.Memory, bus: GenesisBus, rom_data: bytes) -
     for addr in range(0x400000):
         mem.w8(addr, rom_data[addr % rom_len])
 
-    # 2. Read-only write handler for ROM (0x000000 - 0x3FFFFF -> pages 0x00..0x3F = 64 pages)
-    mem.set_special_range_write_funcs(
-        0x00,
-        64,
-        w8=lambda addr, val: None,
-        w16=lambda addr, val: None,
-        w32=lambda addr, val: None,
-    )
+    
 
     # 3. Route Z80, I/O, and VDP (0xA00000 - 0xDFFFFF -> pages 0xA0..0xDF = 64 pages)
     mem.set_special_range_read_funcs(
