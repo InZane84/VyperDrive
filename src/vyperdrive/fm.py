@@ -31,9 +31,11 @@ class GenesisSoundSystem:
 
         # YM2612 FM Synthesizer (native rate = 53,267 Hz -> ~888 stereo samples per NTSC frame)
         self.ym = ymfm.YM2612(self.YM2612_CLOCK)
+        self.ym.reset()
         self._samples_per_sec = float(self.ym.sample_rate)
         self._sample_accum = 0.0
         self._frame_chunks: list[NDArray[np.int32]] = []
+        self._one_sample_buf = np.zeros((1, 2), dtype=np.int32)
 
         # Initialize native C++ Z80 CPU
         self.cpu = z80.Z80Machine()
@@ -43,14 +45,18 @@ class GenesisSoundSystem:
         self.cpu.set_write_callback(self._z80_write)
         self.cpu.set_input_callback(lambda port: 0xFF)
         self.cpu.set_output_callback(lambda port, val: None)
+        self.reset_z80()
 
     def reset_z80(self) -> None:
         self.cpu.pc = 0x0000
         self.cpu.sp = 0x2000
+        self.cpu.af = 0x0000
         self.cpu.iff1 = 0
         self.cpu.iff2 = 0
+        self.cpu.halted = False
         self._z80_int_pending = False
         self.bank_reg = 0
+        self.ym.reset()
 
     # ------------------------------------------------------------------
     # Z80 Memory Map ($2000-$FFFF; $0000-$1FFF runs natively in C++)
@@ -125,33 +131,39 @@ class GenesisSoundSystem:
         self.write8(offset + 1, value & 0xFF)
 
     # ------------------------------------------------------------------
-    # Per-Scanline Stepping (Preserves PCM DAC Drums & Mid-Frame FM)
+    # Per-Scanline Sub-Stepping (Accurate Timers, DAC Drums & Mid-Frame FM)
     # ------------------------------------------------------------------
     def step_scanline(self, line: int) -> None:
-        """Steps Z80 (~228 T-states) and advances YM2612 audio for 1 scanline."""
+        """Sub-steps Z80 (~228 T-states) and YM2612 (~3.38 samples) across 1 scanline."""
         if line == 224:
             self._z80_int_pending = True
         elif line == 225:
             self._z80_int_pending = False
 
-        if self.bus_req == 0 and self.reset == 1:
-            if self._z80_int_pending and self.cpu.iff1:
-                self.cpu.on_handle_active_int()
-                self._z80_int_pending = False
-            self.cpu.ticks_to_stop = 228
-            self.cpu.run()
+        # Sub-step 4x per scanline (~57 T-states & ~0.85 YM2612 samples per slice)
+        sub_samples = (self._samples_per_sec / (60.0 * 262.0)) * 0.25
+        for _ in range(4):
+            if self.bus_req == 0 and self.reset == 1:
+                if self._z80_int_pending and self.cpu.iff1:
+                    self.cpu.on_handle_active_int()
+                    self._z80_int_pending = False
+                self.cpu.ticks_to_stop = 57
+                self.cpu.run()
 
-        # Advance YM2612 by exact fractional native samples for this scanline (~3.38 samples)
-        self._sample_accum += self._samples_per_sec / (60.0 * 262.0)
-        n_samp = int(self._sample_accum)
-        if n_samp > 0:
-            self._sample_accum -= n_samp
-            chunk = np.zeros((n_samp, 2), dtype=np.int32)
-            self.ym.generate_into(chunk)
-            self._frame_chunks.append(chunk)
+            self._sample_accum += sub_samples
+            n_samp = int(self._sample_accum)
+            if n_samp > 0:
+                self._sample_accum -= n_samp
+                if n_samp == 1:
+                    self.ym.generate_into(self._one_sample_buf)
+                    self._frame_chunks.append(self._one_sample_buf.copy())
+                else:
+                    chunk = np.zeros((n_samp, 2), dtype=np.int32)
+                    self.ym.generate_into(chunk)
+                    self._frame_chunks.append(chunk)
 
     def generate_stereo_samples(self, num_samples: int = 735) -> NDArray[np.int16]:
-        """Resamples accumulated frame FM + DAC audio into `(num_samples, 2)` stereo int16."""
+        """Drains accumulated frame FM + DAC audio and resamples to `(num_samples, 2)` stereo int16."""
         if not self._frame_chunks:
             return np.zeros((num_samples, 2), dtype=np.int16)
 
@@ -168,4 +180,5 @@ class GenesisSoundSystem:
             right = np.interp(dst_x, src_x, native[:, 1].astype(np.float32))
             resampled = np.column_stack((left, right))
 
-        return np.clip(resampled, -32768, 32767).astype(np.int16)
+        # Apply 0.75 headroom scaling to prevent clipping when mixed with PSG
+        return np.clip(resampled * 0.75, -32768, 32767).astype(np.int16)

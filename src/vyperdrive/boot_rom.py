@@ -210,9 +210,10 @@ def run_headless(rom_path: str, max_frames: int = 600) -> None:
     # Create VDP with a temporary bus proxy, then wire the real GenesisBus
     class BusProxy:
         bus: GenesisBus
-
+        
         def read16(self, raw_addr: int) -> int:
             return self.bus.read16(raw_addr)
+        
 
     proxy = BusProxy()
     vdp = VDPDevice(bus=proxy)
@@ -299,8 +300,11 @@ def run_sdl2(rom_path: str) -> None:
 
     want_spec = sdl2.SDL_AudioSpec(44100, sdl2.AUDIO_S16SYS, 2, 1024)
     have_spec = sdl2.SDL_AudioSpec(0, 0, 0, 0)
+    
     audio_dev = sdl2.SDL_OpenAudioDevice(None, 0, want_spec, have_spec, 0)
     if audio_dev > 0:
+        silence = np.zeros((735 * 2, 2), dtype=np.int16)
+        sdl2.SDL_QueueAudio(audio_dev, silence.ctypes.data_as(ctypes.c_void_p), silence.nbytes)
         sdl2.SDL_PauseAudioDevice(audio_dev, 0)
 
     window = sdl2.SDL_CreateWindow(
@@ -380,14 +384,15 @@ def run_sdl2(rom_path: str) -> None:
             sdl2.SDL_RenderCopy(renderer, texture, None, None)
             sdl2.SDL_RenderPresent(renderer)
 
-            # Mix 1 frame of true stereo YM2612 FM/DAC + centered SN76489 PSG (735 stereo pairs @ 44.1 kHz)
-            if audio_dev > 0 and sdl2.SDL_GetQueuedAudioSize(audio_dev) < 44100 * 4 // 10:
+            # Always advance/drain 1 frame of FM + PSG audio so buffers never accumulate
+            if audio_dev > 0:
                 fm_stereo = z80.generate_stereo_samples(735).astype(np.int32)
-                psg_mono = psg.generate_samples(735).astype(np.int32)
+                psg_mono = (psg.generate_samples(735).astype(np.float32) * 0.65).astype(np.int32)
                 fm_stereo[:, 0] += psg_mono
                 fm_stereo[:, 1] += psg_mono
-                mixed = np.clip(fm_stereo, -32768, 32767).astype(np.int16)
-                sdl2.SDL_QueueAudio(audio_dev, mixed.ctypes.data_as(ctypes.c_void_p), mixed.nbytes)
+                if sdl2.SDL_GetQueuedAudioSize(audio_dev) < 44100 * 4 // 8:
+                    mixed = np.clip(fm_stereo, -32768, 32767).astype(np.int16)
+                    sdl2.SDL_QueueAudio(audio_dev, mixed.ctypes.data_as(ctypes.c_void_p), mixed.nbytes)
 
             frame += 1
             if frame % 60 == 0:
