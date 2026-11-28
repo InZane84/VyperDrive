@@ -112,19 +112,24 @@ class Z80StubDevice:
 # ---------------------------------------------------------------------------
 # 2. Custom Memory Bridge for machine68k -> GenesisBus
 # ---------------------------------------------------------------------------
-def bind_genesis_bus(mem: machine68k.Memory, bus: GenesisBus) -> None:
-    """Binds the full 24-bit address space of a machine68k Memory object to GenesisBus."""
-    # Map the full 24-bit address space (0x000000 - 0xFFFFFF -> 256 x 64 KiB pages)
+def bind_genesis_bus(mem: machine68k.Memory, bus: GenesisBus, rom_data: bytes) -> None:
+    """Backs ROM (0x00-0x3F) and Work RAM (0xFF) with native C memory,
+    and routes I/O, Z80, VDP, and RAM mirrors (0xA0-0xFE) to GenesisBus."""
+    # Load 4 MiB ROM image into native C memory at 0x000000 (0x00 - 0x3F)
+    mem.w_block(0x000000, rom_data)
+
+    # Only intercept 0xA00000 - 0xFEFFFF (pages 0xA0..0xFE = 95 pages)
+    # Page 0xFF (0xFF0000 - 0xFFFFFF) stays native C RAM for fast Work RAM!
     mem.set_special_range_read_funcs(
-        0x00,
-        256,
+        0xA0,
+        95,
         r8=bus.read8,
         r16=bus.read16,
         r32=lambda addr: (bus.read16(addr) << 16) | bus.read16(addr + 2),
     )
     mem.set_special_range_write_funcs(
-        0x00,
-        256,
+        0xA0,
+        95,
         w8=bus.write8,
         w16=bus.write16,
         w32=lambda addr, val: (
@@ -134,7 +139,7 @@ def bind_genesis_bus(mem: machine68k.Memory, bus: GenesisBus) -> None:
     )
 
 
-def trigger_m68k_irq(cpu: machine68k.CPU, bus: GenesisBus, level: int) -> bool:
+def trigger_m68k_irq(cpu: machine68k.CPU, mem: machine68k.Memory, level: int) -> bool:
     """Emulates an M68000 autovectored hardware interrupt (levels 1-7)."""
     sr = cpu.r_sr()
     mask = (sr >> 8) & 0x07
@@ -150,15 +155,13 @@ def trigger_m68k_irq(cpu: machine68k.CPU, bus: GenesisBus, level: int) -> bool:
     # Push 32-bit PC and 16-bit original SR onto supervisor stack
     sp = (cpu.r_sp() - 6) & 0xFFFFFFFF
     cpu.w_sp(sp)
-    #bus.write16(sp, (sr >> 16) & 0xFFFF)  # unused, placeholder
-    bus.write16(sp, sr & 0xFFFF)
-    bus.write16(sp + 2, (pc >> 16) & 0xFFFF)
-    bus.write16(sp + 4, pc & 0xFFFF)
+    mem.w16(sp, sr & 0xFFFF)
+    mem.w16(sp + 2, (pc >> 16) & 0xFFFF)
+    mem.w16(sp + 4, pc & 0xFFFF)
 
     # Fetch autovector (vectors 25..31 -> addresses 0x0064..0x007C)
     vec_addr = (24 + level) * 4
-    handler_pc = (bus.read16(vec_addr) << 16) | bus.read16(vec_addr + 2)
-    cpu.w_pc(handler_pc)
+    cpu.w_pc(mem.r32(vec_addr))
     return True
 
 # ---------------------------------------------------------------------------
@@ -172,31 +175,28 @@ def run_headless(rom_path: str, max_frames: int = 600) -> None:
     io_ports = IOPortsDevice()
     z80 = Z80StubDevice()
 
-    # Create VDP with a temporary bus proxy, then wire the real GenesisBus
-    class BusProxy:
-        bus: GenesisBus
+    # Allocate 16384 KiB (16 MiB) native C memory for full 24-bit M68000 space
+    mach = machine68k.Machine(machine68k.CPUType.M68000, 16384)
+    cpu = mach.cpu
+    mem = mach.mem
 
+    # VDP DMA reads directly from machine68k Memory so 0xFF0000 Work RAM is visible
+    class BusProxy:
         def read16(self, raw_addr: int) -> int:
-            return self.bus.read16(raw_addr)
+            return mem.r16(raw_addr & 0xFFFFFF)
 
     proxy = BusProxy()
     vdp = VDPDevice(bus=proxy)
     bus = GenesisBus(rom=rom, work_ram=work_ram, vdp=vdp, io_ports=io_ports, z80=z80)
-    proxy.bus = bus
 
-    # Initialize Musashi M68000 core
-    #bind_genesis_bus(WorkRAMDevice, bus)
-    
-    mach = machine68k.Machine(machine68k.CPUType.M68000, 0)
-    cpu = mach.cpu
-    bind_genesis_bus(mach.mem, bus)
+    bind_genesis_bus(mem, bus, bytes(rom.data))
     cpu.pulse_reset()
 
-    initial_sp = (bus.read16(0x000000) << 16) | bus.read16(0x000002)
-    initial_pc = (bus.read16(0x000004) << 16) | bus.read16(0x000006)
+    initial_sp = mem.r32(0x000000)
+    initial_pc = mem.r32(0x000004)
     print(f"Booting {Path(rom_path).name} | Initial SP=0x{initial_sp:08X} PC=0x{initial_pc:08X}")
 
-    start_time = time.perf_counter()
+    window_start = time.perf_counter()
 
     for frame in range(1, max_frames + 1):
         # NTSC frame = 262 scanlines, ~488 68K cycles per scanline (7.67 MHz / 60 Hz / 262)
@@ -204,22 +204,20 @@ def run_headless(rom_path: str, max_frames: int = 600) -> None:
             vdp.h_counter = 0
             irq = vdp.step_scanline(line)
             if irq is not None:
-                trigger_m68k_irq(cpu, bus, irq)
+                trigger_m68k_irq(cpu, mem, irq)
 
             mach.execute(488)
 
-            # Clear IRQ line once acknowledged so it doesn't re-fire endlessly
-            #if irq is not None:
-            #    cpu.set_irq(0)
-
-        # Print telemetry every 60 frames (1 simulated second)
+        # Print instantaneous FPS every 60 frames (1 simulated second)
         if frame % 60 == 0:
+            now = time.perf_counter()
+            fps = 60.0 / (now - window_start)
+            window_start = now
+
             pc = cpu.r_pc()
             sr = cpu.r_sr()
             disp = "ON" if vdp.regs.display_enable else "OFF"
             vint = "ON" if vdp.regs.vint_enable else "OFF"
-            elapsed = time.perf_counter() - start_time
-            fps = frame / elapsed
             print(
                 f"Frame {frame:4d} ({fps:5.1f} FPS) | PC=0x{pc:06X} SR=0x{sr:04X} | "
                 f"Display={disp} V-Int={vint} PlaneA=0x{vdp.regs.plane_a_addr:04X}"
