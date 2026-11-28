@@ -209,8 +209,8 @@ def run_headless(rom_path: str, max_frames: int = 600) -> None:
             mach.execute(488)
 
             # Clear IRQ line once acknowledged so it doesn't re-fire endlessly
-            if irq is not None:
-                cpu.set_irq(0)
+            #if irq is not None:
+            #    cpu.set_irq(0)
 
         # Print telemetry every 60 frames (1 simulated second)
         if frame % 60 == 0:
