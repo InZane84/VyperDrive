@@ -12,6 +12,8 @@ from vyperdrive.vdp import VDPDevice, VDPRenderer
 from vyperdrive.psg import SN76489
 from vyperdrive.fm import GenesisSoundSystem
 
+from vyperdrive.overlay import VyperOverlay
+
 
 # uv run python -m vyperdrive.boot_rom ~/emu/Columns\ 3\ \(U\).md
 
@@ -299,11 +301,7 @@ class SysCtrlDevice:
         self.write8(offset + 1, value & 0xFF)
 
 def run_sdl2(rom_path: str) -> None:
-    rom_bytes = Path(rom_path).read_bytes()
-
-    rom = ROMDevice(rom_bytes)
-    work_ram = WorkRAMDevice()
-    io_ports = IOPortsDevice()
+    current_rom = Path(rom_path).expanduser().resolve()
 
     class BusProxy:
         bus: GenesisBus
@@ -317,36 +315,43 @@ def run_sdl2(rom_path: str) -> None:
         def read16(self, raw_addr: int) -> int:
             return self.bus.read16(raw_addr)
 
-    proxy = BusProxy()
-    psg = SN76489(sample_rate=53267)
-    vdp = VDPDevice(bus=proxy, psg=psg)
-    z80 = GenesisSoundSystem(bus=proxy, psg=psg, sample_rate=53267)
+    def boot_machine(target_rom: Path) -> tuple:
+        rom_bytes = target_rom.read_bytes()
+        rom = ROMDevice(rom_bytes)
+        work_ram = WorkRAMDevice()
+        io_ports = IOPortsDevice()
 
-    bus = GenesisBus(rom=rom, work_ram=work_ram, vdp=vdp, io_ports=io_ports, z80=z80)
-    sys_ctrl = SysCtrlDevice(z80)
-    for r in bus.regions:
-        if r.name == "SYS_CTRL":
-            r.device = sys_ctrl
-    proxy.bus = bus
+        proxy = BusProxy()
+        psg = SN76489(sample_rate=53267)
+        vdp = VDPDevice(bus=proxy, psg=psg)
+        z80 = GenesisSoundSystem(bus=proxy, psg=psg, sample_rate=53267)
 
-    mach = machine68k.Machine(machine68k.CPUType.M68000, 0)
-    cpu = mach.cpu
-    bind_genesis_bus(mach.mem, bus, bytes(rom.data), work_ram)
-    cpu.pulse_reset()
+        bus = GenesisBus(rom=rom, work_ram=work_ram, vdp=vdp, io_ports=io_ports, z80=z80)
+        sys_ctrl = SysCtrlDevice(z80)
+        for r in bus.regions:
+            if r.name == "SYS_CTRL":
+                r.device = sys_ctrl
+        proxy.bus = bus
 
-    initial_sp = (bus.read16(0x000000) << 16) | bus.read16(0x000002)
-    initial_pc = (bus.read16(0x000004) << 16) | bus.read16(0x000006)
-    print(f"Booting {Path(rom_path).name} | Initial SP=0x{initial_sp:08X} PC=0x{initial_pc:08X}")
-    print("Controls: Arrows=D-Pad | Enter=Start | Z=A, X=B, C=C | Esc=Quit")
+        mach = machine68k.Machine(machine68k.CPUType.M68000, 0)
+        cpu = mach.cpu
+        bind_genesis_bus(mach.mem, bus, bytes(rom.data), work_ram)
+        cpu.pulse_reset()
 
-    frame_renderer = VDPRenderer(vdp.vram, vdp.cram, vdp.vsram, vdp.regs)
+        initial_sp = (bus.read16(0x000000) << 16) | bus.read16(0x000002)
+        initial_pc = (bus.read16(0x000004) << 16) | bus.read16(0x000006)
+        print(f"Booting {target_rom.name} | Initial SP=0x{initial_sp:08X} PC=0x{initial_pc:08X}")
+        frame_renderer = VDPRenderer(vdp.vram, vdp.cram, vdp.vsram, vdp.regs)
+        return rom, work_ram, io_ports, psg, vdp, z80, bus, mach, cpu, frame_renderer
+
+    rom, work_ram, io_ports, psg, vdp, z80, bus, mach, cpu, frame_renderer = boot_machine(current_rom)
+    print("Controls: Esc=Menu | PS4 Pad: Square=A, Cross=B, Circle=C, Options=Start")
 
     if sdl2.SDL_Init(sdl2.SDL_INIT_VIDEO | sdl2.SDL_INIT_AUDIO | sdl2.SDL_INIT_GAMECONTROLLER) != 0:
         raise RuntimeError(f"SDL_Init failed: {sdl2.SDL_GetError()}")
 
     want_spec = sdl2.SDL_AudioSpec(53267, sdl2.AUDIO_S16SYS, 2, 1024)
     have_spec = sdl2.SDL_AudioSpec(0, 0, 0, 0)
-    
     audio_dev = sdl2.SDL_OpenAudioDevice(None, 0, want_spec, have_spec, 0)
     if audio_dev > 0:
         silence = np.zeros((888 * 2, 2), dtype=np.int16)
@@ -354,7 +359,7 @@ def run_sdl2(rom_path: str) -> None:
         sdl2.SDL_PauseAudioDevice(audio_dev, 0)
 
     window = sdl2.SDL_CreateWindow(
-        f"VyperDrive - {Path(rom_path).name}".encode("utf-8"),
+        f"VyperDrive - {current_rom.name}".encode("utf-8"),
         sdl2.SDL_WINDOWPOS_CENTERED,
         sdl2.SDL_WINDOWPOS_CENTERED,
         640,
@@ -369,31 +374,32 @@ def run_sdl2(rom_path: str) -> None:
         renderer, sdl2.SDL_PIXELFORMAT_RGB24, sdl2.SDL_TEXTUREACCESS_STREAMING, tex_w, tex_h
     )
 
-    # Genesis 3-button bitmask (active low: 1=released, 0=pressed)
-    # Bit 0: Up, 1: Down, 2: Left, 3: Right, 4: B, 5: C, 6: A, 7: Start
-    key_map = {
-        sdl2.SDLK_UP: 0x01,
-        sdl2.SDLK_DOWN: 0x02,
-        sdl2.SDLK_LEFT: 0x04,
-        sdl2.SDLK_RIGHT: 0x08,
-        sdl2.SDLK_x: 0x10,
-        sdl2.SDLK_c: 0x20,
-        sdl2.SDLK_z: 0x40,
-        sdl2.SDLK_RETURN: 0x80,
-    }
-    pad_btn_map = {
-        sdl2.SDL_CONTROLLER_BUTTON_DPAD_UP: 0x01,
-        sdl2.SDL_CONTROLLER_BUTTON_DPAD_DOWN: 0x02,
-        sdl2.SDL_CONTROLLER_BUTTON_DPAD_LEFT: 0x04,
-        sdl2.SDL_CONTROLLER_BUTTON_DPAD_RIGHT: 0x08,
-        sdl2.SDL_CONTROLLER_BUTTON_B: 0x40,              # PS4 Circle -> Genesis B
-        #sdl2.SDL_CONTROLLER_BUTTON_RIGHTSHOULDER: 0x20,  # PS4 R1 -> Genesis C
-        sdl2.SDL_CONTROLLER_BUTTON_Y: 0x20,              # PS4 Triangle -> Genesis C
-        sdl2.SDL_CONTROLLER_BUTTON_A: 0x10,              # PS4 Cross -> Genesis A
-        sdl2.SDL_CONTROLLER_BUTTON_X: 0x40,              # PS4 Square -> Genesis A
-        sdl2.SDL_CONTROLLER_BUTTON_B: 0x20,
-        sdl2.SDL_CONTROLLER_BUTTON_START: 0x80,          # PS4 Options -> Genesis Start
-    }
+    running = True
+    last_fps = 60.0
+
+    def handle_reset() -> None:
+        nonlocal rom, work_ram, io_ports, psg, vdp, z80, bus, mach, cpu, frame_renderer
+        rom, work_ram, io_ports, psg, vdp, z80, bus, mach, cpu, frame_renderer = boot_machine(current_rom)
+
+    def handle_load_rom(new_rom: Path) -> None:
+        nonlocal current_rom, rom, work_ram, io_ports, psg, vdp, z80, bus, mach, cpu, frame_renderer
+        current_rom = new_rom
+        sdl2.SDL_SetWindowTitle(window, f"VyperDrive - {current_rom.name}".encode("utf-8"))
+        rom, work_ram, io_ports, psg, vdp, z80, bus, mach, cpu, frame_renderer = boot_machine(current_rom)
+
+    def handle_quit() -> None:
+        nonlocal running
+        running = False
+
+    overlay = VyperOverlay(
+        window=window,
+        renderer=renderer,
+        rom_dir=current_rom.parent,
+        on_reset=handle_reset,
+        on_load_rom=handle_load_rom,
+        on_quit=handle_quit,
+    )
+
     controller = None
     for idx in range(sdl2.SDL_NumJoysticks()):
         if sdl2.SDL_IsGameController(idx):
@@ -409,7 +415,6 @@ def run_sdl2(rom_path: str) -> None:
     DEADZONE = 12000
 
     event = sdl2.SDL_Event()
-    running = True
     frame = 0
     window_start = time.perf_counter()
 
@@ -420,16 +425,22 @@ def run_sdl2(rom_path: str) -> None:
             while sdl2.SDL_PollEvent(ctypes.byref(event)) != 0:
                 if event.type == sdl2.SDL_QUIT:
                     running = False
-                elif event.type == sdl2.SDL_KEYDOWN:
+                    continue
+
+                if overlay.handle_event(event):
+                    continue
+
+                key_map = overlay.bindings.key_map
+                pad_btn_map = overlay.bindings.pad_btn_map
+
+                if event.type == sdl2.SDL_KEYDOWN:
                     sym = event.key.keysym.sym
-                    if sym == sdl2.SDLK_ESCAPE:
-                        running = False
-                    elif sym in key_map:
-                        io_ports.pad1_state &= ~key_map[sym]
+                    if sym in key_map:
+                        kb_mask &= ~key_map[sym]
                 elif event.type == sdl2.SDL_KEYUP:
                     sym = event.key.keysym.sym
                     if sym in key_map:
-                        io_ports.pad1_state |= key_map[sym]
+                        kb_mask |= key_map[sym]
                 elif event.type == sdl2.SDL_CONTROLLERDEVICEADDED and controller is None:
                     controller = sdl2.SDL_GameControllerOpen(event.cdevice.which)
                     if controller:
@@ -447,7 +458,6 @@ def run_sdl2(rom_path: str) -> None:
                     btn = event.cbutton.button
                     if btn in pad_btn_map:
                         pad_mask &= ~pad_btn_map[btn]
-                    else: print(f"[PAD] Unmapped button ID: {btn}")
                 elif event.type == sdl2.SDL_CONTROLLERBUTTONUP:
                     btn = event.cbutton.button
                     if btn in pad_btn_map:
@@ -466,16 +476,16 @@ def run_sdl2(rom_path: str) -> None:
 
             io_ports.pad1_state = kb_mask & pad_mask & stick_mask
 
-            # Run 262 NTSC scanlines (step_scanline with render=False; whole-frame render below)
-            for line in range(262):
-                vdp.h_counter = 0
-                irq = vdp.step_scanline(line, render=False)
-                if irq is not None:
-                    trigger_m68k_irq(cpu, bus, irq)
-                mach.execute(488)
-                z80.step_scanline(line)
+            is_paused = overlay.visible or overlay.paused
+            if not is_paused:
+                for line in range(262):
+                    vdp.h_counter = 0
+                    irq = vdp.step_scanline(line, render=False)
+                    if irq is not None:
+                        trigger_m68k_irq(cpu, bus, irq)
+                    mach.execute(488)
+                    z80.step_scanline(line)
 
-            # Render full frame once per V-Blank and upload to SDL2 texture
             fb = np.ascontiguousarray(frame_renderer.render_frame())
             h, w, _ = fb.shape
             if (w, h) != (tex_w, tex_h):
@@ -489,39 +499,45 @@ def run_sdl2(rom_path: str) -> None:
             sdl2.SDL_UpdateTexture(texture, None, fb.ctypes.data_as(ctypes.c_void_p), w * 3)
             sdl2.SDL_RenderClear(renderer)
             sdl2.SDL_RenderCopy(renderer, texture, None, None)
+
+            overlay.render(current_rom.name, last_fps)
             sdl2.SDL_RenderPresent(renderer)
 
-            # Always advance/drain 1 frame of FM + PSG audio so buffers never accumulate
             if audio_dev > 0:
-                fm_stereo = z80.generate_stereo_samples(888).astype(np.int32)
-                psg_mono = (psg.generate_samples(888).astype(np.float32) * 0.65).astype(np.int32)
-                fm_stereo[:, 0] += psg_mono
-                fm_stereo[:, 1] += psg_mono
-                if sdl2.SDL_GetQueuedAudioSize(audio_dev) < 53267 * 4 // 6:
-                    mixed = np.clip(fm_stereo, -32768, 32767).astype(np.int16)
-                    sdl2.SDL_QueueAudio(audio_dev, mixed.ctypes.data_as(ctypes.c_void_p), mixed.nbytes)
+                if is_paused:
+                    if sdl2.SDL_GetQueuedAudioSize(audio_dev) < 53267 * 4 // 15:
+                        sil = np.zeros((888, 2), dtype=np.int16)
+                        sdl2.SDL_QueueAudio(audio_dev, sil.ctypes.data_as(ctypes.c_void_p), sil.nbytes)
+                else:
+                    fm_stereo = z80.generate_stereo_samples(888).astype(np.int32)
+                    psg_mono = (psg.generate_samples(888).astype(np.float32) * 0.65).astype(np.int32)
+                    fm_stereo[:, 0] += psg_mono
+                    fm_stereo[:, 1] += psg_mono
+                    if sdl2.SDL_GetQueuedAudioSize(audio_dev) < 53267 * 4 // 6:
+                        mixed = np.clip(fm_stereo, -32768, 32767).astype(np.int16)
+                        sdl2.SDL_QueueAudio(audio_dev, mixed.ctypes.data_as(ctypes.c_void_p), mixed.nbytes)
 
             frame += 1
             if frame % 60 == 0:
                 now = time.perf_counter()
-                fps = 60.0 / (now - window_start)
+                last_fps = 60.0 / (now - window_start)
                 window_start = now
                 pc = cpu.r_pc()
                 disp = "ON" if vdp.regs.display_enable else "OFF"
-                print(f"Frame {frame:4d} ({fps:5.1f} FPS) | PC=0x{pc:06X} | Display={disp} ({w}x{h})")
+                print(f"Frame {frame:4d} ({last_fps:5.1f} FPS) | PC=0x{pc:06X} | Display={disp} ({w}x{h})")
 
-            # Cap at 60 FPS if VSync is disabled
             dt = time.perf_counter() - frame_start
             if dt < (1.0 / 60.0):
                 time.sleep((1.0 / 60.0) - dt)
     finally:
+        overlay.shutdown()
+        if controller is not None:
+            sdl2.SDL_GameControllerClose(controller)
         if audio_dev > 0:
             sdl2.SDL_CloseAudioDevice(audio_dev)
         sdl2.SDL_DestroyTexture(texture)
         sdl2.SDL_DestroyRenderer(renderer)
         sdl2.SDL_DestroyWindow(window)
-        if controller is not None:
-            sdl2.SDL_GameControllerClose(controller)
         sdl2.SDL_Quit()
 
 
