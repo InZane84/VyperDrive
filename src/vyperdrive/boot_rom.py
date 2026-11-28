@@ -10,6 +10,7 @@ from vyperdrive.bus import GenesisBus
 from vyperdrive.vdp import VDPDevice, VDPRenderer
 
 from vyperdrive.psg import SN76489
+from vyperdrive.fm import GenesisSoundSystem
 
 
 # uv run python -m vyperdrive.boot_rom ~/emu/Columns\ 3\ \(U\).md
@@ -266,7 +267,6 @@ def run_sdl2(rom_path: str) -> None:
     rom = ROMDevice(rom_bytes)
     work_ram = WorkRAMDevice()
     io_ports = IOPortsDevice()
-    z80 = Z80StubDevice()
 
     class BusProxy:
         bus: GenesisBus
@@ -277,6 +277,8 @@ def run_sdl2(rom_path: str) -> None:
     proxy = BusProxy()
     psg = SN76489(sample_rate=44100)
     vdp = VDPDevice(bus=proxy, psg=psg)
+    z80 = GenesisSoundSystem(bus=proxy, psg=psg, sample_rate=44100)
+
     bus = GenesisBus(rom=rom, work_ram=work_ram, vdp=vdp, io_ports=io_ports, z80=z80)
     proxy.bus = bus
 
@@ -295,7 +297,7 @@ def run_sdl2(rom_path: str) -> None:
     if sdl2.SDL_Init(sdl2.SDL_INIT_VIDEO | sdl2.SDL_INIT_AUDIO) != 0:
         raise RuntimeError(f"SDL_Init failed: {sdl2.SDL_GetError()}")
 
-    want_spec = sdl2.SDL_AudioSpec(44100, sdl2.AUDIO_S16SYS, 1, 1024)
+    want_spec = sdl2.SDL_AudioSpec(44100, sdl2.AUDIO_S16SYS, 2, 1024)
     have_spec = sdl2.SDL_AudioSpec(0, 0, 0, 0)
     audio_dev = sdl2.SDL_OpenAudioDevice(None, 0, want_spec, have_spec, 0)
     if audio_dev > 0:
@@ -360,6 +362,7 @@ def run_sdl2(rom_path: str) -> None:
                 if irq is not None:
                     trigger_m68k_irq(cpu, bus, irq)
                 mach.execute(488)
+                z80.step_scanline(line)
 
             # Render full frame once per V-Blank and upload to SDL2 texture
             fb = np.ascontiguousarray(frame_renderer.render_frame())
@@ -377,10 +380,14 @@ def run_sdl2(rom_path: str) -> None:
             sdl2.SDL_RenderCopy(renderer, texture, None, None)
             sdl2.SDL_RenderPresent(renderer)
 
-            # Generate 1 frame of SN76489 PSG audio (44100 Hz / 60 Hz = 735 samples)
-            if audio_dev > 0 and sdl2.SDL_GetQueuedAudioSize(audio_dev) < 44100 * 2 // 10:
-                samples = psg.generate_samples(735)
-                sdl2.SDL_QueueAudio(audio_dev, samples.ctypes.data_as(ctypes.c_void_p), samples.nbytes)
+            # Mix 1 frame of true stereo YM2612 FM/DAC + centered SN76489 PSG (735 stereo pairs @ 44.1 kHz)
+            if audio_dev > 0 and sdl2.SDL_GetQueuedAudioSize(audio_dev) < 44100 * 4 // 10:
+                fm_stereo = z80.generate_stereo_samples(735).astype(np.int32)
+                psg_mono = psg.generate_samples(735).astype(np.int32)
+                fm_stereo[:, 0] += psg_mono
+                fm_stereo[:, 1] += psg_mono
+                mixed = np.clip(fm_stereo, -32768, 32767).astype(np.int16)
+                sdl2.SDL_QueueAudio(audio_dev, mixed.ctypes.data_as(ctypes.c_void_p), mixed.nbytes)
 
             frame += 1
             if frame % 60 == 0:
