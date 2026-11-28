@@ -193,7 +193,13 @@ def boot_rom(rom_path: str) -> None:
     mu.mem_map(0x000000, 0x400000)
     mu.mem_write(0x000000, padded_rom)
     mu.mem_map(0xA00000, 0x400000)
-    mu.mem_map(0xE00000, 0x200000)
+    
+    wram_buf = (ctypes.c_uint8 * 0x10000)()
+    wram_ptr = ctypes.addressof(wram_buf)
+    for base in range(0xE00000, 0x1000000, 0x10000):
+        mu.mem_map_ptr(base, 0x10000, 3, wram_ptr)
+    mu.mem_map_ptr(0xFFFF0000, 0x10000, 3, wram_ptr)
+    ram_dev.mem = memoryview(wram_buf)  # type: ignore[assignment]
 
     def hook_io_read(uc: Uc, access: int, addr: int, size: int, value: int, user_data: object) -> None:
         if size == 1:
@@ -215,19 +221,6 @@ def boot_rom(rom_path: str) -> None:
 
     mu.hook_add(UC_HOOK_MEM_READ, hook_io_read, begin=0xA00000, end=0xDFFFFF)
     mu.hook_add(UC_HOOK_MEM_WRITE, hook_io_write, begin=0xA00000, end=0xDFFFFF)
-
-    # Keep Work RAM in sync for 68K -> VDP DMA transfers
-    def hook_ram_write(uc: Uc, access: int, addr: int, size: int, value: int, user_data: object) -> None:
-        offset = addr & 0xFFFF
-        if size == 1:
-            ram_dev.write8(offset, value)
-        elif size == 2:
-            ram_dev.write16(offset, value)
-        else:
-            ram_dev.write16(offset, (value >> 16) & 0xFFFF)
-            ram_dev.write16(offset + 2, value & 0xFFFF)
-
-    mu.hook_add(UC_HOOK_MEM_WRITE, hook_ram_write, begin=0xE00000, end=0xFFFFFF)
     mu.hook_add(UC_HOOK_INTR, hook_cpu_exception, user_data=bus)
 
     def hook_unmapped(uc: Uc, access: int, addr: int, size: int, value: int, user_data: object) -> bool:
@@ -260,6 +253,7 @@ def boot_rom(rom_path: str) -> None:
 
     event = sdl2.SDL_Event()
     running = True
+    frame_count = 0
 
     try:
         while running:
@@ -270,6 +264,18 @@ def boot_rom(rom_path: str) -> None:
                     running = False
 
             for line in range(262):
+                # debug info - black screen on booting columns 3
+                frame_count += 1
+                if frame_count % 60 == 0:
+                    vram_nonzero = int(np.count_nonzero(vdp.vram.buf))
+                    cram_nonzero = int(np.count_nonzero(vdp.cram.buf))
+                    print(
+                        f"[Frame {frame_count}] PC=0x{pc:06X} | Disp={vdp.regs.display_enable} "
+                        f"VIntEn={vdp.regs.vint_enable} PlaneA=0x{vdp.regs.plane_a_addr:04X} "
+                        f"VRAM_nz={vram_nonzero} CRAM_nz={cram_nonzero}"
+                    )
+
+
                 mu.emu_start(pc, 0x400000, count=cycles_per_line // 6)
                 pc = int(mu.reg_read(UC_M68K_REG_PC))
 
