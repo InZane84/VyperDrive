@@ -29,6 +29,25 @@ from .bus import GenesisBus, MemoryRegion
 from .vdp import VDPDevice
 
 
+class RAMDevice:
+    def __init__(self, size: int = 0x10000) -> None:
+        self.mem = bytearray(size)
+
+    def read8(self, offset: int) -> int:
+        return self.mem[offset & 0xFFFF]
+
+    def write8(self, offset: int, value: int) -> None:
+        self.mem[offset & 0xFFFF] = value & 0xFF
+
+    def read16(self, offset: int) -> int:
+        o = offset & 0xFFFF
+        return (self.mem[o] << 8) | self.mem[(o + 1) & 0xFFFF]
+
+    def write16(self, offset: int, value: int) -> None:
+        o = offset & 0xFFFF
+        self.mem[o] = (value >> 8) & 0xFF
+        self.mem[(o + 1) & 0xFFFF] = value & 0xFF
+
 class StubDevice:
     """Handles Z80 RAM, Z80 Bus Request ($A11100), TMSS ($A14000), and Joypad/Version I/O ($A10001)."""
     def __init__(self, default_val: int = 0x00) -> None:
@@ -207,7 +226,7 @@ def boot_rom(rom_path: str) -> None:
     padded_rom = rom_data.ljust(0x400000, b"\xFF")
 
     rom_dev = ROMDevice(padded_rom)
-    ram_dev = StubDevice(0x00)
+    ram_dev = RAMDevice(0x10000)
     io_dev = StubDevice(0xFF)
     z80_dev = StubDevice(0x00)
 
