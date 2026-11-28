@@ -1,10 +1,13 @@
+import ctypes
 import sys
 import time
 from pathlib import Path
 
 import machine68k
+import numpy as np
+import sdl2
 from vyperdrive.bus import GenesisBus
-from vyperdrive.vdp import VDPDevice
+from vyperdrive.vdp import VDPDevice, VDPRenderer
 
 
 # uv run python -m vyperdrive.boot_rom ~/emu/Columns\ 3\ \(U\).md
@@ -255,8 +258,143 @@ def run_headless(rom_path: str, max_frames: int = 600) -> None:
             )
 
 
+def run_sdl2(rom_path: str) -> None:
+    rom_bytes = Path(rom_path).read_bytes()
+
+    rom = ROMDevice(rom_bytes)
+    work_ram = WorkRAMDevice()
+    io_ports = IOPortsDevice()
+    z80 = Z80StubDevice()
+
+    class BusProxy:
+        bus: GenesisBus
+
+        def read16(self, raw_addr: int) -> int:
+            return self.bus.read16(raw_addr)
+
+    proxy = BusProxy()
+    vdp = VDPDevice(bus=proxy)
+    bus = GenesisBus(rom=rom, work_ram=work_ram, vdp=vdp, io_ports=io_ports, z80=z80)
+    proxy.bus = bus
+
+    mach = machine68k.Machine(machine68k.CPUType.M68000, 0)
+    cpu = mach.cpu
+    bind_genesis_bus(mach.mem, bus, bytes(rom.data), work_ram)
+    cpu.pulse_reset()
+
+    initial_sp = (bus.read16(0x000000) << 16) | bus.read16(0x000002)
+    initial_pc = (bus.read16(0x000004) << 16) | bus.read16(0x000006)
+    print(f"Booting {Path(rom_path).name} | Initial SP=0x{initial_sp:08X} PC=0x{initial_pc:08X}")
+    print("Controls: Arrows=D-Pad | Enter=Start | Z=A, X=B, C=C | Esc=Quit")
+
+    frame_renderer = VDPRenderer(vdp.vram, vdp.cram, vdp.vsram, vdp.regs)
+
+    if sdl2.SDL_Init(sdl2.SDL_INIT_VIDEO) != 0:
+        raise RuntimeError(f"SDL_Init failed: {sdl2.SDL_GetError()}")
+
+    window = sdl2.SDL_CreateWindow(
+        f"VyperDrive - {Path(rom_path).name}".encode("utf-8"),
+        sdl2.SDL_WINDOWPOS_CENTERED,
+        sdl2.SDL_WINDOWPOS_CENTERED,
+        640,
+        448,
+        sdl2.SDL_WINDOW_SHOWN | sdl2.SDL_WINDOW_RESIZABLE,
+    )
+    renderer = sdl2.SDL_CreateRenderer(
+        window, -1, sdl2.SDL_RENDERER_ACCELERATED | sdl2.SDL_RENDERER_PRESENTVSYNC
+    )
+    tex_w, tex_h = 320, 224
+    texture = sdl2.SDL_CreateTexture(
+        renderer, sdl2.SDL_PIXELFORMAT_RGB24, sdl2.SDL_TEXTUREACCESS_STREAMING, tex_w, tex_h
+    )
+
+    # Genesis 3-button bitmask (active low: 1=released, 0=pressed)
+    # Bit 0: Up, 1: Down, 2: Left, 3: Right, 4: B, 5: C, 6: A, 7: Start
+    key_map = {
+        sdl2.SDLK_UP: 0x01,
+        sdl2.SDLK_DOWN: 0x02,
+        sdl2.SDLK_LEFT: 0x04,
+        sdl2.SDLK_RIGHT: 0x08,
+        sdl2.SDLK_x: 0x10,
+        sdl2.SDLK_c: 0x20,
+        sdl2.SDLK_z: 0x40,
+        sdl2.SDLK_RETURN: 0x80,
+    }
+
+    event = sdl2.SDL_Event()
+    running = True
+    frame = 0
+    window_start = time.perf_counter()
+
+    try:
+        while running:
+            frame_start = time.perf_counter()
+
+            while sdl2.SDL_PollEvent(ctypes.byref(event)) != 0:
+                if event.type == sdl2.SDL_QUIT:
+                    running = False
+                elif event.type == sdl2.SDL_KEYDOWN:
+                    sym = event.key.keysym.sym
+                    if sym == sdl2.SDLK_ESCAPE:
+                        running = False
+                    elif sym in key_map:
+                        io_ports.pad1_state &= ~key_map[sym]
+                elif event.type == sdl2.SDL_KEYUP:
+                    sym = event.key.keysym.sym
+                    if sym in key_map:
+                        io_ports.pad1_state |= key_map[sym]
+
+            # Run 262 NTSC scanlines (step_scanline with render=False; whole-frame render below)
+            for line in range(262):
+                vdp.h_counter = 0
+                irq = vdp.step_scanline(line, render=False)
+                if irq is not None:
+                    trigger_m68k_irq(cpu, bus, irq)
+                mach.execute(488)
+
+            # Render full frame once per V-Blank and upload to SDL2 texture
+            fb = np.ascontiguousarray(frame_renderer.render_frame())
+            h, w, _ = fb.shape
+            if (w, h) != (tex_w, tex_h):
+                sdl2.SDL_DestroyTexture(texture)
+                tex_w, tex_h = w, h
+                texture = sdl2.SDL_CreateTexture(
+                    renderer, sdl2.SDL_PIXELFORMAT_RGB24, sdl2.SDL_TEXTUREACCESS_STREAMING, tex_w, tex_h
+                )
+
+            sdl2.SDL_RenderSetLogicalSize(renderer, w, h)
+            sdl2.SDL_UpdateTexture(texture, None, fb.ctypes.data_as(ctypes.c_void_p), w * 3)
+            sdl2.SDL_RenderClear(renderer)
+            sdl2.SDL_RenderCopy(renderer, texture, None, None)
+            sdl2.SDL_RenderPresent(renderer)
+
+            frame += 1
+            if frame % 60 == 0:
+                now = time.perf_counter()
+                fps = 60.0 / (now - window_start)
+                window_start = now
+                pc = cpu.r_pc()
+                disp = "ON" if vdp.regs.display_enable else "OFF"
+                print(f"Frame {frame:4d} ({fps:5.1f} FPS) | PC=0x{pc:06X} | Display={disp} ({w}x{h})")
+
+            # Cap at 60 FPS if VSync is disabled
+            dt = time.perf_counter() - frame_start
+            if dt < (1.0 / 60.0):
+                time.sleep((1.0 / 60.0) - dt)
+    finally:
+        sdl2.SDL_DestroyTexture(texture)
+        sdl2.SDL_DestroyRenderer(renderer)
+        sdl2.SDL_DestroyWindow(window)
+        sdl2.SDL_Quit()
+
+
 if __name__ == "__main__":
     if len(sys.argv) < 2:
-        print("Usage: python -m vyperdrive.boot_rom <path_to_rom.md>")
+        print("Usage: python -m vyperdrive.boot_rom <path_to_rom.md> [--headless [frames]]")
         sys.exit(1)
-    run_headless(sys.argv[1])
+    if "--headless" in sys.argv:
+        idx = sys.argv.index("--headless")
+        frames = int(sys.argv[idx + 1]) if len(sys.argv) > idx + 1 else 600
+        run_headless(sys.argv[1], max_frames=frames)
+    else:
+        run_sdl2(sys.argv[1])
