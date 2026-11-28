@@ -39,6 +39,8 @@ class StubDevice:
             return 0xA0
         if offset in (0x03, 0x05, 0x07):  # Controller data ports (no buttons pressed)
             return 0x7F
+        if offset == 0x0100:  # $A11100 Z80 Bus Request status (0 = bus granted to 68K!)
+            return 0x00
         return self.mem[offset & 0xFFFF]
 
     def write8(self, offset: int, value: int) -> None:
@@ -265,7 +267,7 @@ def boot_rom(rom_path: str) -> None:
 
             for line in range(262):
                 # debug info - black screen on booting columns 3
-                frame_count += 1
+                #frame_count += 1
                 if frame_count % 60 == 0:
                     sr = int(mu.reg_read(UC_M68K_REG_SR))
                     sp = int(mu.reg_read(UC_M68K_REG_A7))
