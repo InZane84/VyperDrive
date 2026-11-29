@@ -14,7 +14,7 @@ from vyperdrive.fm import GenesisSoundSystem
 
 from vyperdrive.overlay import VyperOverlay
 
-
+from vyperdrive.sms import SMSSystem
 # uv run python -m vyperdrive.boot_rom ~/emu/Columns\ 3\ \(U\).md
 
 # ---------------------------------------------------------------------------
@@ -329,6 +329,16 @@ def run_sdl2(rom_path: str) -> None:
             return self.bus.read16(raw_addr)
 
     def boot_machine(target_rom: Path) -> tuple:
+
+        # SMS ROM detection/booting
+        is_sms = target_rom.suffix.lower() == ".sms"
+        if is_sms:
+            psg = SN76489(sample_rate=53267)
+            sms = SMSSystem(target_rom.read_bytes(), psg=psg)
+            print(f"Booting SMS {target_rom.name}")
+            return None, None, None, psg, sms.vdp, sms, None, None, sms.cpu, None
+        # ==========================================
+
         rom_bytes = target_rom.read_bytes()
         rom = ROMDevice(rom_bytes)
         work_ram = WorkRAMDevice()
@@ -497,7 +507,11 @@ def run_sdl2(rom_path: str) -> None:
                             0x01 if val < -DEADZONE else (0x02 if val > DEADZONE else 0)
                         )
 
-            io_ports.pad1_state = kb_mask & pad_mask & stick_mask
+            pad_state = kb_mask & pad_mask & stick_mask
+            if mach is None:
+                z80.pad1_state = pad_state
+            else:
+                io_ports.pad1_state = pad_state
 
             is_paused = overlay.visible or overlay.paused
 
@@ -506,16 +520,21 @@ def run_sdl2(rom_path: str) -> None:
             do_render = is_paused or (behind <= frame_duration * 0.6) or (skipped_frames >= MAX_FRAME_SKIP)
 
             if not is_paused:
-                for line in range(262):
-                    vdp.h_counter = 0
-                    irq = vdp.step_scanline(line, render=do_render)
-                    if irq is not None:
-                        trigger_m68k_irq(cpu, bus, irq)
-                    mach.execute(488)
-                    if vdp.pending_vint:
-                        vdp.pending_vint = False
-                        trigger_m68k_irq(cpu, bus, 6)
-                    z80.step_scanline(line)
+                if mach is None:
+                    for line in range(262):
+                        vdp.h_counter = 0
+                        z80.step_scanline(line, render=do_render)
+                else:
+                    for line in range(262):
+                        vdp.h_counter = 0
+                        irq = vdp.step_scanline(line, render=do_render)
+                        if irq is not None:
+                            trigger_m68k_irq(cpu, bus, irq)
+                        mach.execute(488)
+                        if vdp.pending_vint:
+                            vdp.pending_vint = False
+                            trigger_m68k_irq(cpu, bus, 6)
+                        z80.step_scanline(line)
 
             # Always push 60 Hz audio first so sound never underruns or clips
             if audio_dev > 0:
@@ -523,6 +542,11 @@ def run_sdl2(rom_path: str) -> None:
                     if sdl2.SDL_GetQueuedAudioSize(audio_dev) < 53267 * 4 // 15:
                         sil = np.zeros((888, 2), dtype=np.int16)
                         sdl2.SDL_QueueAudio(audio_dev, sil.ctypes.data_as(ctypes.c_void_p), sil.nbytes)
+                elif mach is None:
+                    psg_mono = (psg.generate_samples(888).astype(np.float32) * 0.75).astype(np.int16)
+                    mixed = np.column_stack((psg_mono, psg_mono))
+                    if sdl2.SDL_GetQueuedAudioSize(audio_dev) < 53267 * 4 // 6:
+                        sdl2.SDL_QueueAudio(audio_dev, mixed.ctypes.data_as(ctypes.c_void_p), mixed.nbytes)
                 else:
                     fm_stereo = z80.generate_stereo_samples(888).astype(np.int32)
                     psg_mono = (psg.generate_samples(888).astype(np.float32) * 0.65).astype(np.int32)
@@ -563,7 +587,7 @@ def run_sdl2(rom_path: str) -> None:
                 now = time.perf_counter()
                 last_fps = 60.0 / (now - window_start)
                 window_start = now
-                pc = cpu.r_pc()
+                pc = cpu.pc if mach is None else cpu.r_pc()
                 disp = "ON" if vdp.regs.display_enable else "OFF"
                 print(f"Frame {frame:4d} ({last_fps:5.1f} FPS) | PC=0x{pc:06X} | Display={disp} ({w}x{h})")
 
