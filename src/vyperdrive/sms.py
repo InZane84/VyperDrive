@@ -8,6 +8,7 @@ from typing import Any
 import numpy as np
 import z80
 
+# TODO: add mode 1/2 suuport so sg-1k games render properly
 
 @dataclass
 class SMSVDPRegs:

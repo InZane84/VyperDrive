@@ -15,8 +15,8 @@ build/
 *.bin
 *.md
 !README.md
-!AGENTS.md
-!GEMINI.md
+AGENTS.md
+GEMINI.md
 *.gen
 *.smd
 *.sms
@@ -46,3 +46,4 @@ weights/
 # docs
 !docs/*.md
 !doc_refs/*.md
+*.so
