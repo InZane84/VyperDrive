@@ -3,7 +3,7 @@ name = "vyperdrive"
 version = "0.1.0"
 description = "A SEGA MegaDrive Emulator"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.12"
 license = {text = "GPL-2.0-only" }
 classifiers = [
     "License :: OSI Approved :: GNU General Public License v2 (GPLv2)",
