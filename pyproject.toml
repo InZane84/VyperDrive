@@ -3,7 +3,10 @@ name = "vyperdrive"
 version = "0.1.0"
 description = "A SEGA MegaDrive Emulator"
 readme = "README.md"
+
+#lower this python version requirement to 3.11
 requires-python = ">=3.12"
+
 license = {text = "GPL-2.0-only" }
 classifiers = [
     "License :: OSI Approved :: GNU General Public License v2 (GPLv2)",
@@ -14,7 +17,7 @@ authors = [
 dependencies = [
     "imgui-bundle>=1.93.0",
     "machine68k>=0.5.2",
-    "numba>=0.68.1",
+    "numba>=0.68.1", # should lower this so users of older python's can run it
     "numpy>=2.5.5",
     "pysdl2>=0.9.17",
     "pysdl2-dll>=2.32.10",
@@ -22,6 +25,9 @@ dependencies = [
     "ymfm-py>=0.2.0",
     "z80>=1.2.0",
 ]
+
+# lower the pkg version requirements to support older python version
+# then run uv lock
 
 [project.scripts]
 vyperdrive = "vyperdrive:main"

@@ -333,6 +333,10 @@ class SysCtrlDevice:
 def run_sdl2(rom_path: str) -> None:
     current_rom = Path(rom_path).expanduser().resolve()
 
+    AUDIO_RATE = 48_000
+    FRAME_SAMPLES = AUDIO_RATE // 60
+
+
     class BusProxy:
         bus: GenesisBus
 
@@ -350,7 +354,7 @@ def run_sdl2(rom_path: str) -> None:
         # SMS ROM detection/booting
         is_sms = target_rom.suffix.lower() in (".sms", ".sg")
         if is_sms:
-            psg = SN76489(sample_rate=53267)
+            psg = SN76489(sample_rate=48_000)
             sms = SMSSystem(target_rom.read_bytes(), psg=psg)
             print(f"Booting SMS {target_rom.name}")
             return None, None, None, psg, sms.vdp, sms, None, None, sms.cpu, None
@@ -360,11 +364,11 @@ def run_sdl2(rom_path: str) -> None:
         rom = ROMDevice(rom_bytes)
         work_ram = WorkRAMDevice()
         io_ports = IOPortsDevice()
-
+        
         proxy = BusProxy()
-        psg = SN76489(sample_rate=53267)
+        psg = SN76489(sample_rate=AUDIO_RATE)
         vdp = VDPDevice(bus=proxy, psg=psg)
-        z80 = GenesisSoundSystem(bus=proxy, psg=psg, sample_rate=53267)
+        z80 = GenesisSoundSystem(bus=proxy, psg=psg, output_rate=AUDIO_RATE)
 
         bus = GenesisBus(rom=rom, work_ram=work_ram, vdp=vdp, io_ports=io_ports, z80=z80)
         sys_ctrl = SysCtrlDevice(z80)
@@ -395,11 +399,11 @@ def run_sdl2(rom_path: str) -> None:
     if sdl2.SDL_Init(sdl2.SDL_INIT_VIDEO | sdl2.SDL_INIT_AUDIO | sdl2.SDL_INIT_GAMECONTROLLER) != 0:
         raise RuntimeError(f"SDL_Init failed: {sdl2.SDL_GetError()}")
 
-    want_spec = sdl2.SDL_AudioSpec(53267, sdl2.AUDIO_S16SYS, 2, 1024)
+    want_spec = sdl2.SDL_AudioSpec(AUDIO_RATE, sdl2.AUDIO_S16SYS, 2, 1024)
     have_spec = sdl2.SDL_AudioSpec(0, 0, 0, 0)
     audio_dev = sdl2.SDL_OpenAudioDevice(None, 0, want_spec, have_spec, 0)
     if audio_dev > 0:
-        silence = np.zeros((888 * 2, 2), dtype=np.int16)
+        silence = np.zeros((FRAME_SAMPLES * 2, 2), dtype=np.int16)
         sdl2.SDL_QueueAudio(audio_dev, silence.ctypes.data_as(ctypes.c_void_p), silence.nbytes)
         sdl2.SDL_PauseAudioDevice(audio_dev, 0)
 
@@ -555,18 +559,19 @@ def run_sdl2(rom_path: str) -> None:
 
             # Always push 60 Hz audio first so sound never underruns or clips
             if audio_dev > 0:
+                max_queued_bytes = AUDIO_RATE * 4 // 6
                 if is_paused:
-                    if sdl2.SDL_GetQueuedAudioSize(audio_dev) < 53267 * 4 // 15:
-                        sil = np.zeros((888, 2), dtype=np.int16)
+                    if sdl2.SDL_GetQueuedAudioSize(audio_dev) < AUDIO_RATE * 4 // 15:
+                        sil = np.zeros((FRAME_SAMPLES, 2), dtype=np.int16)
                         sdl2.SDL_QueueAudio(audio_dev, sil.ctypes.data_as(ctypes.c_void_p), sil.nbytes)
                 elif mach is None:
-                    psg_mono = (psg.generate_samples(888).astype(np.float32) * 0.75).astype(np.int16)
+                    psg_mono = (psg.generate_samples(FRAME_SAMPLES).astype(np.float32) * 0.75).astype(np.int16)
                     mixed = np.column_stack((psg_mono, psg_mono))
-                    if sdl2.SDL_GetQueuedAudioSize(audio_dev) < 53267 * 4 // 6:
+                    if sdl2.SDL_GetQueuedAudioSize(audio_dev) < max_queued_bytes:
                         sdl2.SDL_QueueAudio(audio_dev, mixed.ctypes.data_as(ctypes.c_void_p), mixed.nbytes)
                 else:
-                    fm_stereo = z80.generate_stereo_samples(888).astype(np.int32)
-                    psg_mono = (psg.generate_samples(888).astype(np.float32) * 0.65).astype(np.int32)
+                    fm_stereo = z80.generate_stereo_samples(FRAME_SAMPLES).astype(np.int32)
+                    psg_mono = (psg.generate_samples(FRAME_SAMPLES).astype(np.float32) * 0.65).astype(np.int32)
                     fm_stereo[:, 0] += psg_mono
                     fm_stereo[:, 1] += psg_mono
                     if sdl2.SDL_GetQueuedAudioSize(audio_dev) < 53267 * 4 // 6:

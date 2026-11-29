@@ -33,10 +33,11 @@ class GenesisSoundSystem:
 
     YM2612_CLOCK = 7_670_453
 
-    def __init__(self, bus: Any, psg: Any, sample_rate: int = 53_267) -> None:
+    def __init__(self, bus: Any, psg: Any, output_rate: int = 48_000) -> None:
         self.bus = bus
         self.psg = psg
-        self.sample_rate = sample_rate
+        #self.sample_rate = sample_rate
+        self.samples_per_frame = output_rate // 60
 
         # 8 KB Z80 Work RAM ($0000-$1FFF on Z80, $A00000-$A01FFF on 68K)
         self.z80_ram = bytearray(0x2000)
@@ -67,6 +68,8 @@ class GenesisSoundSystem:
         # First-order DC-blocking high-pass filter state (eliminates DAC/FM DC offset buzz)
         self._hp_prev_in = np.zeros(2, dtype=np.float32)
         self._hp_prev_out = np.zeros(2, dtype=np.float32)
+        # Model 1 low-pass
+        self._lp_prev_out = np.zeros(2, dtype=np.float32)
 
         # Initialize native C++ Z80 CPU with live memory callbacks across all 64 KB
         self.cpu = z80.Z80Machine()
@@ -95,6 +98,7 @@ class GenesisSoundSystem:
         self._timer_status = 0
         self._hp_prev_in.fill(0.0)
         self._hp_prev_out.fill(0.0)
+        self._lp_prev_out.fill(0.0)
         self.ym.reset()
 
 # ------------------------------------------------------------------
@@ -237,8 +241,11 @@ class GenesisSoundSystem:
                     self.ym.generate_into(chunk)
                     self._frame_chunks.append(chunk)
 
-    def generate_stereo_samples(self, num_samples: int = 888) -> NDArray[np.int16]:
+    def generate_stereo_samples(self, num_samples: int | None = None) -> NDArray[np.int16]:
         """Drains accumulated frame FM + DAC audio, removes DC offset, and resamples."""
+        if num_samples is None:
+            num_samples = self.samples_per_frame
+        
         if not self._frame_chunks:
             return np.zeros((num_samples, 2), dtype=np.int16)
 
@@ -256,15 +263,22 @@ class GenesisSoundSystem:
             resampled = np.column_stack((left, right))
 
         # First-order DC-blocking high-pass filter (y[n] = x[n] - x[n-1] + 0.996 * y[n-1])
+        lp_alpha = np.float32(0.271)
         filtered = np.empty_like(resampled)
         prev_in = self._hp_prev_in
         prev_out = self._hp_prev_out
+        lp_out = self._lp_prev_out
+        
         for i in range(num_samples):
             cur_in = resampled[i]
             prev_out = cur_in - prev_in + 0.996 * prev_out
-            filtered[i] = prev_out
             prev_in = cur_in
+            lp_out = lp_out + lp_alpha * (prev_out - lp_out)
+            filtered[i] = lp_out
+        
         self._hp_prev_in = prev_in
         self._hp_prev_out = prev_out
+        self._lp_prev_out = lp_out
+
 
         return np.clip(filtered * 0.75, -32768, 32767).astype(np.int16)
