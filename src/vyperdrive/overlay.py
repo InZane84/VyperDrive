@@ -336,7 +336,7 @@ class VyperOverlay:
         self.refresh_rom_list()
 
     def refresh_rom_list(self) -> None:
-        exts = {".md", ".bin", ".gen", ".smd"}
+        exts = {".md", ".bin", ".gen", ".smd", ".sms", ".sg"}
         self.sub_dirs: list[Path] = []
         self.rom_files = []
         if self.rom_dir.is_dir():

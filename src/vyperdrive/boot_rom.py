@@ -331,7 +331,7 @@ def run_sdl2(rom_path: str) -> None:
     def boot_machine(target_rom: Path) -> tuple:
 
         # SMS ROM detection/booting
-        is_sms = target_rom.suffix.lower() == ".sms"
+        is_sms = target_rom.suffix.lower() in (".sms", ".sg")
         if is_sms:
             psg = SN76489(sample_rate=53267)
             sms = SMSSystem(target_rom.read_bytes(), psg=psg)
