@@ -46,6 +46,16 @@ class SMSVDP:
         # Precompute 32-entry SMS CRAM -> RGB888 lookup (2 bits per channel: 0, 85, 170, 255)
         self._palette_rgb = np.zeros((32, 3), dtype=np.uint8)
 
+        # Tile cache: 512 tiles x 8 rows x 8 cols (values 0..15) + dirty flags
+        self._tiles = np.zeros((512, 8, 8), dtype=np.uint8)
+        self._tile_dirty = np.ones(512, dtype=bool)
+        self._any_tile_dirty = True
+
+        # Precomputed scanline X coordinates (0..255) & bit-unpack weights
+        self._x_coords = np.arange(256, dtype=np.int32)
+        self._col_indices = self._x_coords >> 3
+        self._bit_masks = np.array([128, 64, 32, 16, 8, 4, 2, 1], dtype=np.uint8)
+
     def _update_cram_color(self, idx: int, val: int) -> None:
         r = (val & 0x03) * 85
         g = ((val >> 2) & 0x03) * 85
@@ -99,121 +109,121 @@ class SMSVDP:
             self.cram[idx] = val
             self._update_cram_color(idx, val)
         else:
-            # VRAM Write
-            self.vram[self._addr & 0x3FFF] = val
+            addr = self._addr & 0x3FFF
+            if self.vram[addr] != val:
+                # VRAM Write
+                self.vram[addr] = val
+                self._tile_dirty[addr >> 5] = True
+                self._any_tile_dirty = True
         self._addr = (self._addr + 1) & 0x3FFF
+
+    def _sync_dirty_tiles(self) -> None:
+        if not self._any_tile_dirty:
+            return
+        dirty_idxs = np.flatnonzero(self._tile_dirty)
+        if dirty_idxs.size > 0:
+            vram_arr = np.frombuffer(self.vram, dtype=np.uint8).reshape(512, 8, 4)
+            # Extract bitplanes 0..3 across all dirty tiles at once: shape (N, 8, 4, 1)
+            planes = (vram_arr[dirty_idxs, :, :, None] & self._bit_masks) != 0
+            self._tiles[dirty_idxs] = (
+                planes[:, :, 0].astype(np.uint8)
+                | (planes[:, :, 1].astype(np.uint8) << 1)
+                | (planes[:, :, 2].astype(np.uint8) << 2)
+                | (planes[:, :, 3].astype(np.uint8) << 3)
+            )
+            self._tile_dirty[dirty_idxs] = False
+        self._any_tile_dirty = False
 
     def render_scanline(self, line: int) -> None:
         fb_line = self.renderer.framebuffer[line]
+        r0 = self.reg_bytes[0]
+        r1 = self.reg_bytes[1]
         backdrop_idx = 16 + (self.reg_bytes[7] & 0x0F)
         backdrop_rgb = self._palette_rgb[backdrop_idx]
 
         # If display disabled (Reg 1 bit 6 = 0), fill with backdrop color
-        if not (self.reg_bytes[1] & 0x40):
+        if not (r1 & 0x40):
             fb_line[:] = backdrop_rgb
             return
 
-        fb_line[:] = backdrop_rgb
-        bg_prio = np.zeros(256, dtype=np.uint8)
+        self._sync_dirty_tiles()
 
-        # --- 1. Background Layer (Mode 4) ---
-        nametable_base = (self.reg_bytes[2] & 0x0E) << 10  # Default $3800
-        h_scroll = self.reg_bytes[8]
-        v_scroll = self.reg_bytes[9]
-        lock_top_rows = bool(self.reg_bytes[0] & 0x40)
-        lock_right_cols = bool(self.reg_bytes[0] & 0x80)
-        mask_col0 = bool(self.reg_bytes[0] & 0x20)
+        # --- 1. Vectorized Background Layer (256 pixels in one pass) ---
+        nametable_base = (self.reg_bytes[2] & 0x0E) << 10
+        eff_h_scroll = 0 if ((r0 & 0x40) and line < 16) else self.reg_bytes[8]
+        sx = (self._x_coords - eff_h_scroll) & 0xFF
 
-        for x in range(256):
-            col = x >> 3
-            eff_h_scroll = 0 if (lock_top_rows and line < 16) else h_scroll
-            eff_v_scroll = 0 if (lock_right_cols and col >= 24) else v_scroll
-
-            sx = (x - eff_h_scroll) & 0xFF
+        if r0 & 0x80:
+            # Lock right 8 columns (cols 24..31 -> x >= 192)
+            eff_v_scroll = np.where(self._col_indices >= 24, 0, self.reg_bytes[9])
             sy = (line + eff_v_scroll) % 224
+        else:
+            sy = np.full(256, (line + self.reg_bytes[9]) % 224, dtype=np.int32)
 
-            tile_col = sx >> 3
-            tile_row = sy >> 3
-            entry_addr = (nametable_base + ((tile_row * 32 + tile_col) * 2)) & 0x3FFF
-            low = self.vram[entry_addr]
-            high = self.vram[entry_addr + 1]
+        entry_addrs = (nametable_base + (((sy >> 3) * 32 + (sx >> 3)) * 2)) & 0x3FFF
+        vram_u8 = np.frombuffer(self.vram, dtype=np.uint8)
+        low = vram_u8[entry_addrs].astype(np.int32)
+        high = vram_u8[entry_addrs + 1].astype(np.int32)
 
-            tile_idx = low | ((high & 0x01) << 8)
-            h_flip = bool(high & 0x02)
-            v_flip = bool(high & 0x04)
-            pal_bank = 16 if (high & 0x08) else 0
-            prio = 1 if (high & 0x10) else 0
+        tile_idx = low | ((high & 0x01) << 8)
+        h_flip = (high & 0x02) != 0
+        v_flip = (high & 0x04) != 0
+        pal_bank = np.where((high & 0x08) != 0, 16, 0).astype(np.uint8)
+        prio = (high & 0x10) != 0
 
-            py = (7 - (sy & 7)) if v_flip else (sy & 7)
-            px = (sx & 7) if h_flip else (7 - (sx & 7))
+        py = np.where(v_flip, 7 - (sy & 7), sy & 7)
+        px = np.where(h_flip, 7 - (sx & 7), sx & 7)
 
-            row_addr = (tile_idx * 32 + py * 4) & 0x3FFF
-            b0 = (self.vram[row_addr] >> px) & 1
-            b1 = (self.vram[row_addr + 1] >> px) & 1
-            b2 = (self.vram[row_addr + 2] >> px) & 1
-            b3 = (self.vram[row_addr + 3] >> px) & 1
-            c_idx = b0 | (b1 << 1) | (b2 << 2) | (b3 << 3)
-
-            fb_line[x] = self._palette_rgb[pal_bank + c_idx]
-            if prio and c_idx != 0:
-                bg_prio[x] = 1
+        c_idx = self._tiles[tile_idx, py, px]
+        fb_line[:] = self._palette_rgb[pal_bank + c_idx]
+        bg_prio = prio & (c_idx != 0)
 
         # --- 2. Sprites (Mode 4 SAT at Reg 5) ---
-        sat_base = (self.reg_bytes[5] & 0x7E) << 7  # Default $3F00
-        pat_base = 0x2000 if (self.reg_bytes[6] & 0x04) else 0x0000
-        tall_sprites = bool(self.reg_bytes[1] & 0x02)
+        sat_base = (self.reg_bytes[5] & 0x7E) << 7
+        pat_tile_offset = 256 if (self.reg_bytes[6] & 0x04) else 0
+        tall_sprites = bool(r1 & 0x02)
         sprite_h = 16 if tall_sprites else 8
-        shift_left_8 = 8 if (self.reg_bytes[0] & 0x08) else 0
+        shift_left_8 = 8 if (r0 & 0x08) else 0
 
         line_sprites = 0
-        spr_drawn = np.zeros(256, dtype=np.uint8)
+        spr_drawn = np.zeros(256, dtype=bool)
 
         for i in range(64):
-            sy = self.vram[(sat_base + i) & 0x3FFF]
-            if sy == 0xD0:
-                break  # End of sprite list sentinel
-            sy = (sy + 1) & 0xFF
-            if sy >= 240:
-                sy -= 256
+            sy_spr = self.vram[(sat_base + i) & 0x3FFF]
+            if sy_spr == 0xD0:
+                break
+            sy_spr = (sy_spr + 1) & 0xFF
+            if sy_spr >= 240:
+                sy_spr -= 256
 
-            if sy <= line < sy + sprite_h:
+            if sy_spr <= line < sy_spr + sprite_h:
                 line_sprites += 1
                 if line_sprites > 8:
-                    self.status |= 0x40  # Sprite overflow flag
+                    self.status |= 0x40
                     break
 
-                sx = self.vram[(sat_base + 128 + i * 2) & 0x3FFF] - shift_left_8
-                tile_idx = self.vram[(sat_base + 128 + i * 2 + 1) & 0x3FFF]
+                sx_spr = self.vram[(sat_base + 128 + i * 2) & 0x3FFF] - shift_left_8
+                t_idx = self.vram[(sat_base + 128 + i * 2 + 1) & 0x3FFF]
                 if tall_sprites:
-                    tile_idx &= 0xFE
+                    t_idx = (t_idx & 0xFE) + ((line - sy_spr) >> 3)
+                py_spr = (line - sy_spr) & 7
 
-                py = line - sy
-                row_addr = (pat_base + tile_idx * 32 + py * 4) & 0x3FFF
-                p0 = self.vram[row_addr]
-                p1 = self.vram[row_addr + 1]
-                p2 = self.vram[row_addr + 2]
-                p3 = self.vram[row_addr + 3]
-
-                for bit in range(8):
-                    px = sx + bit
-                    if 0 <= px < 256:
-                        shift = 7 - bit
-                        c_idx = (
-                            ((p0 >> shift) & 1)
-                            | (((p1 >> shift) & 1) << 1)
-                            | (((p2 >> shift) & 1) << 2)
-                            | (((p3 >> shift) & 1) << 3)
-                        )
-                        if c_idx != 0:
-                            if spr_drawn[px]:
-                                self.status |= 0x20  # Sprite collision
-                            else:
-                                spr_drawn[px] = 1
-                                if not bg_prio[px]:
-                                    fb_line[px] = self._palette_rgb[16 + c_idx]
+                row_pixels = self._tiles[(pat_tile_offset + t_idx) & 0x1FF, py_spr]
+                x0 = max(0, sx_spr)
+                x1 = min(256, sx_spr + 8)
+                if x0 < x1:
+                    span = row_pixels[x0 - sx_spr : x1 - sx_spr]
+                    opaque = span != 0
+                    if np.any(opaque):
+                        dst_slice = slice(x0, x1)
+                        if np.any(spr_drawn[dst_slice] & opaque):
+                            self.status |= 0x20
+                        draw_mask = opaque & (~spr_drawn[dst_slice]) & (~bg_prio[dst_slice])
+                        spr_drawn[dst_slice] |= opaque
+                        fb_line[dst_slice][draw_mask] = self._palette_rgb[16 + span[draw_mask]]
 
         # Left column 0-7 backdrop mask (Reg 0 bit 5)
-        if mask_col0:
+        if r0 & 0x20:
             fb_line[:8] = backdrop_rgb
 
     def step_scanline(self, line: int, render: bool = True) -> None:
