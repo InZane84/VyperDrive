@@ -545,6 +545,7 @@ def run_sdl2(rom_path: str) -> None:
                     for line in range(262):
                         vdp.h_counter = 0
                         z80.step_scanline(line, render=do_render)
+                        psg.step_scanline(line, FRAME_SAMPLES)
                 else:
                     for line in range(262):
                         vdp.h_counter = 0
@@ -556,6 +557,7 @@ def run_sdl2(rom_path: str) -> None:
                             vdp.pending_vint = False
                             trigger_m68k_irq(cpu, bus, 6)
                         z80.step_scanline(line)
+                        psg.set_scanline(line, FRAME_SAMPLES)
 
             # Always push 60 Hz audio first so sound never underruns or clips
             if audio_dev > 0:
