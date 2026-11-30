@@ -572,11 +572,11 @@ def run_sdl2(rom_path: str) -> None:
                     if sdl2.SDL_GetQueuedAudioSize(audio_dev) < max_queued_bytes:
                         sdl2.SDL_QueueAudio(audio_dev, mixed.ctypes.data_as(ctypes.c_void_p), mixed.nbytes)
                 else:
-                    fm_stereo = z80.generate_stereo_samples(FRAME_SAMPLES).astype(np.int32)
-                    psg_mono = (psg.generate_samples(FRAME_SAMPLES).astype(np.float32) * 0.65).astype(np.int32)
+                    fm_stereo = (z80.generate_stereo_samples(FRAME_SAMPLES).astype(np.float32) * 1.35).astype(np.int32)
+                    psg_mono = (psg.generate_samples(FRAME_SAMPLES).astype(np.float32) * 0.25).astype(np.int32)
                     fm_stereo[:, 0] += psg_mono
                     fm_stereo[:, 1] += psg_mono
-                    if sdl2.SDL_GetQueuedAudioSize(audio_dev) < 53267 * 4 // 6:
+                    if sdl2.SDL_GetQueuedAudioSize(audio_dev) < max_queued_bytes:
                         mixed = np.clip(fm_stereo, -32768, 32767).astype(np.int16)
                         sdl2.SDL_QueueAudio(audio_dev, mixed.ctypes.data_as(ctypes.c_void_p), mixed.nbytes)
 

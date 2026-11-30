@@ -125,14 +125,16 @@ class SN76489:
             period = self.tone_regs[ch]
             if vol == 0.0:
                 continue
-            if period <= 1:
-                mix += vol
+            if period == 0:
+                period = 1024
+            elif period == 1:
                 continue
 
             cycles_per_sample = PSG_CLOCK_HZ / (2.0 * period * self.sample_rate)
             phases = self._tone_phase[ch] + idx * cycles_per_sample
             self._tone_phase[ch] = float((self._tone_phase[ch] + num_samples * cycles_per_sample) % 1.0)
-            mix += np.where((phases % 1.0) < 0.5, vol, -vol)
+            wave = np.where((phases % 1.0) < 0.5, vol, -vol)
+            mix += wave
 
         noise_vol = _VOL_TABLE[self.vol_regs[3]]
         if noise_vol > 0.0:
@@ -147,7 +149,7 @@ class SN76489:
                 shift_hz = PSG_CLOCK_HZ / 128.0
             else:
                 ch2_period = max(1, self.tone_regs[2])
-                shift_hz = PSG_CLOCK_HZ / (2.0 * ch2_period)
+                shift_hz = PSG_CLOCK_HZ / ch2_period
 
             shifts_per_sample = shift_hz / self.sample_rate
             total_shifts = int(self._noise_phase + num_samples * shifts_per_sample)
