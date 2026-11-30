@@ -412,6 +412,36 @@ class VyperOverlay:
         self.rom_files: list[Path] = []
         self.refresh_rom_list()
 
+    def _render_bottom_status_bar(self, current_rom_name: str, fps: float) -> None:
+        io = imgui.get_io()
+        bar_h = imgui.get_frame_height() + 4.0
+        imgui.set_next_window_pos((0.0, io.display_size.y - bar_h), imgui.Cond_.always)
+        imgui.set_next_window_size((io.display_size.x, bar_h), imgui.Cond_.always)
+        imgui.set_next_window_bg_alpha(0.85)
+        flags = (
+            imgui.WindowFlags_.no_decoration
+            | imgui.WindowFlags_.no_move
+            | imgui.WindowFlags_.no_resize
+            | imgui.WindowFlags_.no_saved_settings
+            | imgui.WindowFlags_.no_nav
+            | imgui.WindowFlags_.no_inputs
+            | imgui.WindowFlags_.no_scrollbar
+        )
+        if imgui.begin("##BottomStatusBar", None, flags):
+            state_tag = "PAUSED" if self.paused else "RUNNING"
+            state_color = (1.0, 0.78, 0.25, 1.0) if self.paused else (0.45, 0.95, 0.6, 1.0)
+            imgui.text_colored(state_color, f"[{state_tag}]")
+            imgui.same_line()
+            imgui.text(f"  {current_rom_name}")
+
+            right_txt = f"Slot {self.state_slot} (.ss{self.state_slot})  |  {fps:.1f} FPS"
+            text_w = imgui.calc_text_size(right_txt).x
+            avail_x = imgui.get_content_region_avail().x
+            if avail_x > text_w + 12.0:
+                imgui.same_line(io.display_size.x - text_w - 12.0)
+                imgui.text_colored((0.72, 0.88, 1.0, 1.0), right_txt)
+        imgui.end()
+
     def set_hardware_context(self, hw: dict[str, Any]) -> None:
         """Binds live emulator components (cpu, bus, vdp, wram, z80, psg, sram) to the inspectors & REPL."""
         self.hw.update(hw)
@@ -552,6 +582,7 @@ class VyperOverlay:
         # 1. Top Strip Bar (toggled via Esc)
         if self.visible:
             self._render_main_menu_bar(current_rom_name, fps)
+            self._render_bottom_status_bar(current_rom_name, fps)
 
         # 2. Floating Hardware Inspector Windows (stay open & live even when top bar closes)
         if self.show_cpu_vdp:
