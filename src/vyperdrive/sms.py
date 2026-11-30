@@ -245,7 +245,7 @@ class SMSVDP:
         if r0 & 0x20:
             fb_line[:8] = backdrop_rgb
 
-    def step_scanline(self, line: int, render: bool = True) -> None:
+    def step_scanline(self, line: int, render: bool = True) -> bool:
         # NTSC V-Counter mapping (0..261 -> 0..218, 213..255)
         self.v_counter = line if line <= 0xDA else (line - 6) & 0xFF
 

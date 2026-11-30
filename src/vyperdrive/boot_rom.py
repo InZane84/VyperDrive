@@ -68,6 +68,42 @@ class ROMDevice:
     def write16(self, offset: int, value: int) -> None:
         pass
 
+class SRAMDevice:
+    def __init__(self, save_path: Path | None = None, enabled_by_default: bool = True) -> None:
+        self.ram = bytearray(0x10000)  # 64 KB SRAM window ($200000-$20FFFF)
+        self.enabled = enabled_by_default
+        self.write_protect = False
+        self.save_path = save_path
+        self.dirty = False
+        if save_path and save_path.exists():
+            data = save_path.read_bytes()
+            self.ram[: min(len(data), len(self.ram))] = data[: len(self.ram)]
+
+    def save(self) -> None:
+        if self.save_path is not None and self.dirty:
+            self.save_path.write_bytes(self.ram)
+            self.dirty = False
+            print(f"[SRAM] Saved: {self.save_path.name}")
+
+    def read8(self, offset: int) -> int:
+        return self.ram[offset & 0xFFFF]
+
+    def write8(self, offset: int, value: int) -> None:
+        if not self.write_protect:
+            idx = offset & 0xFFFF
+            val = value & 0xFF
+            if self.ram[idx] != val:
+                self.ram[idx] = val
+                self.dirty = True
+
+    def read16(self, offset: int) -> int:
+        o = offset & 0xFFFE
+        return (self.ram[o] << 8) | self.ram[o + 1]
+
+    def write16(self, offset: int, value: int) -> None:
+        if not self.write_protect:
+           self.write8(offset, (value >> 8) & 0xFF)
+           self.write8(offset + 1, value & 0xFF) 
 
 class WorkRAMDevice:
     def __init__(self) -> None:
@@ -154,6 +190,7 @@ def bind_genesis_bus(
     bus: GenesisBus,
     rom: ROMDevice,
     work_ram: WorkRAMDevice,
+    sram: SRAMDevice
 ) -> None:
     """Binds the full 24-bit address space of machine68k with O(1) ROM/RAM fast-paths."""
     wram = work_ram.ram
@@ -182,6 +219,13 @@ def bind_genesis_bus(
 
     for p_idx in range(0x00, 0x40):
         r8_tbl[p_idx], r16_tbl[p_idx], w8_tbl[p_idx], w16_tbl[p_idx] = rom_r8, rom_r16, noop_w, noop_w
+
+    if sram is not None:
+        r8_tbl[0x20] = lambda addr: sram.read8(addr) if sram.enabled else rom_r8(addr)
+        r16_tbl[0x20] = lambda addr: sram.read16(addr) if sram.enabled else rom_r16(addr)
+        w8_tbl[0x20] = lambda addr, val: sram.write8(addr, val) if sram.enabled else None
+        w16_tbl[0x20] = lambda addr, val: sram.write16(addr, val) if sram.enabled else None
+
     for p_idx in range(0x40, 0xE0):
         r8_tbl[p_idx], r16_tbl[p_idx], w8_tbl[p_idx], w16_tbl[p_idx] = bus.read8, bus.read16, bus.write8, bus.write16
     for p_idx in range(0xE0, 0x100):
@@ -315,10 +359,14 @@ def run_headless(rom_path: str, max_frames: int = 600) -> None:
 class SysCtrlDevice:
     """Handles $A10020-$A1FFFF: Z80 BusReq ($A11100), Z80 Reset ($A11200), and TMSS ($A14000)."""
 
-    def __init__(self, z80_sys: GenesisSoundSystem, rom_dev: ROMDevice | None = None) -> None:
+    def __init__(self, z80_sys: GenesisSoundSystem,
+                 rom_dev: ROMDevice | None = None,
+                 sram_dev: SRAMDevice | None = None) -> None:
+        
         self.z80 = z80_sys
         self.tmss = bytearray(4)
         self.rom = rom_dev
+        self.sram = sram_dev
 
     def read8(self, offset: int) -> int:
         addr = 0xA10000 | (offset & 0xFFFF)
@@ -341,6 +389,9 @@ class SysCtrlDevice:
             self.z80.reset = new_reset
         elif 0xA14000 <= addr <= 0xA14003:
             self.tmss[addr & 0x03] = value
+        elif addr == 0xA130F1 and self.sram is not None:
+            self.sram.enabled = bool(value & 0x01)
+            self.sram.write_protect = bool(value & 0x02)
         elif 0xA130F3 <= addr <= 0xA130FF and (addr & 1) and self.rom is not None:
             slot = (addr - 0xA130F1) >> 1  # 0xF3->1, 0xF5->2, ..., 0xFF->7
             self.rom.write_bank(slot, value)
@@ -379,7 +430,7 @@ def run_sdl2(rom_path: str) -> None:
             psg = SN76489(sample_rate=48_000)
             sms = SMSSystem(target_rom.read_bytes(), psg=psg)
             print(f"Booting SMS {target_rom.name}")
-            return None, None, None, psg, sms.vdp, sms, None, None, sms.cpu, None
+            return None, None, None, psg, sms.vdp, sms, None, None, sms.cpu, None, None
         # ==========================================
 
         rom_bytes = target_rom.read_bytes()
@@ -393,7 +444,9 @@ def run_sdl2(rom_path: str) -> None:
         z80 = GenesisSoundSystem(bus=proxy, psg=psg, output_rate=AUDIO_RATE)
 
         bus = GenesisBus(rom=rom, work_ram=work_ram, vdp=vdp, io_ports=io_ports, z80=z80)
-        sys_ctrl = SysCtrlDevice(z80, rom)
+        sram = SRAMDevice(save_path=target_rom.with_suffix(".srm"),
+                          enabled_by_default=(len(rom_bytes)) <= 0x200000)
+        sys_ctrl = SysCtrlDevice(z80, rom, sram)
         for r in bus.regions:
             if r.name == "SYS_CTRL":
                 r.device = sys_ctrl
@@ -401,7 +454,7 @@ def run_sdl2(rom_path: str) -> None:
 
         mach = machine68k.Machine(machine68k.CPUType.M68000, 0)
         cpu = mach.cpu
-        bind_genesis_bus(mach.mem, bus, rom, work_ram)
+        bind_genesis_bus(mach.mem, bus, rom, work_ram, sram)
 
         
 
@@ -413,9 +466,9 @@ def run_sdl2(rom_path: str) -> None:
         initial_pc = (bus.read16(0x000004) << 16) | bus.read16(0x000006)
         print(f"Booting {target_rom.name} | Initial SP=0x{initial_sp:08X} PC=0x{initial_pc:08X}")
         frame_renderer = VDPRenderer(vdp.vram, vdp.cram, vdp.vsram, vdp.regs)
-        return rom, work_ram, io_ports, psg, vdp, z80, bus, mach, cpu, frame_renderer
+        return rom, work_ram, io_ports, psg, vdp, z80, bus, mach, cpu, frame_renderer, sram
 
-    rom, work_ram, io_ports, psg, vdp, z80, bus, mach, cpu, frame_renderer = boot_machine(current_rom)
+    rom, work_ram, io_ports, psg, vdp, z80, bus, mach, cpu, frame_renderer, sram = boot_machine(current_rom)
     print("Controls: Esc=Menu | PS4 Pad: Square=A, Cross=B, Circle=C, Options=Start")
 
     if sdl2.SDL_Init(sdl2.SDL_INIT_VIDEO | sdl2.SDL_INIT_AUDIO | sdl2.SDL_INIT_GAMECONTROLLER) != 0:
@@ -475,15 +528,22 @@ def run_sdl2(rom_path: str) -> None:
     last_fps = 60.0
 
     def handle_reset() -> None:
-        nonlocal rom, work_ram, io_ports, psg, vdp, z80, bus, mach, cpu, frame_renderer
-        rom, work_ram, io_ports, psg, vdp, z80, bus, mach, cpu, frame_renderer = boot_machine(current_rom)
+        nonlocal rom, work_ram, io_ports, psg, vdp, z80, bus, mach, cpu, frame_renderer, sram
+
+        if sram is not None:
+            sram.save()
+        
+        rom, work_ram, io_ports, psg, vdp, z80, bus, mach, cpu, frame_renderer, sram = boot_machine(current_rom)
 
     def handle_load_rom(new_rom: Path) -> None:
-        nonlocal current_rom, rom, work_ram, io_ports, psg, vdp, z80, bus, mach, cpu, frame_renderer
+        nonlocal current_rom, rom, work_ram, io_ports, psg, vdp, z80, bus, mach, cpu, frame_renderer, sram
+        if sram is not None:
+            sram.save
+        
         current_rom = new_rom
         #sdl2.SDL_SetWindowTitle(window, f"VyperDrive - {current_rom.name}".encode("utf-8"))
         sdl2.SDL_SetWindowTitle(window, b"VyperDrive - It'z InZane!")
-        rom, work_ram, io_ports, psg, vdp, z80, bus, mach, cpu, frame_renderer = boot_machine(current_rom)
+        rom, work_ram, io_ports, psg, vdp, z80, bus, mach, cpu, frame_renderer, sram = boot_machine(current_rom)
 
     def handle_quit() -> None:
         nonlocal running
@@ -661,6 +721,9 @@ def run_sdl2(rom_path: str) -> None:
 
             frame += 1
             if frame % 60 == 0:
+                if sram is not None and sram.dirty:
+                    sram.save()
+
                 now = time.perf_counter()
                 last_fps = 60.0 / (now - window_start)
                 window_start = now
@@ -676,6 +739,8 @@ def run_sdl2(rom_path: str) -> None:
                 next_frame_time = time.perf_counter()
 
     finally:
+        if sram is not None:
+            sram.save()
         overlay.shutdown()
         if controller is not None:
             sdl2.SDL_GameControllerClose(controller)
