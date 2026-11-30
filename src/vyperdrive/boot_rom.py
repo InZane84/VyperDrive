@@ -19,6 +19,8 @@ import ctypes
 import sys
 import time
 from pathlib import Path
+import pickle
+import zlib
 
 import machine68k
 import numpy as np
@@ -403,6 +405,220 @@ class SysCtrlDevice:
         self.write8(offset, (value >> 8) & 0xFF)
         self.write8(offset + 1, value & 0xFF)
 
+_M68K_REGS = [
+    machine68k.Register.D0, machine68k.Register.D1, machine68k.Register.D2, machine68k.Register.D3,
+    machine68k.Register.D4, machine68k.Register.D5, machine68k.Register.D6, machine68k.Register.D7,
+    machine68k.Register.A0, machine68k.Register.A1, machine68k.Register.A2, machine68k.Register.A3,
+    machine68k.Register.A4, machine68k.Register.A5, machine68k.Register.A6, machine68k.Register.A7,
+]
+
+
+def save_emulator_state(
+    state_path: Path,
+    rom: ROMDevice,
+    work_ram: WorkRAMDevice,
+    sram: SRAMDevice | None,
+    io_ports: IOPortsDevice,
+    vdp: VDPDevice,
+    psg: SN76489,
+    z80_sys: GenesisSoundSystem,
+    sys_ctrl: SysCtrlDevice,
+    cpu: machine68k.CPU,
+) -> None:
+    zcpu = z80_sys.cpu
+    state = {
+        "version": 1,
+        "rom_banks": list(rom.banks),
+        "wram": bytes(work_ram.ram),
+        "sram": {
+            "ram": bytes(sram.ram),
+            "enabled": sram.enabled,
+            "write_protect": sram.write_protect,
+        } if sram is not None else None,
+        "io": {
+            "pad1_state": io_ports.pad1_state,
+            "pad1_th": io_ports.pad1_th,
+        },
+        "sys_ctrl": {
+            "tmss": bytes(sys_ctrl.tmss),
+        },
+        "m68k": {
+            "regs": [cpu.r_reg(r) for r in _M68K_REGS],
+            "pc": cpu.r_pc(),
+            "sr": cpu.r_sr(),
+            "usp": cpu.r_usp(),
+            "isp": cpu.r_isp(),
+            "saved_isp": _cpu_saved_isp.get(id(cpu), 0xFFFFFC00),
+        },
+        "vdp": {
+            "vram": bytes(vdp.vram.buf),
+            "cram": bytes(vdp.cram.buf),
+            "vsram": bytes(vdp.vsram.buf),
+            "regs": bytes(vdp.regs._regs),
+            "status": vdp.status._raw,
+            "cmd": vdp.cmd._raw,
+            "pending_second_word": vdp.pending_second_word,
+            "pending_dma_fill": vdp.pending_dma_fill,
+            "pending_vint": vdp.pending_vint,
+            "target": vdp.target,
+            "addr": vdp.addr,
+            "scanline": vdp.scanline,
+            "h_counter": vdp.h_counter,
+            "hint_counter": vdp._hint_counter,
+        },
+        "psg": {
+            "tone_regs": list(psg.tone_regs),
+            "noise_reg": psg.noise_reg,
+            "vol_regs": list(psg.vol_regs),
+            "latched_chan": psg._latched_chan,
+            "latched_is_vol": psg._latched_is_vol,
+            "tone_phase": list(psg._tone_phase),
+            "noise_phase": psg._noise_phase,
+            "lfsr": psg._lfsr,
+        },
+        "z80": {
+            "ram": bytes(z80_sys.z80_ram),
+            "bus_req": z80_sys.bus_req,
+            "reset": z80_sys.reset,
+            "int_pending": z80_sys._z80_int_pending,
+            "bank_reg": z80_sys.bank_reg,
+            "ym_addr0": z80_sys._ym_addr0,
+            "timer_a_val": z80_sys._timer_a_val,
+            "timer_b_val": z80_sys._timer_b_val,
+            "timer_ctrl": z80_sys._timer_ctrl,
+            "timer_a_cnt": z80_sys._timer_a_cnt,
+            "timer_b_cnt": z80_sys._timer_b_cnt,
+            "timer_status": z80_sys._timer_status,
+            "pc": zcpu.pc,
+            "sp": zcpu.sp,
+            "af": zcpu.af,
+            "bc": zcpu.bc,
+            "de": zcpu.de,
+            "hl": zcpu.hl,
+            "af_alt": getattr(zcpu, "af_", 0),
+            "bc_alt": getattr(zcpu, "bc_", 0),
+            "de_alt": getattr(zcpu, "de_", 0),
+            "hl_alt": getattr(zcpu, "hl_", 0),
+            "ix": zcpu.ix,
+            "iy": zcpu.iy,
+            "iff1": zcpu.iff1,
+            "iff2": zcpu.iff2,
+            "halted": zcpu.halted,
+        },
+    }
+    compressed = zlib.compress(pickle.dumps(state, protocol=pickle.HIGHEST_PROTOCOL), level=3)
+    state_path.write_bytes(compressed)
+    print(f"[STATE] Saved -> {state_path.name} ({len(compressed)} bytes)")
+
+
+def load_emulator_state(
+    state_path: Path,
+    rom: ROMDevice,
+    work_ram: WorkRAMDevice,
+    sram: SRAMDevice | None,
+    io_ports: IOPortsDevice,
+    vdp: VDPDevice,
+    psg: SN76489,
+    z80_sys: GenesisSoundSystem,
+    sys_ctrl: SysCtrlDevice,
+    cpu: machine68k.CPU,
+) -> bool:
+    if not state_path.exists():
+        print(f"[STATE] No save state found: {state_path.name}")
+        return False
+
+    state = pickle.loads(zlib.decompress(state_path.read_bytes()))
+
+    rom.banks[:] = state["rom_banks"]
+    work_ram.ram[:] = state["wram"]
+
+    if sram is not None and state["sram"] is not None:
+        sram.ram[:] = state["sram"]["ram"]
+        sram.enabled = state["sram"]["enabled"]
+        sram.write_protect = state["sram"]["write_protect"]
+        sram.dirty = True
+
+    io_ports.pad1_state = state["io"]["pad1_state"]
+    io_ports.pad1_th = state["io"]["pad1_th"]
+    sys_ctrl.tmss[:] = state["sys_ctrl"]["tmss"]
+
+    m = state["m68k"]
+    for reg_enum, val in zip(_M68K_REGS, m["regs"]):
+        cpu.w_reg(reg_enum, val)
+    cpu.w_sr(m["sr"])
+    cpu.w_usp(m["usp"])
+    cpu.w_isp(m["isp"])
+    if m["sr"] & 0x2000:
+        cpu.w_sp(m["isp"])
+    else:
+        cpu.w_sp(m["usp"])
+    cpu.w_pc(m["pc"])
+    _cpu_saved_isp[id(cpu)] = m["saved_isp"]
+
+    v = state["vdp"]
+    vdp.vram.buf[:] = v["vram"]
+    vdp.cram.buf[:] = v["cram"]
+    vdp.vsram.buf[:] = v["vsram"]
+    vdp.regs._regs[:] = v["regs"]
+    vdp.cram.dirty = True
+    vdp.status._raw = v["status"]
+    vdp.cmd._raw = v["cmd"]
+    vdp.pending_second_word = v["pending_second_word"]
+    vdp.pending_dma_fill = v["pending_dma_fill"]
+    vdp.pending_vint = v["pending_vint"]
+    vdp.target = v["target"]
+    vdp.addr = v["addr"]
+    vdp.scanline = v["scanline"]
+    vdp.h_counter = v["h_counter"]
+    vdp._hint_counter = v["hint_counter"]
+
+    p = state["psg"]
+    psg.tone_regs[:] = p["tone_regs"]
+    psg.noise_reg = p["noise_reg"]
+    psg.vol_regs[:] = p["vol_regs"]
+    psg._latched_chan = p["latched_chan"]
+    psg._latched_is_vol = p["latched_is_vol"]
+    psg._tone_phase[:] = p["tone_phase"]
+    psg._noise_phase = p["noise_phase"]
+    psg._lfsr = p["lfsr"]
+    psg._events.clear()
+
+    z = state["z80"]
+    z80_sys.z80_ram[:] = z["ram"]
+    z80_sys.bus_req = z["bus_req"]
+    z80_sys.reset = z["reset"]
+    z80_sys._z80_int_pending = z["int_pending"]
+    z80_sys.bank_reg = z["bank_reg"]
+    z80_sys._ym_addr0 = z["ym_addr0"]
+    z80_sys._timer_a_val = z["timer_a_val"]
+    z80_sys._timer_b_val = z["timer_b_val"]
+    z80_sys._timer_ctrl = z["timer_ctrl"]
+    z80_sys._timer_a_cnt = z["timer_a_cnt"]
+    z80_sys._timer_b_cnt = z["timer_b_cnt"]
+    z80_sys._timer_status = z["timer_status"]
+    z80_sys._frame_chunks.clear()
+
+    zcpu = z80_sys.cpu
+    zcpu.pc = z["pc"]
+    zcpu.sp = z["sp"]
+    zcpu.af = z["af"]
+    zcpu.bc = z["bc"]
+    zcpu.de = z["de"]
+    zcpu.hl = z["hl"]
+    if hasattr(zcpu, "af_"):
+        zcpu.af_ = z["af_alt"]
+        zcpu.bc_ = z["bc_alt"]
+        zcpu.de_ = z["de_alt"]
+        zcpu.hl_ = z["hl_alt"]
+    zcpu.ix = z["ix"]
+    zcpu.iy = z["iy"]
+    zcpu.iff1 = z["iff1"]
+    zcpu.iff2 = z["iff2"]
+    zcpu.halted = z["halted"]
+
+    print(f"[STATE] Loaded <- {state_path.name}")
+    return True
+
 def run_sdl2(rom_path: str) -> None:
     current_rom = Path(rom_path).expanduser().resolve()
 
@@ -423,14 +639,14 @@ def run_sdl2(rom_path: str) -> None:
             return self.bus.read16(raw_addr)
 
     def boot_machine(target_rom: Path) -> tuple:
-
+        
         # SMS ROM detection/booting
         is_sms = target_rom.suffix.lower() in (".sms", ".sg")
         if is_sms:
             psg = SN76489(sample_rate=48_000)
             sms = SMSSystem(target_rom.read_bytes(), psg=psg)
             print(f"Booting SMS {target_rom.name}")
-            return None, None, None, psg, sms.vdp, sms, None, None, sms.cpu, None, None
+            return None, None, None, psg, sms.vdp, sms, None, None, sms.cpu, None, None, None
         # ==========================================
 
         rom_bytes = target_rom.read_bytes()
@@ -466,9 +682,9 @@ def run_sdl2(rom_path: str) -> None:
         initial_pc = (bus.read16(0x000004) << 16) | bus.read16(0x000006)
         print(f"Booting {target_rom.name} | Initial SP=0x{initial_sp:08X} PC=0x{initial_pc:08X}")
         frame_renderer = VDPRenderer(vdp.vram, vdp.cram, vdp.vsram, vdp.regs)
-        return rom, work_ram, io_ports, psg, vdp, z80, bus, mach, cpu, frame_renderer, sram
+        return rom, work_ram, io_ports, psg, vdp, z80, bus, mach, cpu, frame_renderer, sram, sys_ctrl
 
-    rom, work_ram, io_ports, psg, vdp, z80, bus, mach, cpu, frame_renderer, sram = boot_machine(current_rom)
+    rom, work_ram, io_ports, psg, vdp, z80, bus, mach, cpu, frame_renderer, sram, sys_ctrl = boot_machine(current_rom)
     print("Controls: Esc=Menu | PS4 Pad: Square=A, Cross=B, Circle=C, Options=Start")
 
     if sdl2.SDL_Init(sdl2.SDL_INIT_VIDEO | sdl2.SDL_INIT_AUDIO | sdl2.SDL_INIT_GAMECONTROLLER) != 0:
@@ -528,26 +744,53 @@ def run_sdl2(rom_path: str) -> None:
     last_fps = 60.0
 
     def handle_reset() -> None:
-        nonlocal rom, work_ram, io_ports, psg, vdp, z80, bus, mach, cpu, frame_renderer, sram
+        nonlocal rom, work_ram, io_ports, psg, vdp, z80, bus, mach, cpu, frame_renderer, sram, sys_ctrl
 
         if sram is not None:
             sram.save()
         
-        rom, work_ram, io_ports, psg, vdp, z80, bus, mach, cpu, frame_renderer, sram = boot_machine(current_rom)
+        rom, work_ram, io_ports, psg, vdp, z80, bus, mach, cpu, frame_renderer, sram, sys_ctrl = boot_machine(current_rom)
 
     def handle_load_rom(new_rom: Path) -> None:
-        nonlocal current_rom, rom, work_ram, io_ports, psg, vdp, z80, bus, mach, cpu, frame_renderer, sram
+        nonlocal current_rom, rom, work_ram, io_ports, psg, vdp, z80, bus, mach, cpu, frame_renderer, sram, sys_ctrl
         if sram is not None:
             sram.save
         
         current_rom = new_rom
         #sdl2.SDL_SetWindowTitle(window, f"VyperDrive - {current_rom.name}".encode("utf-8"))
         sdl2.SDL_SetWindowTitle(window, b"VyperDrive - It'z InZane!")
-        rom, work_ram, io_ports, psg, vdp, z80, bus, mach, cpu, frame_renderer, sram = boot_machine(current_rom)
+        rom, work_ram, io_ports, psg, vdp, z80, bus, mach, cpu, frame_renderer, sram, sys_ctrl = boot_machine(current_rom)
 
     def handle_quit() -> None:
         nonlocal running
         running = False
+
+
+    def handle_save_state(slot: int | None = None) -> None:
+        if mach is None:
+            return
+        s = overlay.state_slot if slot is None else slot
+        save_emulator_state(
+            current_rom.with_suffix(f".ss{s}"),
+            rom, work_ram, sram, io_ports, vdp, psg, z80, sys_ctrl, cpu,
+        )
+
+    def handle_load_state(slot: int | None = None) -> bool:
+        if mach is None:
+            return False
+        s = overlay.state_slot if slot is None else slot
+        ok = load_emulator_state(
+            current_rom.with_suffix(f".ss{s}"),
+            rom, work_ram, sram, io_ports, vdp, psg, z80, sys_ctrl, cpu,
+        )
+        if ok:
+            for line in range(vdp.regs.screen_height):
+                vdp.renderer.render_scanline(line)
+            sh = vdp.regs.screen_height
+            sw = vdp.regs.screen_width
+            fb = np.ascontiguousarray(vdp.renderer.framebuffer[:sh, :sw])
+            sdl2.SDL_UpdateTexture(texture, None, fb.ctypes.data_as(ctypes.c_void_p), sw * 3)
+        return ok
 
     overlay = VyperOverlay(
         window=window,
@@ -556,6 +799,8 @@ def run_sdl2(rom_path: str) -> None:
         on_reset=handle_reset,
         on_load_rom=handle_load_rom,
         on_quit=handle_quit,
+        on_save_state=handle_save_state,
+        on_load_state=handle_load_state
     )
 
     controller = None

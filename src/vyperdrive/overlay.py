@@ -337,12 +337,18 @@ class VyperOverlay:
         on_reset: Callable[[], None],
         on_load_rom: Callable[[Path], None],
         on_quit: Callable[[], None],
+        on_save_state: Callable[[], None],
+        on_load_state: Callable[[], None]
     ) -> None:
         self.ui = SDL2ImGuiRenderer(window, renderer)
         self.rom_dir = rom_dir
         self.on_reset = on_reset
         self.on_load_rom = on_load_rom
         self.on_quit = on_quit
+        self.on_save_state = on_save_state
+        self.on_load_state = on_load_state
+        self.state_slot: int = 0
+        self._state_status: str = ""
 
         self.visible = False
         self.paused = False
@@ -530,6 +536,44 @@ class VyperOverlay:
                         self.bindings = ControlBindings()
                         self.bindings.save(self.CONFIG_PATH)
                         self.listening_for = None
+                    imgui.end_tab_item()
+
+                if imgui.begin_tab_item("Save States")[0]:
+                    imgui.spacing()
+                    imgui.text("Active Save Slot:")
+                    imgui.same_line()
+                    imgui.set_next_item_width(140)
+                    changed, new_slot = imgui.combo(
+                        "##StateSlot",
+                        self.state_slot,
+                        [f"Slot {i} (.ss{i})" for i in range(10)],
+                    )
+                    if changed:
+                        self.state_slot = new_slot
+                        self._state_status = ""
+
+                    imgui.spacing()
+
+                    if imgui.button("Save State (F5)", (145, 30)):
+                        if self.on_save_state is not None:
+                            self.on_save_state(self.state_slot)
+                            self._state_status = f"Saved to Slot {self.state_slot} (.ss{self.state_slot})"
+
+                    imgui.same_line()
+
+                    if imgui.button("Load State (F8)", (145, 30)):
+                        if self.on_load_state is not None:
+                            ok = self.on_load_state(self.state_slot)
+                            self._state_status = (
+                            f"Loaded Slot {self.state_slot} (.ss{self.state_slot})"
+                            if ok
+                            else f"Slot {self.state_slot} (.ss{self.state_slot}) is empty!"
+                            )
+
+                    if self._state_status:
+                        imgui.spacing()
+                        imgui.text_colored((0.4, 0.9, 0.5, 1.0), self._state_status)
+
                     imgui.end_tab_item()
 
                 imgui.end_tab_bar()
