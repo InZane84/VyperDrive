@@ -983,6 +983,56 @@ def run_sdl2(rom_path: str | None = None) -> None:
 
     last_fps = 60.0
 
+    # load splash
+    def load_idle_splash(img_path: Path) -> None:
+        nonlocal texture, scanline_text, tex_w, tex_h
+        print(f"[SPLASH] Attempting load: {img_path} (exists={img_path.exists()})")
+        if not img_path.exists():
+            return
+        try:
+            from sdl2 import sdlimage
+
+            raw_surf = sdlimage.IMG_Load(str(img_path).encode("utf-8"))
+            if not raw_surf:
+                err = sdlimage.IMG_GetError().decode("utf-8", errors="replace")
+                print(f"[SPLASH] IMG_Load failed for {img_path}: {err}")
+                return
+
+            rgb_surf = sdl2.SDL_ConvertSurfaceFormat(raw_surf, sdl2.SDL_PIXELFORMAT_RGB24, 0)
+            sdl2.SDL_FreeSurface(raw_surf)
+            if not rgb_surf:
+                print(f"[SPLASH] SDL_ConvertSurfaceFormat failed for {img_path}")
+                return
+
+            try:
+                sw = int(rgb_surf.contents.w)
+                sh = int(rgb_surf.contents.h)
+                pitch = int(rgb_surf.contents.pitch)
+                pixels = rgb_surf.contents.pixels
+
+                if (sw, sh) != (tex_w, tex_h):
+                    sdl2.SDL_DestroyTexture(texture)
+                    sdl2.SDL_DestroyTexture(scanline_text)
+                    tex_w, tex_h = sw, sh
+                    texture = sdl2.SDL_CreateTexture(
+                        renderer,
+                        sdl2.SDL_PIXELFORMAT_RGB24,
+                        sdl2.SDL_TEXTUREACCESS_STREAMING,
+                        tex_w,
+                        tex_h,
+                    )
+                    scanline_text = build_scanline_texture(
+                        renderer, tex_h, overlay.video.scanline_alpha
+                    )
+
+                sdl2.SDL_RenderSetLogicalSize(renderer, sw, sh)
+                sdl2.SDL_UpdateTexture(texture, None, pixels, pitch)
+                print(f"[SPLASH] Loaded {img_path} ({sw}x{sh})")
+            finally:
+                sdl2.SDL_FreeSurface(rgb_surf)
+        except Exception as exc:
+            print(f"[SPLASH] Could not load {img_path}: {exc}")
+
     def _sync_overlay_hw() -> None:
         overlay.set_hardware_context(
             {
@@ -1058,6 +1108,11 @@ def run_sdl2(rom_path: str | None = None) -> None:
         on_load_state=handle_load_state,
     )
     _sync_overlay_hw()
+
+    if vdp is None:
+        # TODO: resolve splash image path
+        splash_path = Path(__file__).resolve().parents[2] / "images" / "snakebit.png"
+        load_idle_splash(splash_path)
 
     controller = None
     for idx in range(sdl2.SDL_NumJoysticks()):
@@ -1228,7 +1283,7 @@ def run_sdl2(rom_path: str | None = None) -> None:
             do_render = is_paused or is_rewinding or (behind <= frame_duration * 0.6) or (skipped_frames >= MAX_FRAME_SKIP)
             if do_render:
                 skipped_frames = 0
-                if not is_paused:
+                if not is_paused and vdp is not None:
                     sh = vdp.regs.screen_height
                     sw = vdp.regs.screen_width
                     fb = np.ascontiguousarray(vdp.renderer.framebuffer[:sh, :sw])
@@ -1244,6 +1299,8 @@ def run_sdl2(rom_path: str | None = None) -> None:
                         scanline_text = build_scanline_texture(renderer, tex_h)
                     sdl2.SDL_RenderSetLogicalSize(renderer, w, h)
                     sdl2.SDL_UpdateTexture(texture, None, fb.ctypes.data_as(ctypes.c_void_p), w * 3)
+                else:
+                    w, h = tex_w, tex_h
 
                 sdl2.SDL_RenderClear(renderer)
                 sdl2.SDL_RenderCopy(renderer, texture, None, None)
