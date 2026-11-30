@@ -1027,9 +1027,10 @@ class VyperOverlay:
         # 1: VDP VRAM (64 KB)
         if region == 1:
             addr = min(0x10000 - length, max(0, base & 0xFFFF))
-            vram = getattr(vdp, "vram", None) if vdp is not None else None
-            if vram is not None:
-                b = vram.tobytes() if hasattr(vram, "tobytes") else bytes(vram)
+            vram_obj = getattr(vdp, "vram", None) if vdp is not None else None
+            if vram_obj is not None:
+                raw = getattr(vram_obj, "buf", vram_obj)
+                b = raw.tobytes() if hasattr(raw, "tobytes") else bytes(raw)
                 return addr, b[addr : addr + length].ljust(length, b"\x00")
             return addr, b"\x00" * length
 
