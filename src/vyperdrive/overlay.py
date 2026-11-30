@@ -520,6 +520,7 @@ class VyperOverlay:
 
         if self.visible or self._has_open_windows:
             return self.ui.process_event(event)
+        return False
 
     def render(self, current_rom_name: str, fps: float, rewinding: bool = False) -> None:
         if not self.visible and not rewinding and not self._has_open_windows:
@@ -566,18 +567,18 @@ class VyperOverlay:
         if imgui.begin_main_menu_bar():
             # --- System Dropdown ---
             if imgui.begin_menu("System"):
-                if imgui.menu_item("Resume (Esc)", "", False, True):
+                if imgui.menu_item("Resume (Esc)", "", False, True)[0]:
                     self.visible = False
                     self.listening_for = None
                 pause_label = "Unpause Emulation" if self.paused else "Pause Emulation"
-                if imgui.menu_item(pause_label, "", self.paused, True):
+                if imgui.menu_item(pause_label, "", self.paused, True)[0]:
                     self.paused = not self.paused
                 imgui.separator()
-                if imgui.menu_item("Hard Reset", "", False, True):
+                if imgui.menu_item("Hard Reset", "", False, True)[0]:
                     self.on_reset()
                     self.visible = False
                 imgui.separator()
-                if imgui.menu_item("Quit", "", False, True):
+                if imgui.menu_item("Quit", "", False, True)[0]:
                     self.on_quit()
                 imgui.end_menu()
 
@@ -642,12 +643,12 @@ class VyperOverlay:
                     self._state_status = ""
 
                 imgui.separator()
-                if imgui.menu_item(f"Save State to Slot {self.state_slot}", "F5", False, True):
+                if imgui.menu_item(f"Save State to Slot {self.state_slot}", "F5", False, True)[0]:
                     if self.on_save_state is not None:
                         self.on_save_state(self.state_slot)
                         self._state_status = f"Saved to Slot {self.state_slot} (.ss{self.state_slot})"
 
-                if imgui.menu_item(f"Load State from Slot {self.state_slot}", "F8", False, True):
+                if imgui.menu_item(f"Load State from Slot {self.state_slot}", "F8", False, True)[0]:
                     if self.on_load_state is not None:
                         ok = self.on_load_state(self.state_slot)
                         self._state_status = (
