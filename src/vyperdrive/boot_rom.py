@@ -935,8 +935,8 @@ def run_sdl2(rom_path: str) -> None:
         b"VyperDrive - It'z Inzane!",
         sdl2.SDL_WINDOWPOS_CENTERED,
         sdl2.SDL_WINDOWPOS_CENTERED,
-        640,
-        448,
+        960,
+        672,
         sdl2.SDL_WINDOW_SHOWN | sdl2.SDL_WINDOW_RESIZABLE,
     )
     renderer = sdl2.SDL_CreateRenderer(
