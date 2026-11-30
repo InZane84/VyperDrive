@@ -545,7 +545,7 @@ def run_sdl2(rom_path: str) -> None:
                     for line in range(262):
                         vdp.h_counter = 0
                         z80.step_scanline(line, render=do_render)
-                        psg.step_scanline(line, FRAME_SAMPLES)
+                        psg.set_scanline(line, FRAME_SAMPLES)
                 else:
                     for line in range(262):
                         vdp.h_counter = 0
