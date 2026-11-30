@@ -34,6 +34,7 @@ from vyperdrive.overlay import VyperOverlay
 from vyperdrive.sms import SMSSystem
 # uv run python -m vyperdrive.boot_rom ~/emu/Columns\ 3\ \(U\).md
 
+
 # ---------------------------------------------------------------------------
 # 1. Lightweight BusDevice wrappers for GenesisBus
 # ---------------------------------------------------------------------------
@@ -419,6 +420,7 @@ def run_sdl2(rom_path: str) -> None:
         window, -1, sdl2.SDL_RENDERER_ACCELERATED | sdl2.SDL_RENDERER_PRESENTVSYNC
     )
     tex_w, tex_h = 320, 224
+    sdl2.SDL_SetHint(sdl2.SDL_HINT_RENDER_SCALE_QUALITY, b"linear")
     texture = sdl2.SDL_CreateTexture(
         renderer, sdl2.SDL_PIXELFORMAT_RGB24, sdl2.SDL_TEXTUREACCESS_STREAMING, tex_w, tex_h
     )
@@ -593,6 +595,7 @@ def run_sdl2(rom_path: str) -> None:
                     if (w, h) != (tex_w, tex_h):
                         sdl2.SDL_DestroyTexture(texture)
                         tex_w, tex_h = w, h
+                        sdl2.SDL_SetHint(sdl2.SDL_HINT_RENDER_SCALE_QUALITY, b"linear")
                         texture = sdl2.SDL_CreateTexture(
                             renderer, sdl2.SDL_PIXELFORMAT_RGB24, sdl2.SDL_TEXTUREACCESS_STREAMING, tex_w, tex_h
                         )
