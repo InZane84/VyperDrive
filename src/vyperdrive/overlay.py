@@ -373,7 +373,7 @@ class VyperOverlay:
         self.state_slot: int = 0
         self._state_status: str = ""
 
-        self.visible = False
+        self.visible = True
         self.paused = False
         self.bindings = ControlBindings.load(self.CONFIG_PATH)
 

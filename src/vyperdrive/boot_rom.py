@@ -1154,7 +1154,7 @@ def run_sdl2(rom_path: str) -> None:
             else:
                 io_ports.pad1_state = pad_state
 
-            is_paused = overlay.visible or overlay.paused
+            is_paused = overlay.paused
             is_rewinding = (kb_rewind or pad_rewind) and not is_paused and (mach is not None)
 
             # --- 1. COMPUTE do_render BEFORE THE SCANLINE LOOP ---
