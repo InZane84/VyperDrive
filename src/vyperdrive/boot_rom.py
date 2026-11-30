@@ -101,7 +101,28 @@ def build_vyperdrive_boot_logo(width: int = 320, height: int = 224, bg_fb: np.nd
 
     return np.ascontiguousarray(fb), mask
 
+def render_boot_logo_frame(
+    base_fb: np.ndarray, mask: np.ndarray, diag_grid: np.ndarray, frame: int
+) -> np.ndarray:
+    """Sweeps a bright diagonal metallic highlight across the masked VYPERDRIVE letters."""
+    out = base_fb.copy()
+    h, w, _ = out.shape
+    span = float(w + h * 0.85)
 
+    # Sweep across the full width over 90 frames (~1.5s), then pause briefly before repeating
+    cycle = frame % 150
+    if cycle < 90:
+        sweep_pos = -60.0 + (cycle / 90.0) * (span + 120.0)
+        dist = np.abs(diag_grid - sweep_pos)
+        band_width = max(12.0, w * 0.028)
+        sheen = np.exp(-0.5 * (dist / band_width) ** 2)
+        active = mask & (sheen > 0.02)
+        if np.any(active):
+            # Bright steel-silver / warm-crimson metallic glint over the crimson lettering
+            boost = sheen[active, None] * np.array([150.0, 195.0, 200.0], dtype=np.float32)
+            out[active] = np.minimum(255.0, out[active].astype(np.float32) + boost).astype(np.uint8)
+
+    return np.ascontiguousarray(out)
 
 # ---------------------------------------------------------------------------
 # 1. Lightweight BusDevice wrappers for GenesisBus
@@ -1044,9 +1065,9 @@ def run_sdl2(rom_path: str | None = None) -> None:
     scanlines_enalbled = True
 
     if vdp is None:
-        logo_fb, _ = build_vyperdrive_boot_logo(tex_w, tex_h)
+        logo_base, _ = build_vyperdrive_boot_logo(tex_w, tex_h)
         sdl2.SDL_RenderSetLogicalSize(renderer, tex_w, tex_h)
-        sdl2.SDL_UpdateTexture(texture, None, logo_fb.ctypes.data_as(ctypes.c_void_p), tex_w * 3)
+        sdl2.SDL_UpdateTexture(texture, None, logo_base.ctypes.data_as(ctypes.c_void_p), tex_w * 3)
     
 
     running = True
@@ -1184,13 +1205,19 @@ def run_sdl2(rom_path: str | None = None) -> None:
     )
     _sync_overlay_hw()
 
+    logo_base: np.ndarray | None = None
+    logo_mask: np.ndarray | None = None
+    logo_diag_grid: np.ndarray | None = None
+
     if vdp is None:
         # TODO: resolve splash image path
         splash_path = Path(__file__).resolve().parents[2] / "images" / "snakebit.png"
         splash_bg = load_idle_splash(splash_path)
-        logo_fb, _ = build_vyperdrive_boot_logo(tex_w, tex_h, bg_fb=splash_bg)
+        logo_base, logo_mask = build_vyperdrive_boot_logo(tex_w, tex_h, bg_fb=splash_bg)
+        yy, xx = np.indices((tex_h, tex_w), dtype=np.float32)
+        logo_diag_grid = xx + yy * 0.85
         sdl2.SDL_RenderSetLogicalSize(renderer, tex_w, tex_h)
-        sdl2.SDL_UpdateTexture(texture, None, logo_fb.ctypes.data_as(ctypes.c_void_p), tex_w * 3)
+        sdl2.SDL_UpdateTexture(texture, None, logo_base.ctypes.data_as(ctypes.c_void_p), tex_w * 3)
 
     controller = None
     for idx in range(sdl2.SDL_NumJoysticks()):
@@ -1361,7 +1388,11 @@ def run_sdl2(rom_path: str | None = None) -> None:
             do_render = is_paused or is_rewinding or (behind <= frame_duration * 0.6) or (skipped_frames >= MAX_FRAME_SKIP)
             if do_render:
                 skipped_frames = 0
-                if not is_paused and vdp is not None:
+                if vdp is None and logo_base is not None and logo_mask is not None and logo_diag_grid is not None:
+                    w, h = tex_w, tex_h
+                    fb = render_boot_logo_frame(logo_base, logo_mask, logo_diag_grid, frame)
+                    sdl2.SDL_UpdateTexture(texture, None, fb.ctypes.data_as(ctypes.c_void_p), w * 3)
+                elif not is_paused and vdp is not None:
                     sh = vdp.regs.screen_height
                     sw = vdp.regs.screen_width
                     fb = np.ascontiguousarray(vdp.renderer.framebuffer[:sh, :sw])
