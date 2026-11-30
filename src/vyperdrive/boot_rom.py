@@ -99,7 +99,14 @@ def build_vyperdrive_boot_logo(width: int = 320, height: int = 224, bg_fb: np.nd
         b = int(24 + 42 * (highlight ** 1.6))
         fb[y, mask[y]] = (np.clip(r, 0, 255), np.clip(g, 0, 255), np.clip(b, 0, 255))
 
-    return np.ascontiguousarray(fb), mask
+    if bg_fb is not None:
+        # Include all non-black artwork pixels (viper scales, fangs, cartridge) in the sheen mask
+        fg_mask = bg_fb.max(axis=2) > 18
+        sheen_mask = (fg_mask & ~shadow) | mask
+    else:
+        sheen_mask = mask
+
+    return np.ascontiguousarray(fb), sheen_mask
 
 def render_boot_logo_frame(
     base_fb: np.ndarray, mask: np.ndarray, diag_grid: np.ndarray, frame: int
@@ -118,9 +125,11 @@ def render_boot_logo_frame(
         sheen = np.exp(-0.5 * (dist / band_width) ** 2)
         active = mask & (sheen > 0.02)
         if np.any(active):
+            base_px = out[active].astype(np.float32)
             # Bright steel-silver / warm-crimson metallic glint over the crimson lettering
-            boost = sheen[active, None] * np.array([150.0, 195.0, 200.0], dtype=np.float32)
-            out[active] = np.minimum(255.0, out[active].astype(np.float32) + boost).astype(np.uint8)
+            luma = np.clip(base_px.max(axis=1, keepdims=True) / 200.0, 0.25, 1.0)
+            boost = sheen[active, None] * luma * np.array([150.0, 195.0, 200.0], dtype=np.float32)
+            out[active] = np.minimum(255.0, base_px + boost).astype(np.uint8)
 
     return np.ascontiguousarray(out)
 
