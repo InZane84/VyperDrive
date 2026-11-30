@@ -421,9 +421,34 @@ def run_sdl2(rom_path: str) -> None:
     )
     tex_w, tex_h = 320, 224
     sdl2.SDL_SetHint(sdl2.SDL_HINT_RENDER_SCALE_QUALITY, b"linear")
+
+    def build_scanline_texture(renderer, height: int, opacity: int = 100):
+        # 2x vertical height so each native VDP line gets 1 clear row + 1 dark scanline row
+        scan_h = height * 2
+        pattern = np.zeros((scan_h, 1, 4), dtype=np.uint8)
+        pattern[1::2, 0, 3] = opacity  # Odd rows get semi-transparent black
+
+        # Use nearest scale quality so the horizontal scanline gaps stay sharp
+        sdl2.SDL_SetHint(sdl2.SDL_HINT_RENDER_SCALE_QUALITY, b"linear")
+        surface = sdl2.SDL_CreateRGBSurfaceWithFormatFrom(
+            pattern.ctypes.data_as(ctypes.c_void_p),
+            1,
+            scan_h,
+            32,
+            4,
+            sdl2.SDL_PIXELFORMAT_ABGR8888,
+        )
+        tex = sdl2.SDL_CreateTextureFromSurface(renderer, surface)
+        sdl2.SDL_FreeSurface(surface)
+        sdl2.SDL_SetTextureBlendMode(tex, sdl2.SDL_BLENDMODE_BLEND)
+        return tex
+
+
     texture = sdl2.SDL_CreateTexture(
         renderer, sdl2.SDL_PIXELFORMAT_RGB24, sdl2.SDL_TEXTUREACCESS_STREAMING, tex_w, tex_h
     )
+    scanline_text = build_scanline_texture(renderer, tex_h)
+    scanlines_enalbled = True
 
     running = True
     last_fps = 60.0
@@ -594,16 +619,20 @@ def run_sdl2(rom_path: str) -> None:
                     h, w, _ = fb.shape
                     if (w, h) != (tex_w, tex_h):
                         sdl2.SDL_DestroyTexture(texture)
+                        sdl2.SDL_DestroyTexture(scanline_text)
                         tex_w, tex_h = w, h
                         sdl2.SDL_SetHint(sdl2.SDL_HINT_RENDER_SCALE_QUALITY, b"linear")
                         texture = sdl2.SDL_CreateTexture(
                             renderer, sdl2.SDL_PIXELFORMAT_RGB24, sdl2.SDL_TEXTUREACCESS_STREAMING, tex_w, tex_h
                         )
+                        scanline_text = build_scanline_texture(renderer, tex_h)
                     sdl2.SDL_RenderSetLogicalSize(renderer, w, h)
                     sdl2.SDL_UpdateTexture(texture, None, fb.ctypes.data_as(ctypes.c_void_p), w * 3)
 
                 sdl2.SDL_RenderClear(renderer)
                 sdl2.SDL_RenderCopy(renderer, texture, None, None)
+                if scanlines_enalbled:
+                    sdl2.SDL_RenderCopy(renderer, scanline_text, None, None)
                 overlay.render(current_rom.name, last_fps)
                 sdl2.SDL_RenderPresent(renderer)
             else:
@@ -632,6 +661,7 @@ def run_sdl2(rom_path: str) -> None:
         if audio_dev > 0:
             sdl2.SDL_CloseAudioDevice(audio_dev)
         sdl2.SDL_DestroyTexture(texture)
+        sdl2.SDL_DestroyTexture(scanline_text)
         sdl2.SDL_DestroyRenderer(renderer)
         sdl2.SDL_DestroyWindow(window)
         sdl2.SDL_Quit()
