@@ -24,7 +24,10 @@ import ctypes
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Any
+import contextlib
+import io as py_io
+import traceback
 
 import numpy as np
 import sdl2
@@ -81,6 +84,14 @@ def format_key_sym(sym: int | None) -> str:
     raw = sdl2.SDL_GetKeyName(sym)
     return raw.decode("utf-8", errors="replace") if raw else f"Key {sym}"
 
+
+@dataclass
+class VideoSettings:
+    """Live video presentation settings toggled via the Video menu."""
+
+    scanlines: bool = False
+    scanline_alpha: int = 96
+    linear_filter: bool = False
 
 @dataclass
 class ControlBindings:
@@ -207,12 +218,23 @@ class SDL2ImGuiRenderer:
                 sdl2.SDLK_BACKSPACE: imgui.Key.backspace,
                 sdl2.SDLK_TAB: imgui.Key.tab,
                 sdl2.SDLK_RETURN: imgui.Key.enter,
+                sdl2.SDLK_KP_ENTER: imgui.Key.keypad_enter,
                 sdl2.SDLK_ESCAPE: imgui.Key.escape,
                 sdl2.SDLK_DELETE: imgui.Key.delete,
                 sdl2.SDLK_LEFT: imgui.Key.left_arrow,
                 sdl2.SDLK_RIGHT: imgui.Key.right_arrow,
                 sdl2.SDLK_UP: imgui.Key.up_arrow,
                 sdl2.SDLK_DOWN: imgui.Key.down_arrow,
+                sdl2.SDLK_HOME: imgui.Key.home,
+                sdl2.SDLK_END: imgui.Key.end,
+                sdl2.SDLK_PAGEUP: imgui.Key.page_up,
+                sdl2.SDLK_PAGEDOWN: imgui.Key.page_down,
+                sdl2.SDLK_a: imgui.Key.a,
+                sdl2.SDLK_c: imgui.Key.c,
+                sdl2.SDLK_v: imgui.Key.v,
+                sdl2.SDLK_x: imgui.Key.x,
+                sdl2.SDLK_y: imgui.Key.y,
+                sdl2.SDLK_z: imgui.Key.z,
             }
             if sym in key_lookup:
                 io.add_key_event(key_lookup[sym], down)
@@ -338,7 +360,8 @@ class VyperOverlay:
         on_load_rom: Callable[[Path], None],
         on_quit: Callable[[], None],
         on_save_state: Callable[[], None],
-        on_load_state: Callable[[], None]
+        on_load_state: Callable[[], None],
+        hw: dict[str, Any] | None = None,
     ) -> None:
         self.ui = SDL2ImGuiRenderer(window, renderer)
         self.rom_dir = rom_dir
@@ -354,10 +377,93 @@ class VyperOverlay:
         self.paused = False
         self.bindings = ControlBindings.load(self.CONFIG_PATH)
 
+        self.video = VideoSettings()
+
+        # Floating inspector window visibility (remain open even when top bar closes)
+        self.show_cpu_vdp: bool = False
+        self.show_mem_viewer: bool = False
+        self.show_py_console: bool = False
+
+        # Memory viewer state
+        self._mem_region: int = 0
+        self._mem_addr_input: str = "FF0000"
+        self._mem_base_addr: int = 0xFF0000
+
+        # Python hardware console state
+        self._py_input: str = ""
+        self._py_history: list[tuple[tuple[float, float, float, float], str]] = [
+            (
+                (0.55, 0.85, 1.0, 1.0),
+                "VyperDrive Hardware REPL ready. Locals: cpu, bus, vdp, wram, z80, psg, sram, peek8, poke8, peek16, poke16",
+            )
+        ]
+        self._py_cmd_log: list[str] = []
+        self._py_cmd_idx: int = -1
+        self._py_scroll_bottom: bool = False
+        self._py_ns: dict[str, Any] = {}
+
+        # Hardware references
+        self.hw: dict[str, Any] = {}
+        if hw:
+            self.set_hardware_context(hw)
+
         self.listening_for: tuple[str, int] | None = None
         self.sub_dirs: list[Path] = []
         self.rom_files: list[Path] = []
         self.refresh_rom_list()
+
+    def set_hardware_context(self, hw: dict[str, Any]) -> None:
+        """Binds live emulator components (cpu, bus, vdp, wram, z80, psg, sram) to the inspectors & REPL."""
+        self.hw.update(hw)
+        bus = self.hw.get("bus")
+        if "wram" not in self.hw and bus is not None and hasattr(bus, "wram"):
+            self.hw["wram"] = bus.wram
+        if "sram" not in self.hw and bus is not None and hasattr(bus, "sram"):
+            self.hw["sram"] = bus.sram
+        if "vdp" not in self.hw and bus is not None and hasattr(bus, "vdp"):
+            self.hw["vdp"] = bus.vdp
+        if "z80" not in self.hw and bus is not None and hasattr(bus, "z80"):
+            self.hw["z80"] = bus.z80
+        if "psg" not in self.hw and bus is not None and hasattr(bus, "psg"):
+            self.hw["psg"] = bus.psg
+
+        self._py_ns.update(self.hw)
+        self._py_ns["peek8"] = self._peek8
+        self._py_ns["poke8"] = self._poke8
+        self._py_ns["peek16"] = self._peek16
+        self._py_ns["poke16"] = self._poke16
+
+    def _peek8(self, addr: int) -> int:
+        bus = self.hw.get("bus")
+        if bus is not None and hasattr(bus, "read8"):
+            return int(bus.read8(addr & 0xFFFFFF)) & 0xFF
+        wram = self.hw.get("wram")
+        if wram is not None and 0xFF0000 <= (addr & 0xFFFFFF) <= 0xFFFFFF:
+            return int(wram[addr & 0xFFFF])
+        return 0
+
+    def _poke8(self, addr: int, val: int) -> None:
+        bus = self.hw.get("bus")
+        if bus is not None and hasattr(bus, "write8"):
+            bus.write8(addr & 0xFFFFFF, val & 0xFF)
+            return
+        wram = self.hw.get("wram")
+        if wram is not None and 0xFF0000 <= (addr & 0xFFFFFF) <= 0xFFFFFF:
+            wram[addr & 0xFFFF] = val & 0xFF
+
+    def _peek16(self, addr: int) -> int:
+        bus = self.hw.get("bus")
+        if bus is not None and hasattr(bus, "read16"):
+            return int(bus.read16(addr & 0xFFFFFF)) & 0xFFFF
+        return (self._peek8(addr) << 8) | self._peek8(addr + 1)
+
+    def _poke16(self, addr: int, val: int) -> None:
+        bus = self.hw.get("bus")
+        if bus is not None and hasattr(bus, "write16"):
+            bus.write16(addr & 0xFFFFFF, val & 0xFFFF)
+            return
+        self._poke8(addr, (val >> 8) & 0xFF)
+        self._poke8(addr + 1, val & 0xFF)
 
     def refresh_rom_list(self) -> None:
         exts = {".md", ".bin", ".gen", ".smd", ".sms", ".sg"}
@@ -377,6 +483,10 @@ class VyperOverlay:
         self.listening_for = None
         if self.visible:
             self.refresh_rom_list()
+
+    @property
+    def _has_open_windows(self) -> bool:
+        return self.show_cpu_vdp or self.show_mem_viewer or self.show_py_console
 
     def handle_event(self, event: sdl2.SDL_Event) -> bool:
         """Intercepts Esc toggle and active button-remapping capture. Returns True if consumed."""
@@ -408,11 +518,646 @@ class VyperOverlay:
                 self.listening_for = None
                 return True
 
-        if self.visible:
+        if self.visible or self._has_open_windows:
             return self.ui.process_event(event)
-        return False
 
-    def render(self, current_rom_name: str, fps: float, rewinding:bool = False) -> None:
+    def render(self, current_rom_name: str, fps: float, rewinding: bool = False) -> None:
+        if not self.visible and not rewinding and not self._has_open_windows:
+            return
+
+        self.ui.new_frame()
+
+        # Bottom-left rewind badge when rewinding without the main top menu open
+        if rewinding and not self.visible:
+            io = imgui.get_io()
+            imgui.set_next_window_pos(
+                (12.0, io.display_size.y - 12.0),
+                imgui.Cond_.always,
+                pivot=(0.0, 1.0),
+            )
+            imgui.set_next_window_bg_alpha(0.75)
+            flags = (
+                imgui.WindowFlags_.no_decoration
+                | imgui.WindowFlags_.always_auto_resize
+                | imgui.WindowFlags_.no_saved_settings
+                | imgui.WindowFlags_.no_focus_on_appearing
+                | imgui.WindowFlags_.no_nav
+                | imgui.WindowFlags_.no_inputs
+            )
+            if imgui.begin("##RewindBadge", None, flags):
+                imgui.text_colored((1.0, 0.78, 0.2, 1.0), "<< REWIND")
+            imgui.end()
+
+        # 1. Top Strip Bar (toggled via Esc)
+        if self.visible:
+            self._render_main_menu_bar(current_rom_name, fps)
+
+        # 2. Floating Hardware Inspector Windows (stay open & live even when top bar closes)
+        if self.show_cpu_vdp:
+            self._render_cpu_vdp_window()
+        if self.show_mem_viewer:
+            self._render_memory_viewer_window()
+        if self.show_py_console:
+            self._render_python_console_window()
+
+        self.ui.render()
+
+    def _render_main_menu_bar(self, current_rom_name: str, fps: float) -> None:
+        if imgui.begin_main_menu_bar():
+            # --- System Dropdown ---
+            if imgui.begin_menu("System"):
+                if imgui.menu_item("Resume (Esc)", "", False, True):
+                    self.visible = False
+                    self.listening_for = None
+                pause_label = "Unpause Emulation" if self.paused else "Pause Emulation"
+                if imgui.menu_item(pause_label, "", self.paused, True):
+                    self.paused = not self.paused
+                imgui.separator()
+                if imgui.menu_item("Hard Reset", "", False, True):
+                    self.on_reset()
+                    self.visible = False
+                imgui.separator()
+                if imgui.menu_item("Quit", "", False, True):
+                    self.on_quit()
+                imgui.end_menu()
+
+            # --- ROMs Dropdown ---
+            if imgui.begin_menu("ROMs"):
+                if imgui.button("Up (..)"):
+                    if self.rom_dir.parent != self.rom_dir:
+                        self.rom_dir = self.rom_dir.parent
+                        self.refresh_rom_list()
+                imgui.same_line()
+                if imgui.button("~/emu"):
+                    emu_root = Path.home() / "emu"
+                    if emu_root.is_dir():
+                        self.rom_dir = emu_root
+                        self.refresh_rom_list()
+                imgui.same_line()
+                if imgui.button("Home"):
+                    self.rom_dir = Path.home()
+                    self.refresh_rom_list()
+                imgui.same_line()
+                if imgui.button("Refresh"):
+                    self.refresh_rom_list()
+
+                imgui.text_disabled(f"Folder: {self.rom_dir}")
+                imgui.separator()
+
+                if not self.sub_dirs and not self.rom_files:
+                    imgui.text("No folders or .md / .bin / .gen / .sms ROMs here.")
+                else:
+                    if imgui.begin_child("RomMenuScroll", imgui.ImVec2(380.0, 280.0), True):
+                        for d in self.sub_dirs:
+                            clicked, _ = imgui.selectable(
+                                f"[DIR] {d.name}/",
+                                False,
+                                imgui.SelectableFlags_.dont_close_popups,
+                            )
+                            if clicked:
+                                self.rom_dir = d
+                                self.refresh_rom_list()
+                                break
+                        for rom_path in self.rom_files:
+                            is_current = rom_path.name == current_rom_name
+                            clicked, _ = imgui.selectable(rom_path.name, is_current)
+                            if clicked:
+                                self.on_load_rom(rom_path)
+                                self.visible = False
+                        imgui.end_child()
+                imgui.end_menu()
+
+            # --- Save States Dropdown ---
+            if imgui.begin_menu("Save States"):
+                imgui.text("Active Save Slot:")
+                imgui.same_line()
+                imgui.set_next_item_width(145.0)
+                changed, new_slot = imgui.combo(
+                    "##MenuStateSlot",
+                    self.state_slot,
+                    [f"Slot {i} (.ss{i})" for i in range(10)],
+                )
+                if changed:
+                    self.state_slot = new_slot
+                    self._state_status = ""
+
+                imgui.separator()
+                if imgui.menu_item(f"Save State to Slot {self.state_slot}", "F5", False, True):
+                    if self.on_save_state is not None:
+                        self.on_save_state(self.state_slot)
+                        self._state_status = f"Saved to Slot {self.state_slot} (.ss{self.state_slot})"
+
+                if imgui.menu_item(f"Load State from Slot {self.state_slot}", "F8", False, True):
+                    if self.on_load_state is not None:
+                        ok = self.on_load_state(self.state_slot)
+                        self._state_status = (
+                            f"Loaded Slot {self.state_slot} (.ss{self.state_slot})"
+                            if ok
+                            else f"Slot {self.state_slot} (.ss{self.state_slot}) is empty!"
+                        )
+
+                if self._state_status:
+                    imgui.separator()
+                    imgui.text_colored((0.4, 0.9, 0.5, 1.0), self._state_status)
+                imgui.end_menu()
+
+            # --- Controls Dropdown ---
+            if imgui.begin_menu("Controls"):
+                if self.listening_for is not None:
+                    mode, mask = self.listening_for
+                    btn_label = next(n for n, m in GENESIS_BUTTONS if m == mask)
+                    dev_label = "PS4 Controller button" if mode == "pad" else "Keyboard key"
+                    imgui.text_colored(
+                        (1.0, 0.85, 0.2, 1.0),
+                        f"Press any {dev_label} for Genesis [{btn_label}] (Esc to cancel)...",
+                    )
+                else:
+                    imgui.text("Click any binding button below to remap:")
+
+                imgui.separator()
+                if imgui.begin_table("BindMenuTable", 3, imgui.TableFlags_.borders_inner_h):
+                    imgui.table_setup_column("Genesis")
+                    imgui.table_setup_column("PS4 Controller")
+                    imgui.table_setup_column("Keyboard")
+                    imgui.table_headers_row()
+
+                    for name, mask in GENESIS_BUTTONS:
+                        imgui.table_next_row()
+                        imgui.table_next_column()
+                        imgui.text(name)
+
+                        imgui.table_next_column()
+                        pad_txt = format_pad_btn(self.bindings.pad_for_mask.get(mask))
+                        if imgui.button(f"{pad_txt}##pad_{mask}", (145.0, 0.0)):
+                            self.listening_for = ("pad", mask)
+
+                        imgui.table_next_column()
+                        key_txt = format_key_sym(self.bindings.key_for_mask.get(mask))
+                        if imgui.button(f"{key_txt}##key_{mask}", (125.0, 0.0)):
+                            self.listening_for = ("key", mask)
+
+                    imgui.end_table()
+
+                imgui.separator()
+                if imgui.button("Reset to Defaults"):
+                    self.bindings = ControlBindings()
+                    self.bindings.save(self.CONFIG_PATH)
+                    self.listening_for = None
+                imgui.end_menu()
+
+            # --- Video Dropdown ---
+            if imgui.begin_menu("Video"):
+                _, self.video.scanlines = imgui.menu_item(
+                    "CRT Scanlines", "", self.video.scanlines, True
+                )
+                if self.video.scanlines:
+                    imgui.set_next_item_width(150.0)
+                    _, self.video.scanline_alpha = imgui.slider_int(
+                        "Scanline Alpha", self.video.scanline_alpha, 16, 220
+                    )
+                _, self.video.linear_filter = imgui.menu_item(
+                    "Linear Texture Filter", "", self.video.linear_filter, True
+                )
+                imgui.end_menu()
+
+            # --- Debug Dropdown ---
+            if imgui.begin_menu("Debug"):
+                _, self.show_cpu_vdp = imgui.menu_item(
+                    "CPU / VDP & CRAM Inspector", "", self.show_cpu_vdp, True
+                )
+                _, self.show_mem_viewer = imgui.menu_item(
+                    "Memory Hex Viewer", "", self.show_mem_viewer, True
+                )
+                _, self.show_py_console = imgui.menu_item(
+                    "Python Hardware Console", "", self.show_py_console, True
+                )
+                imgui.end_menu()
+
+            # --- Right-aligned ROM Name & Live FPS ---
+            status_txt = f"{current_rom_name}  |  {fps:.0f} FPS"
+            text_w = imgui.calc_text_size(status_txt).x
+            avail_x = imgui.get_content_region_avail().x
+            if avail_x > text_w + 12.0:
+                imgui.set_cursor_pos_x(imgui.get_cursor_pos_x() + avail_x - text_w - 8.0)
+            imgui.text_colored((0.72, 0.88, 1.0, 1.0), status_txt)
+            imgui.end_main_menu_bar()
+
+    # -------------------------------------------------------------------------
+    # Floating Window 1: CPU / VDP & CRAM Inspector
+    # -------------------------------------------------------------------------
+    def _read_m68k_regs(self) -> dict[str, int] | None:
+        cpu = self.hw.get("cpu")
+        if cpu is None:
+            return None
+        regs: dict[str, int] = {}
+        try:
+            if hasattr(cpu, "get_registers") and callable(cpu.get_registers):
+                raw = cpu.get_registers()
+                if isinstance(raw, dict):
+                    return {str(k).upper(): int(v) for k, v in raw.items()}
+            if hasattr(cpu, "mu"):
+                from unicorn.m68k_const import (
+                    UC_M68K_REG_A0,
+                    UC_M68K_REG_D0,
+                    UC_M68K_REG_PC,
+                    UC_M68K_REG_SR,
+                )
+
+                mu = cpu.mu
+                for i in range(8):
+                    regs[f"D{i}"] = int(mu.reg_read(UC_M68K_REG_D0 + i)) & 0xFFFFFFFF
+                    regs[f"A{i}"] = int(mu.reg_read(UC_M68K_REG_A0 + i)) & 0xFFFFFFFF
+                regs["PC"] = int(mu.reg_read(UC_M68K_REG_PC)) & 0xFFFFFF
+                regs["SR"] = int(mu.reg_read(UC_M68K_REG_SR)) & 0xFFFF
+            for name in ("USP", "ISP"):
+                val = getattr(cpu, name.lower(), getattr(cpu, name, None))
+                if val is not None:
+                    regs[name] = int(val) & 0xFFFFFFFF
+        except Exception:
+            pass
+        return regs if regs else None
+
+    def _read_z80_regs(self) -> dict[str, int] | None:
+        z80 = self.hw.get("z80")
+        bus = self.hw.get("bus")
+        if z80 is None and bus is None:
+            return None
+        regs: dict[str, int] = {}
+        if z80 is not None:
+            for attr in ("pc", "sp", "af", "bc", "de", "hl", "ix", "iy"):
+                if hasattr(z80, attr):
+                    regs[attr.upper()] = int(getattr(z80, attr)) & 0xFFFF
+                elif hasattr(z80, attr.upper()):
+                    regs[attr.upper()] = int(getattr(z80, attr.upper())) & 0xFFFF
+        for src in (z80, bus):
+            if src is None:
+                continue
+            for bank_attr in ("bank", "z80_bank", "bank_addr", "rom_bank"):
+                if hasattr(src, bank_attr):
+                    regs["BANK"] = int(getattr(src, bank_attr)) & 0xFFFFFF
+                    break
+            for req_attr in ("bus_req", "z80_bus_req", "busreq", "bus_requested"):
+                if hasattr(src, req_attr):
+                    regs["BUSREQ"] = int(bool(getattr(src, req_attr)))
+                    break
+        return regs if regs else None
+
+    def _read_vdp_regs(self) -> list[int] | None:
+        vdp = self.hw.get("vdp")
+        if vdp is None:
+            return None
+        for attr in ("regs", "registers", "reg", "vdp_regs"):
+            val = getattr(vdp, attr, None)
+            if val is not None:
+                try:
+                    return [int(x) & 0xFF for x in list(val)[:24]]
+                except Exception:
+                    pass
+        return None
+
+    def _read_cram_words(self) -> list[int] | None:
+        vdp = self.hw.get("vdp")
+        if vdp is None:
+            return None
+        cram = getattr(vdp, "cram", None)
+        if cram is None:
+            return None
+        try:
+            if isinstance(cram, (bytes, bytearray, memoryview)):
+                b = bytes(cram)
+                count = min(64, len(b) // 2)
+                return [(b[i * 2] << 8) | b[i * 2 + 1] for i in range(count)]
+            if hasattr(cram, "dtype") and cram.dtype == np.uint16:
+                return [int(x) & 0x0EEE for x in cram.flatten()[:64]]
+            if hasattr(cram, "tobytes"):
+                b = cram.tobytes()
+                count = min(64, len(b) // 2)
+                return [(b[i * 2] << 8) | b[i * 2 + 1] for i in range(count)]
+            items = list(cram)
+            if len(items) >= 128:
+                return [
+                    ((int(items[i * 2]) & 0xFF) << 8) | (int(items[i * 2 + 1]) & 0xFF)
+                    for i in range(64)
+                ]
+            return [int(x) & 0x0EEE for x in items[:64]]
+        except Exception:
+            return None
+
+    def _render_cpu_vdp_window(self) -> None:
+        imgui.set_next_window_size((540.0, 520.0), imgui.Cond_.first_use_ever)
+        opened, self.show_cpu_vdp = imgui.begin("CPU / VDP & CRAM Inspector", self.show_cpu_vdp)
+        if opened:
+            # --- 68K Registers ---
+            if imgui.collapsing_header("Motorola 68000 Registers", imgui.TreeNodeFlags_.default_open):
+                m68k = self._read_m68k_regs()
+                if not m68k:
+                    imgui.text_disabled("68K CPU context unavailable.")
+                else:
+                    if imgui.begin_table("M68KTable", 4, imgui.TableFlags_.borders_inner_v):
+                        for i in range(8):
+                            imgui.table_next_row()
+                            imgui.table_next_column()
+                            imgui.text(f"D{i}: {m68k.get(f'D{i}', 0):08X}")
+                            imgui.table_next_column()
+                            imgui.text(f"A{i}: {m68k.get(f'A{i}', 0):08X}")
+                            imgui.table_next_column()
+                            if i == 0:
+                                imgui.text_colored(
+                                    (0.4, 0.95, 0.6, 1.0), f"PC: {m68k.get('PC', 0):06X}"
+                                )
+                            elif i == 1:
+                                sr = m68k.get("SR", 0)
+                                flags_str = (
+                                    f"{'T' if sr & 0x8000 else '-'}"
+                                    f"{'S' if sr & 0x2000 else '-'}"
+                                    f" I{(sr >> 8) & 7} "
+                                    f"{'X' if sr & 0x10 else '-'}"
+                                    f"{'N' if sr & 0x08 else '-'}"
+                                    f"{'Z' if sr & 0x04 else '-'}"
+                                    f"{'V' if sr & 0x02 else '-'}"
+                                    f"{'C' if sr & 0x01 else '-'}"
+                                )
+                                imgui.text(f"SR: {sr:04X} ({flags_str})")
+                            elif i == 2 and "USP" in m68k:
+                                imgui.text(f"USP: {m68k['USP']:08X}")
+                            elif i == 3 and "ISP" in m68k:
+                                imgui.text(f"ISP: {m68k['ISP']:08X}")
+                            imgui.table_next_column()
+                        imgui.end_table()
+
+            # --- Z80 Registers ---
+            if imgui.collapsing_header("Zilog Z80 Registers", imgui.TreeNodeFlags_.default_open):
+                z80 = self._read_z80_regs()
+                if not z80:
+                    imgui.text_disabled("Z80 context unavailable.")
+                else:
+                    if imgui.begin_table("Z80Table", 4):
+                        pairs = [
+                            ("PC", z80.get("PC", 0), 4),
+                            ("SP", z80.get("SP", 0), 4),
+                            ("AF", z80.get("AF", 0), 4),
+                            ("BC", z80.get("BC", 0), 4),
+                            ("DE", z80.get("DE", 0), 4),
+                            ("HL", z80.get("HL", 0), 4),
+                            ("BANK", z80.get("BANK", 0), 6),
+                            ("BUSREQ", z80.get("BUSREQ", 0), 1),
+                        ]
+                        for idx, (label, val, width) in enumerate(pairs):
+                            if idx % 4 == 0:
+                                imgui.table_next_row()
+                            imgui.table_next_column()
+                            imgui.text(f"{label}: {val:0{width}X}")
+                        imgui.end_table()
+
+            # --- VDP Registers ---
+            if imgui.collapsing_header("VDP Registers ($00-$17)", imgui.TreeNodeFlags_.default_open):
+                vregs = self._read_vdp_regs()
+                if not vregs:
+                    imgui.text_disabled("VDP register state unavailable.")
+                else:
+                    if imgui.begin_table("VDPRegTable", 6, imgui.TableFlags_.borders_inner_h):
+                        for i in range(len(vregs)):
+                            if i % 6 == 0:
+                                imgui.table_next_row()
+                            imgui.table_next_column()
+                            imgui.text(f"${i:02X}: {vregs[i]:02X}")
+                        imgui.end_table()
+
+            # --- CRAM 64-Color Palette ---
+            if imgui.collapsing_header("CRAM Live Palette (4x16)", imgui.TreeNodeFlags_.default_open):
+                cram = self._read_cram_words()
+                if not cram:
+                    imgui.text_disabled("CRAM palette unavailable.")
+                else:
+                    for pal in range(4):
+                        imgui.text(f"Pal {pal}:")
+                        imgui.same_line()
+                        for col_idx in range(16):
+                            idx = pal * 16 + col_idx
+                            word = cram[idx] if idx < len(cram) else 0
+                            # Genesis 9-bit BGR: 0000 BBB0 GGG0 RRR0
+                            r3 = (word >> 1) & 0x7
+                            g3 = (word >> 5) & 0x7
+                            b3 = (word >> 9) & 0x7
+                            r8 = (r3 * 255) // 7
+                            g8 = (g3 * 255) // 7
+                            b8 = (b3 * 255) // 7
+
+                            imgui.color_button(
+                                f"##cram_{idx}",
+                                (r8 / 255.0, g8 / 255.0, b8 / 255.0, 1.0),
+                                imgui.ColorEditFlags_.no_tooltip,
+                                (20.0, 20.0),
+                            )
+                            if imgui.is_item_hovered():
+                                imgui.set_tooltip(
+                                    f"CRAM[{idx}] (Pal {pal}, Color {col_idx})\n"
+                                    f"Raw Word: 0x{word:04X}\n"
+                                    f"RGB (8-bit): ({r8}, {g8}, {b8})  |  #{r8:02X}{g8:02X}{b8:02X}"
+                                )
+                            if col_idx < 15:
+                                imgui.same_line(0.0, 3.0)
+        imgui.end()
+
+    # -------------------------------------------------------------------------
+    # Floating Window 2: Live Memory Hex Viewer
+    # -------------------------------------------------------------------------
+    def _get_memory_slice(self, region: int, base: int, length: int) -> tuple[int, bytes]:
+        """Returns (clamped_base_addr, byte_slice) for the selected memory region."""
+        vdp = self.hw.get("vdp")
+        bus = self.hw.get("bus")
+        wram = self.hw.get("wram")
+        z80 = self.hw.get("z80")
+        sram = self.hw.get("sram")
+
+        # 0: 68K Work RAM ($FF0000 - $FFFFFF)
+        if region == 0:
+            addr = base if 0xFF0000 <= base <= 0xFFFFFF else (0xFF0000 | (base & 0xFFFF))
+            addr = min(0xFFFFFF - length + 1, max(0xFF0000, addr))
+            if wram is not None:
+                off = addr & 0xFFFF
+                raw = bytes(wram[off : off + length])
+                return addr, raw.ljust(length, b"\x00")
+            return addr, bytes(self._peek8(addr + i) for i in range(length))
+
+        # 1: VDP VRAM (64 KB)
+        if region == 1:
+            addr = min(0x10000 - length, max(0, base & 0xFFFF))
+            vram = getattr(vdp, "vram", None) if vdp is not None else None
+            if vram is not None:
+                b = vram.tobytes() if hasattr(vram, "tobytes") else bytes(vram)
+                return addr, b[addr : addr + length].ljust(length, b"\x00")
+            return addr, b"\x00" * length
+
+        # 2: Z80 RAM (8 KB)
+        if region == 2:
+            addr = min(0x2000 - length, max(0, base & 0x1FFF))
+            zram = None
+            for obj in (z80, bus):
+                if obj is None:
+                    continue
+                for attr in ("ram", "z80_ram", "memory"):
+                    if hasattr(obj, attr):
+                        zram = getattr(obj, attr)
+                        break
+                if zram is not None:
+                    break
+            if zram is not None:
+                b = zram.tobytes() if hasattr(zram, "tobytes") else bytes(zram)
+                return addr, b[addr : addr + length].ljust(length, b"\x00")
+            return addr, b"\x00" * length
+
+        # 3: Cart SRAM
+        addr = max(0, base)
+        if sram is not None:
+            b = sram.tobytes() if hasattr(sram, "tobytes") else bytes(sram)
+            if len(b) > 0:
+                addr = min(max(0, len(b) - length), addr)
+                return addr, b[addr : addr + length].ljust(length, b"\x00")
+        return addr, b"\x00" * length
+
+    def _render_memory_viewer_window(self) -> None:
+        imgui.set_next_window_size((610.0, 440.0), imgui.Cond_.first_use_ever)
+        opened, self.show_mem_viewer = imgui.begin("Memory Hex Viewer", self.show_mem_viewer)
+        if opened:
+            regions = ["68K Work RAM ($FF0000)", "VDP VRAM (64 KB)", "Z80 RAM (8 KB)", "Cart SRAM"]
+            imgui.set_next_item_width(210.0)
+            changed, new_reg = imgui.combo("##MemRegion", self._mem_region, regions)
+            if changed:
+                self._mem_region = new_reg
+                default_bases = [0xFF0000, 0x0000, 0x0000, 0x0000]
+                self._mem_base_addr = default_bases[new_reg]
+                self._mem_addr_input = f"{self._mem_base_addr:06X}"
+
+            imgui.same_line()
+            imgui.text("Addr ($):")
+            imgui.same_line()
+            imgui.set_next_item_width(100.0)
+            enter_pressed, self._mem_addr_input = imgui.input_text(
+                "##HexAddr",
+                self._mem_addr_input,
+                imgui.InputTextFlags_.chars_hexadecimal | imgui.InputTextFlags_.enter_returns_true,
+            )
+            imgui.same_line()
+            if imgui.button("Jump") or enter_pressed:
+                try:
+                    self._mem_base_addr = int(self._mem_addr_input.strip() or "0", 16)
+                except ValueError:
+                    pass
+
+            imgui.same_line()
+            if imgui.button("-256"):
+                self._mem_base_addr = max(0, self._mem_base_addr - 256)
+                self._mem_addr_input = f"{self._mem_base_addr:06X}"
+            imgui.same_line()
+            if imgui.button("+256"):
+                self._mem_base_addr += 256
+                self._mem_addr_input = f"{self._mem_base_addr:06X}"
+
+            imgui.separator()
+
+            rows = 16
+            bytes_per_row = 16
+            base_addr, data = self._get_memory_slice(
+                self._mem_region, self._mem_base_addr, rows * bytes_per_row
+            )
+
+            if imgui.begin_child("HexDumpScroll", imgui.ImVec2(0.0, 0.0), True):
+                for r in range(rows):
+                    row_off = r * bytes_per_row
+                    chunk = data[row_off : row_off + bytes_per_row]
+                    hex_left = " ".join(f"{b:02X}" for b in chunk[:8])
+                    hex_right = " ".join(f"{b:02X}" for b in chunk[8:])
+                    ascii_part = "".join(chr(b) if 32 <= b < 127 else "." for b in chunk)
+                    imgui.text(
+                        f"{base_addr + row_off:06X} | {hex_left:<23}  {hex_right:<23} | {ascii_part}"
+                    )
+                imgui.end_child()
+        imgui.end()
+
+    # -------------------------------------------------------------------------
+    # Floating Window 3: Interactive Python Hardware Console
+    # -------------------------------------------------------------------------
+    def _exec_python_cmd(self, code_str: str) -> None:
+        cmd = code_str.strip()
+        if not cmd:
+            return
+        self._py_cmd_log.append(cmd)
+        self._py_cmd_idx = -1
+        self._py_history.append(((0.95, 0.85, 0.35, 1.0), f">>> {cmd}"))
+
+        # Refresh live hardware references before execution
+        self.set_hardware_context({})
+
+        stdout_buf = py_io.StringIO()
+        try:
+            with contextlib.redirect_stdout(stdout_buf), contextlib.redirect_stderr(stdout_buf):
+                try:
+                    compiled = compile(cmd, "<vyper-repl>", "eval")
+                    result = eval(compiled, self._py_ns, self._py_ns)
+                    printed = stdout_buf.getvalue()
+                    if printed:
+                        for line in printed.rstrip().splitlines():
+                            self._py_history.append(((0.85, 0.9, 0.95, 1.0), line))
+                    if result is not None:
+                        self._py_history.append(((0.45, 0.95, 0.6, 1.0), repr(result)))
+                except SyntaxError:
+                    exec(compile(cmd, "<vyper-repl>", "exec"), self._py_ns, self._py_ns)
+                    printed = stdout_buf.getvalue()
+                    if printed:
+                        for line in printed.rstrip().splitlines():
+                            self._py_history.append(((0.85, 0.9, 0.95, 1.0), line))
+        except Exception:
+            err_lines = traceback.format_exc().strip().splitlines()
+            for line in err_lines[-3:]:
+                self._py_history.append(((1.0, 0.45, 0.45, 1.0), line))
+
+        if len(self._py_history) > 300:
+            self._py_history = self._py_history[-300:]
+        self._py_scroll_bottom = True
+
+    def _render_python_console_window(self) -> None:
+        imgui.set_next_window_size((620.0, 360.0), imgui.Cond_.first_use_ever)
+        opened, self.show_py_console = imgui.begin("Python Hardware Console", self.show_py_console)
+        if opened:
+            if imgui.button("Clear"):
+                self._py_history.clear()
+            imgui.same_line()
+            imgui.text_disabled("Vars: cpu, bus, vdp, wram, z80, psg, sram, peek8/16, poke8/16")
+            imgui.separator()
+
+            footer_h = imgui.get_frame_height_with_spacing() + 6.0
+            if imgui.begin_child("PyReplScroll", imgui.ImVec2(0.0, -footer_h), True):
+                for color, line in self._py_history:
+                    imgui.text_colored(color, line)
+                if self._py_scroll_bottom:
+                    imgui.set_scroll_here_y(1.0)
+                    self._py_scroll_bottom = False
+                imgui.end_child()
+
+            imgui.set_next_item_width(-65.0)
+            submitted, self._py_input = imgui.input_text(
+                "##PyReplInput",
+                self._py_input,
+                imgui.InputTextFlags_.enter_returns_true,
+            )
+            if submitted:
+                cmd = self._py_input
+                self._py_input = ""
+                self._exec_python_cmd(cmd)
+                imgui.set_keyboard_focus_here(-1)
+
+            imgui.same_line()
+            if imgui.button("Run", (56.0, 0.0)):
+                cmd = self._py_input
+                self._py_input = ""
+                self._exec_python_cmd(cmd)
+        imgui.end()
+
+    def shutdown(self) -> None:
+        self.ui.shutdown()
+
+    def old_popup_render(self, current_rom_name: str, fps: float, rewinding:bool = False) -> None:
         if not self.visible and not rewinding:
             return
 
@@ -438,6 +1183,19 @@ class VyperOverlay:
             if imgui.begin("##RewindBadge", None, flags):
                 imgui.text_colored((1.0, 0.78, 0.2, 1.0), "<< REWIND")
             imgui.end()
+
+            # 1. Top Strip Bar (toggled via Esc)
+        if self.visible:
+            self._render_main_menu_bar(current_rom_name, fps)
+
+        # 2. Floating Hardware Inspector Windows (stay open & live even when top bar closes)
+        if self.show_cpu_vdp:
+            self._render_cpu_vdp_window()
+        if self.show_mem_viewer:
+            self._render_memory_viewer_window()
+        if self.show_py_console:
+            self._render_python_console_window()
+
             self.ui.render()
             return
 

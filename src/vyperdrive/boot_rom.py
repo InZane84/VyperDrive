@@ -976,6 +976,21 @@ def run_sdl2(rom_path: str) -> None:
     running = True
     last_fps = 60.0
 
+    last_fps = 60.0
+
+    def _sync_overlay_hw() -> None:
+        overlay.set_hardware_context(
+            {
+                "cpu": cpu,
+                "bus": bus,
+                "vdp": vdp,
+                "z80": z80,
+                "psg": psg,
+                "wram": work_ram.ram if work_ram is not None else None,
+                "sram": sram.ram if sram is not None else None,
+            }
+        )
+
     def handle_reset() -> None:
         nonlocal rom, work_ram, io_ports, psg, vdp, z80, bus, mach, cpu, frame_renderer, sram, sys_ctrl
 
@@ -983,21 +998,21 @@ def run_sdl2(rom_path: str) -> None:
             sram.save()
         rewind_buffer.clear()
         rom, work_ram, io_ports, psg, vdp, z80, bus, mach, cpu, frame_renderer, sram, sys_ctrl = boot_machine(current_rom)
+        _sync_overlay_hw()
 
     def handle_load_rom(new_rom: Path) -> None:
         nonlocal current_rom, rom, work_ram, io_ports, psg, vdp, z80, bus, mach, cpu, frame_renderer, sram, sys_ctrl
         if sram is not None:
-            sram.save
+            sram.save()
         rewind_buffer.clear()
         current_rom = new_rom
-        #sdl2.SDL_SetWindowTitle(window, f"VyperDrive - {current_rom.name}".encode("utf-8"))
         sdl2.SDL_SetWindowTitle(window, b"VyperDrive - It'z InZane!")
         rom, work_ram, io_ports, psg, vdp, z80, bus, mach, cpu, frame_renderer, sram, sys_ctrl = boot_machine(current_rom)
+        _sync_overlay_hw()
 
     def handle_quit() -> None:
         nonlocal running
         running = False
-
 
     def handle_save_state(slot: int | None = None) -> None:
         if mach is None:
@@ -1034,8 +1049,18 @@ def run_sdl2(rom_path: str) -> None:
         on_load_rom=handle_load_rom,
         on_quit=handle_quit,
         on_save_state=handle_save_state,
-        on_load_state=handle_load_state
+        on_load_state=handle_load_state,
     )
+    _sync_overlay_hw()
+
+    controller = None
+    for idx in range(sdl2.SDL_NumJoysticks()):
+        if sdl2.SDL_IsGameController(idx):
+            controller = sdl2.SDL_GameControllerOpen(idx)
+            if controller:
+                name = sdl2.SDL_GameControllerName(controller).decode("utf-8", errors="replace")
+                print(f"Controller connected: {name}")
+                break
 
     controller = None
     for idx in range(sdl2.SDL_NumJoysticks()):
