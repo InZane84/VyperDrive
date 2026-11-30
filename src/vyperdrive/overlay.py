@@ -639,12 +639,12 @@ class VyperOverlay:
                 if not self.sub_dirs and not self.rom_files:
                     imgui.text("No folders or .md / .bin / .gen / .sms ROMs here.")
                 else:
-                    if imgui.begin_child("RomMenuScroll", imgui.ImVec2(380.0, 280.0), True):
+                    if imgui.begin_child("RomMenuScroll", imgui.ImVec2(380.0, 280.0), imgui.ChildFlags_.borders):
                         for d in self.sub_dirs:
                             clicked, _ = imgui.selectable(
                                 f"[DIR] {d.name}/",
                                 False,
-                                imgui.SelectableFlags_.dont_close_popups,
+                                imgui.SelectableFlags_.no_auto_close_popups,
                             )
                             if clicked:
                                 self.rom_dir = d
