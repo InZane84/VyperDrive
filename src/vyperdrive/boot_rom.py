@@ -117,9 +117,11 @@ def render_boot_logo_frame(
     span = float(w + h * 0.85)
 
     # Sweep across the full width over 90 frames (~1.5s), then pause briefly before repeating
-    cycle = frame % 150
-    if cycle < 90:
-        sweep_pos = -60.0 + (cycle / 90.0) * (span + 120.0)
+    sweep_frames = 165
+    pause_frames = 125
+    cycle = frame % (sweep_frames + pause_frames)
+    if cycle < sweep_frames:
+        sweep_pos = -60.0 + (cycle / float(sweep_frames)) * (span + 120.0)
         dist = np.abs(diag_grid - sweep_pos)
         band_width = max(12.0, w * 0.028)
         sheen = np.exp(-0.5 * (dist / band_width) ** 2)
