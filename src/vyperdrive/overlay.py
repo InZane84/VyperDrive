@@ -365,6 +365,7 @@ class VyperOverlay:
     ) -> None:
         self.ui = SDL2ImGuiRenderer(window, renderer)
         self.rom_dir = rom_dir
+        self.start_dir = Path.cwd()
         self.on_reset = on_reset
         self.on_load_rom = on_load_rom
         self.on_quit = on_quit
@@ -620,14 +621,14 @@ class VyperOverlay:
                         self.rom_dir = self.rom_dir.parent
                         self.refresh_rom_list()
                 imgui.same_line()
-                if imgui.button("~/emu"):
-                    emu_root = Path.home() / "emu"
-                    if emu_root.is_dir():
-                        self.rom_dir = emu_root
+                if imgui.button("CWD"):
+                    if self.start_dir.is_dir():
+                        self.rom_dir = self.start_dir
                         self.refresh_rom_list()
                 imgui.same_line()
                 if imgui.button("Home"):
-                    self.rom_dir = Path.home()
+                    if self.start_dir.is_dir():
+                        self.rom_dir = self.start_dir
                     self.refresh_rom_list()
                 imgui.same_line()
                 if imgui.button("Refresh"):

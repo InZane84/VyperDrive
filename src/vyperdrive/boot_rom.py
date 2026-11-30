@@ -852,8 +852,9 @@ def _load_emulator_state(
     print(f"[STATE] Loaded <- {state_path.name}")
     return True
 
-def run_sdl2(rom_path: str) -> None:
-    current_rom = Path(rom_path).expanduser().resolve()
+def run_sdl2(rom_path: str | None = None) -> None:
+    current_rom: Path | None = Path(rom_path).expanduser().resolve() if rom_path else None
+    default_rom_dir = current_rom.parent if current_rom is not None else Path.cwd()
 
     AUDIO_RATE = 48_000
     FRAME_SAMPLES = AUDIO_RATE // 60
@@ -917,7 +918,11 @@ def run_sdl2(rom_path: str) -> None:
         frame_renderer = VDPRenderer(vdp.vram, vdp.cram, vdp.vsram, vdp.regs)
         return rom, work_ram, io_ports, psg, vdp, z80, bus, mach, cpu, frame_renderer, sram, sys_ctrl
 
-    rom, work_ram, io_ports, psg, vdp, z80, bus, mach, cpu, frame_renderer, sram, sys_ctrl = boot_machine(current_rom)
+    if current_rom is not None:
+        rom, work_ram, io_ports, psg, vdp, z80, bus, mach, cpu, frame_renderer, sram, sys_ctrl = boot_machine(current_rom)
+    else:
+        rom = work_ram = io_ports = psg = vdp = z80 = bus = mach = cpu = frame_renderer = sram = sys_ctrl = None
+    
     print("Controls: Esc=Menu | PS4 Pad: Square=A, Cross=B, Circle=C, Options=Start")
 
     if sdl2.SDL_Init(sdl2.SDL_INIT_VIDEO | sdl2.SDL_INIT_AUDIO | sdl2.SDL_INIT_GAMECONTROLLER) != 0:
@@ -993,7 +998,8 @@ def run_sdl2(rom_path: str) -> None:
 
     def handle_reset() -> None:
         nonlocal rom, work_ram, io_ports, psg, vdp, z80, bus, mach, cpu, frame_renderer, sram, sys_ctrl
-
+        if current_rom is None:
+            return
         if sram is not None:
             sram.save()
         rewind_buffer.clear()
@@ -1015,7 +1021,7 @@ def run_sdl2(rom_path: str) -> None:
         running = False
 
     def handle_save_state(slot: int | None = None) -> None:
-        if mach is None:
+        if mach is None or current_rom is None:
             return
         s = overlay.state_slot if slot is None else slot
         save_emulator_state(
@@ -1024,7 +1030,7 @@ def run_sdl2(rom_path: str) -> None:
         )
 
     def handle_load_state(slot: int | None = None) -> bool:
-        if mach is None:
+        if mach is None or current_rom is None or vdp is None:
             return False
         s = overlay.state_slot if slot is None else slot
         ok = load_emulator_state(
@@ -1044,7 +1050,7 @@ def run_sdl2(rom_path: str) -> None:
     overlay = VyperOverlay(
         window=window,
         renderer=renderer,
-        rom_dir=current_rom.parent,
+        rom_dir=default_rom_dir,
         on_reset=handle_reset,
         on_load_rom=handle_load_rom,
         on_quit=handle_quit,
@@ -1147,14 +1153,15 @@ def run_sdl2(rom_path: str) -> None:
                         stick_mask = (stick_mask | 0x03) & ~(
                             0x01 if val < -DEADZONE else (0x02 if val > DEADZONE else 0)
                         )
-
+            
             pad_state = kb_mask & pad_mask & stick_mask
-            if mach is None:
-                z80.pad1_state = pad_state
-            else:
-                io_ports.pad1_state = pad_state
+            if vdp is not None:
+                if mach is None:
+                    z80.pad1_state = pad_state
+                else:
+                    io_ports.pad1_state = pad_state
 
-            is_paused = overlay.paused
+            is_paused = overlay.paused or (vdp is None)
             is_rewinding = (kb_rewind or pad_rewind) and not is_paused and (mach is not None)
 
             # --- 1. COMPUTE do_render BEFORE THE SCANLINE LOOP ---
@@ -1242,7 +1249,8 @@ def run_sdl2(rom_path: str) -> None:
                 sdl2.SDL_RenderCopy(renderer, texture, None, None)
                 if scanlines_enalbled:
                     sdl2.SDL_RenderCopy(renderer, scanline_text, None, None)
-                overlay.render(current_rom.name, last_fps, rewinding=is_rewinding)
+                rom_label = current_rom.name if current_rom is not None else "No ROM Loaded"
+                overlay.render(rom_label, last_fps, rewinding=is_rewinding)
                 sdl2.SDL_RenderPresent(renderer)
             else:
                 skipped_frames += 1
@@ -1255,9 +1263,10 @@ def run_sdl2(rom_path: str) -> None:
                 now = time.perf_counter()
                 last_fps = 60.0 / (now - window_start)
                 window_start = now
-                pc = cpu.pc if mach is None else cpu.r_pc()
-                disp = "ON" if vdp.regs.display_enable else "OFF"
-                print(f"Frame {frame:4d} ({last_fps:5.1f} FPS) | PC=0x{pc:06X} | Display={disp} ({w}x{h})")
+                if vdp is not None:
+                    pc = cpu.pc if mach is None else cpu.r_pc()
+                    disp = "ON" if vdp.regs.display_enable else "OFF"
+                    print(f"Frame {frame:4d} ({last_fps:5.1f} FPS) | PC=0x{pc:06X} | Display={disp} ({w}x{h})")
 
             next_frame_time += frame_duration
             rem = next_frame_time - time.perf_counter()
@@ -1282,12 +1291,13 @@ def run_sdl2(rom_path: str) -> None:
 
 
 if __name__ == "__main__":
-    if len(sys.argv) < 2:
-        print("Usage: python -m vyperdrive.boot_rom <path_to_rom.md> [--headless [frames]]")
-        sys.exit(1)
     if "--headless" in sys.argv:
         idx = sys.argv.index("--headless")
+        if idx < 2:
+            print("Usage: python -m vyperdrive.boot_rom <path_to_rom.md> --headless [frames]")
+            sys.exit(1)
         frames = int(sys.argv[idx + 1]) if len(sys.argv) > idx + 1 else 600
         run_headless(sys.argv[1], max_frames=frames)
     else:
-        run_sdl2(sys.argv[1])
+        rom_arg = sys.argv[1] if len(sys.argv) > 1 and not sys.argv[1].startswith("--") else None
+        run_sdl2(rom_arg)
