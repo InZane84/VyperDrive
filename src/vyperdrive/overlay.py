@@ -783,28 +783,37 @@ class VyperOverlay:
             return None
         regs: dict[str, int] = {}
         try:
-            if hasattr(cpu, "get_registers") and callable(cpu.get_registers):
-                raw = cpu.get_registers()
-                if isinstance(raw, dict):
-                    return {str(k).upper(): int(v) for k, v in raw.items()}
-            if hasattr(cpu, "mu"):
-                from unicorn.m68k_const import (
-                    UC_M68K_REG_A0,
-                    UC_M68K_REG_D0,
-                    UC_M68K_REG_PC,
-                    UC_M68K_REG_SR,
-                )
+            # machine68k.CPU (Musashi binding used by VyperDrive)
+            if hasattr(cpu, "r_pc") and callable(cpu.r_pc):
+                import machine68k
 
-                mu = cpu.mu
+                d_regs = [
+                    machine68k.Register.D0, machine68k.Register.D1,
+                    machine68k.Register.D2, machine68k.Register.D3,
+                    machine68k.Register.D4, machine68k.Register.D5,
+                    machine68k.Register.D6, machine68k.Register.D7,
+                ]
+                a_regs = [
+                    machine68k.Register.A0, machine68k.Register.A1,
+                    machine68k.Register.A2, machine68k.Register.A3,
+                    machine68k.Register.A4, machine68k.Register.A5,
+                    machine68k.Register.A6, machine68k.Register.A7,
+                ]
                 for i in range(8):
-                    regs[f"D{i}"] = int(mu.reg_read(UC_M68K_REG_D0 + i)) & 0xFFFFFFFF
-                    regs[f"A{i}"] = int(mu.reg_read(UC_M68K_REG_A0 + i)) & 0xFFFFFFFF
-                regs["PC"] = int(mu.reg_read(UC_M68K_REG_PC)) & 0xFFFFFF
-                regs["SR"] = int(mu.reg_read(UC_M68K_REG_SR)) & 0xFFFF
-            for name in ("USP", "ISP"):
-                val = getattr(cpu, name.lower(), getattr(cpu, name, None))
-                if val is not None:
-                    regs[name] = int(val) & 0xFFFFFFFF
+                    regs[f"D{i}"] = int(cpu.r_reg(d_regs[i])) & 0xFFFFFFFF
+                    regs[f"A{i}"] = int(cpu.r_reg(a_regs[i])) & 0xFFFFFFFF
+                regs["PC"] = int(cpu.r_pc()) & 0xFFFFFF
+                regs["SR"] = int(cpu.r_sr()) & 0xFFFF
+                regs["USP"] = int(cpu.r_usp()) & 0xFFFFFFFF
+                regs["ISP"] = int(cpu.r_isp()) & 0xFFFFFFFF
+                return regs
+
+            # Fallback for SMS Z80 CPU when running in SMS mode
+            if hasattr(cpu, "pc") and hasattr(cpu, "af"):
+                for attr in ("pc", "sp", "af", "bc", "de", "hl"):
+                    if hasattr(cpu, attr):
+                        regs[attr.upper()] = int(getattr(cpu, attr)) & 0xFFFF
+                return regs
         except Exception:
             pass
         return regs if regs else None
@@ -815,16 +824,18 @@ class VyperOverlay:
         if z80 is None and bus is None:
             return None
         regs: dict[str, int] = {}
-        if z80 is not None:
+        # GenesisSoundSystem wraps the Z80 core at z80.cpu
+        zcpu = getattr(z80, "cpu", z80)
+        if zcpu is not None:
             for attr in ("pc", "sp", "af", "bc", "de", "hl", "ix", "iy"):
-                if hasattr(z80, attr):
-                    regs[attr.upper()] = int(getattr(z80, attr)) & 0xFFFF
-                elif hasattr(z80, attr.upper()):
-                    regs[attr.upper()] = int(getattr(z80, attr.upper())) & 0xFFFF
-        for src in (z80, bus):
+                if hasattr(zcpu, attr):
+                    regs[attr.upper()] = int(getattr(zcpu, attr)) & 0xFFFF
+                elif hasattr(zcpu, attr.upper()):
+                    regs[attr.upper()] = int(getattr(zcpu, attr.upper())) & 0xFFFF
+        for src in (z80, zcpu, bus):
             if src is None:
                 continue
-            for bank_attr in ("bank", "z80_bank", "bank_addr", "rom_bank"):
+            for bank_attr in ("bank_reg", "bank", "z80_bank", "bank_addr", "rom_bank"):
                 if hasattr(src, bank_attr):
                     regs["BANK"] = int(getattr(src, bank_attr)) & 0xFFFFFF
                     break
@@ -838,34 +849,35 @@ class VyperOverlay:
         vdp = self.hw.get("vdp")
         if vdp is None:
             return None
-        for attr in ("regs", "registers", "reg", "vdp_regs"):
-            val = getattr(vdp, attr, None)
-            if val is not None:
-                try:
-                    return [int(x) & 0xFF for x in list(val)[:24]]
-                except Exception:
-                    pass
+        regs_obj = getattr(vdp, "regs", None)
+        if regs_obj is not None:
+            raw = getattr(regs_obj, "_regs", regs_obj)
+            try:
+                return [int(x) & 0xFF for x in list(raw)[:24]]
+            except Exception:
+                pass
         return None
 
     def _read_cram_words(self) -> list[int] | None:
         vdp = self.hw.get("vdp")
         if vdp is None:
             return None
-        cram = getattr(vdp, "cram", None)
-        if cram is None:
+        cram_obj = getattr(vdp, "cram", None)
+        if cram_obj is None:
             return None
+        raw = getattr(cram_obj, "buf", cram_obj)
         try:
-            if isinstance(cram, (bytes, bytearray, memoryview)):
-                b = bytes(cram)
+            if isinstance(raw, (bytes, bytearray, memoryview)):
+                b = bytes(raw)
                 count = min(64, len(b) // 2)
                 return [(b[i * 2] << 8) | b[i * 2 + 1] for i in range(count)]
-            if hasattr(cram, "dtype") and cram.dtype == np.uint16:
-                return [int(x) & 0x0EEE for x in cram.flatten()[:64]]
-            if hasattr(cram, "tobytes"):
-                b = cram.tobytes()
+            if hasattr(raw, "dtype") and raw.dtype == np.uint16:
+                return [int(x) & 0x0EEE for x in raw.flatten()[:64]]
+            if hasattr(raw, "tobytes"):
+                b = raw.tobytes()
                 count = min(64, len(b) // 2)
                 return [(b[i * 2] << 8) | b[i * 2 + 1] for i in range(count)]
-            items = list(cram)
+            items = list(raw)
             if len(items) >= 128:
                 return [
                     ((int(items[i * 2]) & 0xFF) << 8) | (int(items[i * 2 + 1]) & 0xFF)
