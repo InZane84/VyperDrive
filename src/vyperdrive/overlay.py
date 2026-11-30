@@ -655,7 +655,6 @@ class VyperOverlay:
                             clicked, _ = imgui.selectable(rom_path.name, is_current)
                             if clicked:
                                 self.on_load_rom(rom_path)
-                                self.visible = False
                         imgui.end_child()
                 imgui.end_menu()
 
@@ -1303,9 +1302,13 @@ class VyperOverlay:
                     if not self.sub_dirs and not self.rom_files:
                         imgui.text("No folders or .md / .bin / .gen ROMs here.")
                     else:
-                        if imgui.begin_child("RomScroll", imgui.ImVec2(0, 0), True):
+                        if imgui.begin_child("RomScroll", imgui.ImVec2(380.0, 280.0), True):
                             for d in self.sub_dirs:
-                                clicked, _ = imgui.selectable(f"[DIR] {d.name}/", False)
+                                clicked, _ = imgui.selectable(f"[DIR] {d.name}/"
+                                                              , False,
+                                                              imgui.SelectableFlags_.no_auto_close_popups,
+                                                              )
+
                                 if clicked:
                                     self.rom_dir = d
                                     self.refresh_rom_list()
@@ -1315,7 +1318,6 @@ class VyperOverlay:
                                 clicked, _ = imgui.selectable(rom_path.name, is_current)
                                 if clicked:
                                     self.on_load_rom(rom_path)
-                                    self.visible = False
                             imgui.end_child()
                     imgui.end_tab_item()
 
