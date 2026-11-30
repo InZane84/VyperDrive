@@ -81,45 +81,23 @@ def build_vyperdrive_boot_logo(width: int = 320, height: int = 224, bg_fb: np.nd
                     x0 = cx + c_idx * scale
                     mask[y0 : y0 + scale, x0 : x0 + scale] = True
 
-    # 1. Deep drop shadow
+    # 1. Deep obsidian-crimson drop shadow
     sh_off = max(2, scale // 2)
     shadow = np.zeros_like(mask)
     shadow[sh_off:, sh_off:] = mask[:-sh_off, :-sh_off]
-    fb[shadow] = (10, 6, 14)
+    fb[shadow] = (14, 4, 6)
 
-    # 2. Crisp white outer border
-    pad = max(1, scale // 3)
-    outline = np.zeros_like(mask)
-    for dy in range(-pad, pad + 1):
-        for dx in range(-pad, pad + 1):
-            if dy == 0 and dx == 0:
-                continue
-            y_src_start = max(0, -dy)
-            y_src_end = height - max(0, dy)
-            x_src_start = max(0, -dx)
-            x_src_end = width - max(0, dx)
-            outline[
-                y_src_start + dy : y_src_end + dy,
-                x_src_start + dx : x_src_end + dx,
-            ] |= mask[y_src_start:y_src_end, x_src_start:x_src_end]
-    fb[outline & ~mask] = (235, 242, 255)
+    
 
-    # 3. Classic Sega royal-blue -> bright-cyan vertical scanline fill
+    # 3. Armored crimson -> bright scarlet -> deep blood-red vertical scanline fill
     for row in range(char_h):
         y = start_y + row
         t = row / max(1, char_h - 1)
-        r = int(20 + 40 * (1.0 - t))
-        g = int(95 + 135 * (1.0 - abs(t - 0.25) * 1.4))
-        b = int(215 + 40 * (1.0 - t))
+        highlight = max(0.0, 1.0 - abs(t - 0.28) * 1.45)
+        r = int(145 + 110 * highlight)
+        g = int(16 + 46 * (highlight ** 1.6))
+        b = int(24 + 42 * (highlight ** 1.6))
         fb[y, mask[y]] = (np.clip(r, 0, 255), np.clip(g, 0, 255), np.clip(b, 0, 255))
-
-    # 4. Crimson & venom-green accent stripes
-    bar_y = min(height - 6, start_y + char_h + max(4, scale))
-    bar_h = max(2, scale // 2)
-    fb[bar_y : bar_y + bar_h, start_x : start_x + total_w] = (200, 24, 42)
-    inset = char_w
-    if total_w > inset * 2:
-        fb[bar_y + bar_h + 1 : bar_y + bar_h * 2 + 1, start_x + inset : start_x + total_w - inset] = (50, 220, 95)
 
     return np.ascontiguousarray(fb), mask
 
