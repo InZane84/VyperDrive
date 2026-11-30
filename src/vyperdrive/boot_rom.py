@@ -37,6 +37,93 @@ from vyperdrive.overlay import VyperOverlay
 from vyperdrive.sms import SMSSystem
 # uv run python -m vyperdrive.boot_rom ~/emu/Columns\ 3\ \(U\).md
 
+def build_vyperdrive_boot_logo(width: int = 320, height: int = 224, bg_fb: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
+    """Composites a procedural 16-bit Sega-style VYPERDRIVE logo onto bg_fb (or a dark gradient)."""    
+    if bg_fb is not None:
+        fb = bg_fb.copy()
+        height, width, _ = fb.shape
+    else:
+        fb = np.zeros((height, width, 3), dtype=np.uint8)
+        # Subtle dark obsidian-crimson vertical background gradient
+        y_grad = np.linspace(0, 1, height, dtype=np.float32)[:, None]
+        fb[:, :, 0] = (8 + 18 * (y_grad ** 1.8)).astype(np.uint8)
+        fb[:, :, 1] = (6 + 4 * y_grad).astype(np.uint8)
+        fb[:, :, 2] = (14 + 14 * (1.0 - y_grad)).astype(np.uint8)
+
+    glyphs: dict[str, list[str]] = {
+        "V": ["10001", "10001", "10001", "10001", "10001", "01010", "00100"],
+        "Y": ["10001", "10001", "01010", "00100", "00100", "00100", "00100"],
+        "P": ["11110", "10001", "10001", "11110", "10000", "10000", "10000"],
+        "E": ["11111", "10000", "10000", "11110", "10000", "10000", "11111"],
+        "R": ["11110", "10001", "10001", "11110", "10100", "10010", "10001"],
+        "D": ["11100", "10010", "10001", "10001", "10001", "10010", "11100"],
+        "I": ["11111", "00100", "00100", "00100", "00100", "00100", "11111"],
+    }
+
+    text = "VYPERDRIVE"
+    scale = max(2, width // 80)
+    char_w, char_h = 5 * scale, 7 * scale
+    spacing = max(2, scale)
+    total_w = len(text) * char_w + (len(text) - 1) * spacing
+
+    start_x = (width - total_w) // 2
+    bottom_margin = max(28, height // 10)
+    start_y = max(10, height - char_h - bottom_margin)
+
+    mask = np.zeros((height, width), dtype=bool)
+    for idx, ch in enumerate(text):
+        rows = glyphs[ch]
+        cx = start_x + idx * (char_w + spacing)
+        for r_idx, row_str in enumerate(rows):
+            for c_idx, bit in enumerate(row_str):
+                if bit == "1":
+                    y0 = start_y + r_idx * scale
+                    x0 = cx + c_idx * scale
+                    mask[y0 : y0 + scale, x0 : x0 + scale] = True
+
+    # 1. Deep drop shadow
+    sh_off = max(2, scale // 2)
+    shadow = np.zeros_like(mask)
+    shadow[sh_off:, sh_off:] = mask[:-sh_off, :-sh_off]
+    fb[shadow] = (10, 6, 14)
+
+    # 2. Crisp white outer border
+    pad = max(1, scale // 3)
+    outline = np.zeros_like(mask)
+    for dy in range(-pad, pad + 1):
+        for dx in range(-pad, pad + 1):
+            if dy == 0 and dx == 0:
+                continue
+            y_src_start = max(0, -dy)
+            y_src_end = height - max(0, dy)
+            x_src_start = max(0, -dx)
+            x_src_end = width - max(0, dx)
+            outline[
+                y_src_start + dy : y_src_end + dy,
+                x_src_start + dx : x_src_end + dx,
+            ] |= mask[y_src_start:y_src_end, x_src_start:x_src_end]
+    fb[outline & ~mask] = (235, 242, 255)
+
+    # 3. Classic Sega royal-blue -> bright-cyan vertical scanline fill
+    for row in range(char_h):
+        y = start_y + row
+        t = row / max(1, char_h - 1)
+        r = int(20 + 40 * (1.0 - t))
+        g = int(95 + 135 * (1.0 - abs(t - 0.25) * 1.4))
+        b = int(215 + 40 * (1.0 - t))
+        fb[y, mask[y]] = (np.clip(r, 0, 255), np.clip(g, 0, 255), np.clip(b, 0, 255))
+
+    # 4. Crimson & venom-green accent stripes
+    bar_y = min(height - 6, start_y + char_h + max(4, scale))
+    bar_h = max(2, scale // 2)
+    fb[bar_y : bar_y + bar_h, start_x : start_x + total_w] = (200, 24, 42)
+    inset = char_w
+    if total_w > inset * 2:
+        fb[bar_y + bar_h + 1 : bar_y + bar_h * 2 + 1, start_x + inset : start_x + total_w - inset] = (50, 220, 95)
+
+    return np.ascontiguousarray(fb), mask
+
+
 
 # ---------------------------------------------------------------------------
 # 1. Lightweight BusDevice wrappers for GenesisBus
@@ -978,13 +1065,19 @@ def run_sdl2(rom_path: str | None = None) -> None:
     scanline_text = build_scanline_texture(renderer, tex_h)
     scanlines_enalbled = True
 
+    if vdp is None:
+        logo_fb, _ = build_vyperdrive_boot_logo(tex_w, tex_h)
+        sdl2.SDL_RenderSetLogicalSize(renderer, tex_w, tex_h)
+        sdl2.SDL_UpdateTexture(texture, None, logo_fb.ctypes.data_as(ctypes.c_void_p), tex_w * 3)
+    
+
     running = True
     last_fps = 60.0
 
     last_fps = 60.0
 
     # load splash
-    def load_idle_splash(img_path: Path) -> None:
+    def load_idle_splash(img_path: Path) -> np.ndarray | None:
         nonlocal texture, scanline_text, tex_w, tex_h
         print(f"[SPLASH] Attempting load: {img_path} (exists={img_path.exists()})")
         if not img_path.exists():
@@ -996,13 +1089,13 @@ def run_sdl2(rom_path: str | None = None) -> None:
             if not raw_surf:
                 err = sdlimage.IMG_GetError().decode("utf-8", errors="replace")
                 print(f"[SPLASH] IMG_Load failed for {img_path}: {err}")
-                return
+                return None
 
             rgb_surf = sdl2.SDL_ConvertSurfaceFormat(raw_surf, sdl2.SDL_PIXELFORMAT_RGB24, 0)
             sdl2.SDL_FreeSurface(raw_surf)
             if not rgb_surf:
                 print(f"[SPLASH] SDL_ConvertSurfaceFormat failed for {img_path}")
-                return
+                return None
 
             try:
                 sw = int(rgb_surf.contents.w)
@@ -1022,16 +1115,20 @@ def run_sdl2(rom_path: str | None = None) -> None:
                         tex_h,
                     )
                     scanline_text = build_scanline_texture(
-                        renderer, tex_h, overlay.video.scanline_alpha
+                        renderer, tex_h
                     )
 
-                sdl2.SDL_RenderSetLogicalSize(renderer, sw, sh)
-                sdl2.SDL_UpdateTexture(texture, None, pixels, pitch)
+                arr = np.empty((sh, pitch), dtype=np.uint8)
+                ctypes.memmove(arr.ctypes.data, pixels, sh * pitch)
                 print(f"[SPLASH] Loaded {img_path} ({sw}x{sh})")
+                return np.ascontiguousarray(arr[:, : sw * 3].reshape((sh, sw, 3)))
             finally:
                 sdl2.SDL_FreeSurface(rgb_surf)
         except Exception as exc:
             print(f"[SPLASH] Could not load {img_path}: {exc}")
+            return None
+
+ 
 
     def _sync_overlay_hw() -> None:
         overlay.set_hardware_context(
@@ -1112,7 +1209,10 @@ def run_sdl2(rom_path: str | None = None) -> None:
     if vdp is None:
         # TODO: resolve splash image path
         splash_path = Path(__file__).resolve().parents[2] / "images" / "snakebit.png"
-        load_idle_splash(splash_path)
+        splash_bg = load_idle_splash(splash_path)
+        logo_fb, _ = build_vyperdrive_boot_logo(tex_w, tex_h, bg_fb=splash_bg)
+        sdl2.SDL_RenderSetLogicalSize(renderer, tex_w, tex_h)
+        sdl2.SDL_UpdateTexture(texture, None, logo_fb.ctypes.data_as(ctypes.c_void_p), tex_w * 3)
 
     controller = None
     for idx in range(sdl2.SDL_NumJoysticks()):
