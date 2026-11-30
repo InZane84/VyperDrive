@@ -21,6 +21,7 @@ import time
 from pathlib import Path
 import pickle
 import zlib
+from collections import deque
 
 import machine68k
 import numpy as np
@@ -412,8 +413,240 @@ _M68K_REGS = [
     machine68k.Register.A4, machine68k.Register.A5, machine68k.Register.A6, machine68k.Register.A7,
 ]
 
+def serialize_state(
+    rom: ROMDevice,
+    work_ram: WorkRAMDevice,
+    sram: SRAMDevice | None,
+    io_ports: IOPortsDevice,
+    vdp: VDPDevice,
+    psg: SN76489,
+    z80_sys: GenesisSoundSystem,
+    sys_ctrl: SysCtrlDevice,
+    cpu: machine68k.CPU,
+    compress_level: int = 3,
+) -> bytes:
+    zcpu = z80_sys.cpu
+    state = {
+        "version": 1,
+        "rom_banks": list(rom.banks),
+        "wram": bytes(work_ram.ram),
+        "sram": {
+            "ram": bytes(sram.ram),
+            "enabled": sram.enabled,
+            "write_protect": sram.write_protect,
+        } if sram is not None else None,
+        "io": {
+            "pad1_state": io_ports.pad1_state,
+            "pad1_th": io_ports.pad1_th,
+        },
+        "sys_ctrl": {
+            "tmss": bytes(sys_ctrl.tmss),
+        },
+        "m68k": {
+            "regs": [cpu.r_reg(r) for r in _M68K_REGS],
+            "pc": cpu.r_pc(),
+            "sr": cpu.r_sr(),
+            "usp": cpu.r_usp(),
+            "isp": cpu.r_isp(),
+            "saved_isp": _cpu_saved_isp.get(id(cpu), 0xFFFFFC00),
+        },
+        "vdp": {
+            "vram": bytes(vdp.vram.buf),
+            "cram": bytes(vdp.cram.buf),
+            "vsram": bytes(vdp.vsram.buf),
+            "regs": bytes(vdp.regs._regs),
+            "status": vdp.status._raw,
+            "cmd": vdp.cmd._raw,
+            "pending_second_word": vdp.pending_second_word,
+            "pending_dma_fill": vdp.pending_dma_fill,
+            "pending_vint": vdp.pending_vint,
+            "target": vdp.target,
+            "addr": vdp.addr,
+            "scanline": vdp.scanline,
+            "h_counter": vdp.h_counter,
+            "hint_counter": vdp._hint_counter,
+        },
+        "psg": {
+            "tone_regs": list(psg.tone_regs),
+            "noise_reg": psg.noise_reg,
+            "vol_regs": list(psg.vol_regs),
+            "latched_chan": psg._latched_chan,
+            "latched_is_vol": psg._latched_is_vol,
+            "tone_phase": list(psg._tone_phase),
+            "noise_phase": psg._noise_phase,
+            "lfsr": psg._lfsr,
+        },
+        "z80": {
+            "ram": bytes(z80_sys.z80_ram),
+            "bus_req": z80_sys.bus_req,
+            "reset": z80_sys.reset,
+            "int_pending": z80_sys._z80_int_pending,
+            "bank_reg": z80_sys.bank_reg,
+            "ym_addr0": z80_sys._ym_addr0,
+            "timer_a_val": z80_sys._timer_a_val,
+            "timer_b_val": z80_sys._timer_b_val,
+            "timer_ctrl": z80_sys._timer_ctrl,
+            "timer_a_cnt": z80_sys._timer_a_cnt,
+            "timer_b_cnt": z80_sys._timer_b_cnt,
+            "timer_status": z80_sys._timer_status,
+            "pc": zcpu.pc,
+            "sp": zcpu.sp,
+            "af": zcpu.af,
+            "bc": zcpu.bc,
+            "de": zcpu.de,
+            "hl": zcpu.hl,
+            "af_alt": getattr(zcpu, "af_", 0),
+            "bc_alt": getattr(zcpu, "bc_", 0),
+            "de_alt": getattr(zcpu, "de_", 0),
+            "hl_alt": getattr(zcpu, "hl_", 0),
+            "ix": zcpu.ix,
+            "iy": zcpu.iy,
+            "iff1": zcpu.iff1,
+            "iff2": zcpu.iff2,
+            "halted": zcpu.halted,
+        },
+    }
+    return zlib.compress(pickle.dumps(state, protocol=pickle.HIGHEST_PROTOCOL), level=compress_level)
+
+
+def deserialize_state(
+    blob: bytes,
+    rom: ROMDevice,
+    work_ram: WorkRAMDevice,
+    sram: SRAMDevice | None,
+    io_ports: IOPortsDevice,
+    vdp: VDPDevice,
+    psg: SN76489,
+    z80_sys: GenesisSoundSystem,
+    sys_ctrl: SysCtrlDevice,
+    cpu: machine68k.CPU,
+) -> None:
+    state = pickle.loads(zlib.decompress(blob))
+
+    rom.banks[:] = state["rom_banks"]
+    work_ram.ram[:] = state["wram"]
+
+    if sram is not None and state["sram"] is not None:
+        sram.ram[:] = state["sram"]["ram"]
+        sram.enabled = state["sram"]["enabled"]
+        sram.write_protect = state["sram"]["write_protect"]
+        sram.dirty = True
+
+    io_ports.pad1_state = state["io"]["pad1_state"]
+    io_ports.pad1_th = state["io"]["pad1_th"]
+    sys_ctrl.tmss[:] = state["sys_ctrl"]["tmss"]
+
+    m = state["m68k"]
+    for reg_enum, val in zip(_M68K_REGS, m["regs"]):
+        cpu.w_reg(reg_enum, val)
+    cpu.w_sr(m["sr"])
+    cpu.w_usp(m["usp"])
+    cpu.w_isp(m["isp"])
+    cpu.w_sp(m["isp"] if (m["sr"] & 0x2000) else m["usp"])
+    cpu.w_pc(m["pc"])
+    _cpu_saved_isp[id(cpu)] = m["saved_isp"]
+
+    v = state["vdp"]
+    vdp.vram.buf[:] = v["vram"]
+    vdp.cram.buf[:] = v["cram"]
+    vdp.vsram.buf[:] = v["vsram"]
+    vdp.regs._regs[:] = v["regs"]
+    vdp.cram.dirty = True
+    vdp.status._raw = v["status"]
+    vdp.cmd._raw = v["cmd"]
+    vdp.pending_second_word = v["pending_second_word"]
+    vdp.pending_dma_fill = v["pending_dma_fill"]
+    vdp.pending_vint = v["pending_vint"]
+    vdp.target = v["target"]
+    vdp.addr = v["addr"]
+    vdp.scanline = v["scanline"]
+    vdp.h_counter = v["h_counter"]
+    vdp._hint_counter = v["hint_counter"]
+
+    p = state["psg"]
+    psg.tone_regs[:] = p["tone_regs"]
+    psg.noise_reg = p["noise_reg"]
+    psg.vol_regs[:] = p["vol_regs"]
+    psg._latched_chan = p["latched_chan"]
+    psg._latched_is_vol = p["latched_is_vol"]
+    psg._tone_phase[:] = p["tone_phase"]
+    psg._noise_phase = p["noise_phase"]
+    psg._lfsr = p["lfsr"]
+    psg._events.clear()
+
+    z = state["z80"]
+    z80_sys.z80_ram[:] = z["ram"]
+    z80_sys.bus_req = z["bus_req"]
+    z80_sys.reset = z["reset"]
+    z80_sys._z80_int_pending = z["int_pending"]
+    z80_sys.bank_reg = z["bank_reg"]
+    z80_sys._ym_addr0 = z["ym_addr0"]
+    z80_sys._timer_a_val = z["timer_a_val"]
+    z80_sys._timer_b_val = z["timer_b_val"]
+    z80_sys._timer_ctrl = z["timer_ctrl"]
+    z80_sys._timer_a_cnt = z["timer_a_cnt"]
+    z80_sys._timer_b_cnt = z["timer_b_cnt"]
+    z80_sys._timer_status = z["timer_status"]
+    z80_sys._frame_chunks.clear()
+
+    zcpu = z80_sys.cpu
+    zcpu.pc = z["pc"]
+    zcpu.sp = z["sp"]
+    zcpu.af = z["af"]
+    zcpu.bc = z["bc"]
+    zcpu.de = z["de"]
+    zcpu.hl = z["hl"]
+    for attr_base, key in (("af", "af_alt"), ("bc", "bc_alt"), ("de", "de_alt"), ("hl", "hl_alt")):
+        if hasattr(zcpu, f"{attr_base}_"):
+            setattr(zcpu, f"{attr_base}_", z[key])
+    zcpu.ix = z["ix"]
+    zcpu.iy = z["iy"]
+    zcpu.iff1 = z["iff1"]
+    zcpu.iff2 = z["iff2"]
+    zcpu.halted = z["halted"]
+
 
 def save_emulator_state(
+    state_path: Path,
+    rom: ROMDevice,
+    work_ram: WorkRAMDevice,
+    sram: SRAMDevice | None,
+    io_ports: IOPortsDevice,
+    vdp: VDPDevice,
+    psg: SN76489,
+    z80_sys: GenesisSoundSystem,
+    sys_ctrl: SysCtrlDevice,
+    cpu: machine68k.CPU,
+) -> None:
+    compressed = serialize_state(
+        rom, work_ram, sram, io_ports, vdp, psg, z80_sys, sys_ctrl, cpu, compress_level=3
+    )
+    state_path.write_bytes(compressed)
+    print(f"[STATE] Saved -> {state_path.name} ({len(compressed)} bytes)")
+
+
+def load_emulator_state(
+    state_path: Path,
+    rom: ROMDevice,
+    work_ram: WorkRAMDevice,
+    sram: SRAMDevice | None,
+    io_ports: IOPortsDevice,
+    vdp: VDPDevice,
+    psg: SN76489,
+    z80_sys: GenesisSoundSystem,
+    sys_ctrl: SysCtrlDevice,
+    cpu: machine68k.CPU,
+) -> bool:
+    if not state_path.exists():
+        print(f"[STATE] No save state found: {state_path.name}")
+        return False
+    deserialize_state(
+        state_path.read_bytes(), rom, work_ram, sram, io_ports, vdp, psg, z80_sys, sys_ctrl, cpu
+    )
+    print(f"[STATE] Loaded <- {state_path.name}")
+    return True
+
+def _save_emulator_state(
     state_path: Path,
     rom: ROMDevice,
     work_ram: WorkRAMDevice,
@@ -511,7 +744,7 @@ def save_emulator_state(
     print(f"[STATE] Saved -> {state_path.name} ({len(compressed)} bytes)")
 
 
-def load_emulator_state(
+def _load_emulator_state(
     state_path: Path,
     rom: ROMDevice,
     work_ram: WorkRAMDevice,
@@ -748,14 +981,14 @@ def run_sdl2(rom_path: str) -> None:
 
         if sram is not None:
             sram.save()
-        
+        rewind_buffer.clear()
         rom, work_ram, io_ports, psg, vdp, z80, bus, mach, cpu, frame_renderer, sram, sys_ctrl = boot_machine(current_rom)
 
     def handle_load_rom(new_rom: Path) -> None:
         nonlocal current_rom, rom, work_ram, io_ports, psg, vdp, z80, bus, mach, cpu, frame_renderer, sram, sys_ctrl
         if sram is not None:
             sram.save
-        
+        rewind_buffer.clear()
         current_rom = new_rom
         #sdl2.SDL_SetWindowTitle(window, f"VyperDrive - {current_rom.name}".encode("utf-8"))
         sdl2.SDL_SetWindowTitle(window, b"VyperDrive - It'z InZane!")
@@ -784,6 +1017,7 @@ def run_sdl2(rom_path: str) -> None:
             rom, work_ram, sram, io_ports, vdp, psg, z80, sys_ctrl, cpu,
         )
         if ok:
+            rewind_buffer.clear()
             for line in range(vdp.regs.screen_height):
                 vdp.renderer.render_scanline(line)
             sh = vdp.regs.screen_height
@@ -827,6 +1061,10 @@ def run_sdl2(rom_path: str) -> None:
     MAX_FRAME_SKIP = 1
     w, h = tex_w, tex_h
 
+    rewind_buffer: deque[bytes] = deque(maxlen=90)
+    kb_rewind = False
+    pad_rewind = False
+
     try:
         while running:
             while sdl2.SDL_PollEvent(ctypes.byref(event)) != 0:
@@ -844,10 +1082,14 @@ def run_sdl2(rom_path: str) -> None:
                     sym = event.key.keysym.sym
                     if sym in key_map:
                         kb_mask &= ~key_map[sym]
+                    elif sym == sdl2.SDLK_BACKSPACE:
+                        kb_rewind = True
                 elif event.type == sdl2.SDL_KEYUP:
                     sym = event.key.keysym.sym
                     if sym in key_map:
                         kb_mask |= key_map[sym]
+                    elif sym == sdl2.SDLK_BACKSPACE:
+                        kb_rewind = False
                 elif event.type == sdl2.SDL_CONTROLLERDEVICEADDED and controller is None:
                     controller = sdl2.SDL_GameControllerOpen(event.cdevice.which)
                     if controller:
@@ -888,13 +1130,22 @@ def run_sdl2(rom_path: str) -> None:
                 io_ports.pad1_state = pad_state
 
             is_paused = overlay.visible or overlay.paused
+            is_rewinding = (kb_rewind or pad_rewind) and not is_paused and (mach is not None)
 
             # --- 1. COMPUTE do_render BEFORE THE SCANLINE LOOP ---
             behind = time.perf_counter() - next_frame_time
-            do_render = is_paused or (behind <= frame_duration * 0.6) or (skipped_frames >= MAX_FRAME_SKIP)
+            do_render = is_paused or is_rewinding or (behind <= frame_duration * 0.6) or (skipped_frames >= MAX_FRAME_SKIP)
 
             if not is_paused:
-                if mach is None:
+                if is_rewinding:
+                    if rewind_buffer and frame % 2 == 0:
+                        deserialize_state(
+                            rewind_buffer.pop(),
+                            rom, work_ram, sram, io_ports, vdp, psg, z80, sys_ctrl, cpu,
+                        )
+                        for line in range(vdp.regs.screen_height):
+                            vdp.renderer.render_scanline(line)
+                elif mach is None:
                     for line in range(262):
                         vdp.h_counter = 0
                         z80.step_scanline(line, render=do_render)
@@ -912,10 +1163,17 @@ def run_sdl2(rom_path: str) -> None:
                         z80.step_scanline(line)
                         psg.set_scanline(line, FRAME_SAMPLES)
 
+                    if frame % 10 == 0:
+                        rewind_buffer.append(
+                            serialize_state(
+                                rom, work_ram, sram, io_ports, vdp, psg, z80, sys_ctrl, cpu, compress_level=1
+                            )
+                        )
+
             # Always push 60 Hz audio first so sound never underruns or clips
             if audio_dev > 0:
                 max_queued_bytes = AUDIO_RATE * 4 // 6
-                if is_paused:
+                if is_paused or is_rewinding:
                     if sdl2.SDL_GetQueuedAudioSize(audio_dev) < AUDIO_RATE * 4 // 15:
                         sil = np.zeros((FRAME_SAMPLES, 2), dtype=np.int16)
                         sdl2.SDL_QueueAudio(audio_dev, sil.ctypes.data_as(ctypes.c_void_p), sil.nbytes)
@@ -935,7 +1193,7 @@ def run_sdl2(rom_path: str) -> None:
 
             # Auto-frameskip: skip software VDP frame_renderer + texture upload when behind schedule
             behind = time.perf_counter() - next_frame_time
-            do_render = is_paused or (behind <= frame_duration * 0.6) or (skipped_frames >= MAX_FRAME_SKIP)
+            do_render = is_paused or is_rewinding or (behind <= frame_duration * 0.6) or (skipped_frames >= MAX_FRAME_SKIP)
             if do_render:
                 skipped_frames = 0
                 if not is_paused:
