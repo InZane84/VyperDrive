@@ -40,19 +40,30 @@ from vyperdrive.sms import SMSSystem
 # ---------------------------------------------------------------------------
 class ROMDevice:
     def __init__(self, rom_bytes: bytes) -> None:
-        # Pad to 4 MB so out-of-range reads return 0xFF cleanly
-        self.data = bytearray(0x400000)
-        self.data[:] = b"\xFF" * 0x400000
+        # Support up to 8 MB (16 x 512 KB banks) for SSF2 (5 MB) and large hacks
+        size = max(0x400000, ((len(rom_bytes) + 0x7FFFF) // 0x80000) * 0x80000)
+        self.data = bytearray(size)
+        self.data[:] = b"\xFF" * size
         self.data[: len(rom_bytes)] = rom_bytes
+        self.banks = [0, 1, 2, 3, 4, 5, 6, 7]  # Eight 512 KB slots
+
+    def write_bank(self, slot: int, bank: int) -> None:
+        if 1 <= slot <= 7:
+            self.banks[slot] = bank & 0x3F
+
+    def _translate(self, offset: int) -> int:
+        slot = (offset >> 19) & 0x07
+        return (self.banks[slot] << 19) | (offset & 0x7FFFF)
 
     def read8(self, offset: int) -> int:
-        return self.data[offset]
+        return self.data[self._translate(offset)]
 
     def write8(self, offset: int, value: int) -> None:
-        pass  # Ignore writes to ROM
+        pass
 
     def read16(self, offset: int) -> int:
-        return (self.data[offset] << 8) | self.data[offset + 1]
+        addr = self._translate(offset)
+        return (self.data[addr] << 8) | self.data[addr + 1]
 
     def write16(self, offset: int, value: int) -> None:
         pass
@@ -141,7 +152,7 @@ class Z80StubDevice:
 def bind_genesis_bus(
     mem: machine68k.Memory,
     bus: GenesisBus,
-    rom_data: bytes,
+    rom: ROMDevice,
     work_ram: WorkRAMDevice,
 ) -> None:
     """Binds the full 24-bit address space of machine68k with O(1) ROM/RAM fast-paths."""
@@ -151,8 +162,14 @@ def bind_genesis_bus(
     w8_tbl: list = [None] * 256
     w16_tbl: list = [None] * 256
 
-    rom_r8 = rom_data.__getitem__
-    rom_r16 = lambda addr: (rom_data[addr] << 8) | rom_data[addr + 1]
+    if len(rom.data) <= 0x400000:
+        raw = bytes(rom.data)
+        rom_r8 = raw.__getitem__
+        rom_r16 = lambda addr: (raw[addr] << 8) | raw[addr + 1]
+    else:
+        rom_r8 = rom.read8
+        rom_r16 = rom.read16
+
     noop_w = lambda addr, val: None
 
     wram_r8 = lambda addr: wram[addr & 0xFFFF]
@@ -258,7 +275,7 @@ def run_headless(rom_path: str, max_frames: int = 600) -> None:
     
     mach = machine68k.Machine(machine68k.CPUType.M68000, 0)
     cpu = mach.cpu
-    bind_genesis_bus(mach.mem, bus, bytes(rom.data), work_ram)
+    bind_genesis_bus(mach.mem, bus, rom, work_ram)
     cpu.pulse_reset()
 
     initial_sp = (bus.read16(0x000000) << 16) | bus.read16(0x000002)
@@ -298,9 +315,10 @@ def run_headless(rom_path: str, max_frames: int = 600) -> None:
 class SysCtrlDevice:
     """Handles $A10020-$A1FFFF: Z80 BusReq ($A11100), Z80 Reset ($A11200), and TMSS ($A14000)."""
 
-    def __init__(self, z80_sys: GenesisSoundSystem) -> None:
+    def __init__(self, z80_sys: GenesisSoundSystem, rom_dev: ROMDevice | None = None) -> None:
         self.z80 = z80_sys
         self.tmss = bytearray(4)
+        self.rom = rom_dev
 
     def read8(self, offset: int) -> int:
         addr = 0xA10000 | (offset & 0xFFFF)
@@ -323,6 +341,9 @@ class SysCtrlDevice:
             self.z80.reset = new_reset
         elif 0xA14000 <= addr <= 0xA14003:
             self.tmss[addr & 0x03] = value
+        elif 0xA130F3 <= addr <= 0xA130FF and (addr & 1) and self.rom is not None:
+            slot = (addr - 0xA130F1) >> 1  # 0xF3->1, 0xF5->2, ..., 0xFF->7
+            self.rom.write_bank(slot, value)
 
     def read16(self, offset: int) -> int:
         return (self.read8(offset) << 8) | self.read8(offset + 1)
@@ -372,7 +393,7 @@ def run_sdl2(rom_path: str) -> None:
         z80 = GenesisSoundSystem(bus=proxy, psg=psg, output_rate=AUDIO_RATE)
 
         bus = GenesisBus(rom=rom, work_ram=work_ram, vdp=vdp, io_ports=io_ports, z80=z80)
-        sys_ctrl = SysCtrlDevice(z80)
+        sys_ctrl = SysCtrlDevice(z80, rom)
         for r in bus.regions:
             if r.name == "SYS_CTRL":
                 r.device = sys_ctrl
@@ -380,7 +401,7 @@ def run_sdl2(rom_path: str) -> None:
 
         mach = machine68k.Machine(machine68k.CPUType.M68000, 0)
         cpu = mach.cpu
-        bind_genesis_bus(mach.mem, bus, bytes(rom.data), work_ram)
+        bind_genesis_bus(mach.mem, bus, rom, work_ram)
 
         
 
