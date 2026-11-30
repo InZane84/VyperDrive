@@ -412,11 +412,34 @@ class VyperOverlay:
             return self.ui.process_event(event)
         return False
 
-    def render(self, current_rom_name: str, fps: float) -> None:
-        if not self.visible:
+    def render(self, current_rom_name: str, fps: float, rewinding:bool = False) -> None:
+        if not self.visible and not rewinding:
             return
 
         self.ui.new_frame()
+
+        if rewinding and not self.visible:
+            io = imgui.get_io()
+            imgui.set_next_window_pos(
+                (12.0, io.display_size.y - 12.0),
+                imgui.Cond_.always,
+                pivot=(0.0, 1.0),
+            )
+            
+            imgui.set_next_window_bg_alpha(0.75)
+            flags = (
+                imgui.WindowFlags_.no_decoration
+                | imgui.WindowFlags_.always_auto_resize
+                | imgui.WindowFlags_.no_saved_settings
+                | imgui.WindowFlags_.no_focus_on_appearing
+                | imgui.WindowFlags_.no_nav
+                | imgui.WindowFlags_.no_inputs
+            )
+            if imgui.begin("##RewindBadge", None, flags):
+                imgui.text_colored((1.0, 0.78, 0.2, 1.0), "<< REWIND")
+            imgui.end()
+            self.ui.render()
+            return
 
         io = imgui.get_io()
         win_w = min(560.0, io.display_size.x - 32.0)

@@ -1217,7 +1217,7 @@ def run_sdl2(rom_path: str) -> None:
                 sdl2.SDL_RenderCopy(renderer, texture, None, None)
                 if scanlines_enalbled:
                     sdl2.SDL_RenderCopy(renderer, scanline_text, None, None)
-                overlay.render(current_rom.name, last_fps)
+                overlay.render(current_rom.name, last_fps, rewinding=is_rewinding)
                 sdl2.SDL_RenderPresent(renderer)
             else:
                 skipped_frames += 1
