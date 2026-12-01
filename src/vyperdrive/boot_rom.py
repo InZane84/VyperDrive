@@ -103,10 +103,75 @@ def build_vyperdrive_boot_logo(width: int = 320, height: int = 224, bg_fb: np.nd
         # Include all non-black artwork pixels (viper scales, fangs, cartridge) in the sheen mask
         fg_mask = bg_fb.max(axis=2) > 18
         sheen_mask = (fg_mask & ~shadow) | mask
+        bg_fire_mask = ~(fg_mask | shadow | mask)
     else:
         sheen_mask = mask
+        bg_fire_mask = ~mask
 
-    return np.ascontiguousarray(fb), sheen_mask
+    return np.ascontiguousarray(fb), sheen_mask, bg_fire_mask
+
+def build_vyper_fire_palette() -> np.ndarray:
+    """Builds a 37-color PSX Doom fire LUT tuned to VyperDrive's obsidian-crimson & venom palette."""
+    # Key stops: (heat_index, (R, G, B))
+    stops = [
+        (0,  (6, 2, 4)),        # Obsidian black base
+        (6,  (38, 4, 10)),      # Dark dried blood
+        (13, (115, 10, 22)),    # Deep crimson
+        (20, (195, 22, 38)),    # Armored viper crimson
+        (27, (245, 55, 52)),    # Bright scarlet flame
+        (32, (255, 130, 85)),   # Hot coral-ember
+        (35, (180, 240, 140)),  # Venom-tinged plasma core
+        (36, (240, 255, 235)),  # White-hot fang tip
+    ]
+    lut = np.zeros((37, 3), dtype=np.uint8)
+    for i in range(len(stops) - 1):
+        idx0, c0 = stops[i]
+        idx1, c1 = stops[i + 1]
+        span = max(1, idx1 - idx0)
+        for step in range(span + 1):
+            t = step / span
+            lut[idx0 + step] = (
+                int(c0[0] + (c1[0] - c0[0]) * t),
+                int(c0[1] + (c1[1] - c0[1]) * t),
+                int(c0[2] + (c1[2] - c0[2]) * t),
+            )
+    return lut
+
+
+class VyperDoomFire:
+    """Vectorized PSX Doom cellular-automaton fire rendered at chunky 16-bit pixel resolution."""
+
+    def __init__(self, out_w: int, out_h: int, pixel_scale: int = 4) -> None:
+        self.out_w = out_w
+        self.out_h = out_h
+        self.scale = pixel_scale
+        self.fw = max(16, out_w // pixel_scale)
+        self.fh = max(16, out_h // pixel_scale)
+        self.heat = np.zeros((self.fh, self.fw), dtype=np.int16)
+        self.heat[-1, :] = 36  # Ignite bottom row
+        self.palette = build_vyper_fire_palette()
+        self.rng = np.random.default_rng()
+
+    def step(self) -> np.ndarray:
+        """Advances one frame of PSX Doom fire and returns an (out_h, out_w, 3) uint8 RGB image."""
+        # Classic PSX Doom propagation: sample row below, decay by 0..3, drift left/right
+        src = self.heat[1:, :]
+        decay = self.rng.integers(0, 4, size=src.shape, dtype=np.int16)
+        # Random horizontal wind (-1, 0, +1) biased slightly like PSX Doom's `rand & 3`
+        wind = self.rng.integers(-1, 2, size=src.shape, dtype=np.int16)
+
+        cols = np.arange(self.fw, dtype=np.int16)[None, :]
+        src_cols = np.clip(cols + wind, 0, self.fw - 1)
+        rows = np.arange(src.shape[0], dtype=np.int16)[:, None]
+
+        new_top = np.maximum(0, src[rows, src_cols] - decay)
+        self.heat[:-1, :] = new_top
+        self.heat[-1, :] = 36
+
+        # Map heat indices -> RGB and upscale with nearest-neighbor for crisp 16-bit fire pixels
+        fire_small = self.palette[self.heat]
+        fire_up = np.repeat(np.repeat(fire_small, self.scale, axis=0), self.scale, axis=1)
+        return fire_up[: self.out_h, : self.out_w]
 
 def render_boot_logo_frame(
     base_fb: np.ndarray, mask: np.ndarray, diag_grid: np.ndarray, frame: int
@@ -1076,7 +1141,7 @@ def run_sdl2(rom_path: str | None = None) -> None:
     scanlines_enalbled = True
 
     if vdp is None:
-        logo_base, _ = build_vyperdrive_boot_logo(tex_w, tex_h)
+        logo_base, _, _ = build_vyperdrive_boot_logo(tex_w, tex_h)
         sdl2.SDL_RenderSetLogicalSize(renderer, tex_w, tex_h)
         sdl2.SDL_UpdateTexture(texture, None, logo_base.ctypes.data_as(ctypes.c_void_p), tex_w * 3)
     
@@ -1218,15 +1283,20 @@ def run_sdl2(rom_path: str | None = None) -> None:
 
     logo_base: np.ndarray | None = None
     logo_mask: np.ndarray | None = None
+    logo_fire_mask: np.ndarray | None = None
     logo_diag_grid: np.ndarray | None = None
+    doom_fire: VyperDoomFire | None = None
 
     if vdp is None:
         # TODO: resolve splash image path
         splash_path = Path(__file__).resolve().parents[2] / "images" / "snakebit.png"
         splash_bg = load_idle_splash(splash_path)
-        logo_base, logo_mask = build_vyperdrive_boot_logo(tex_w, tex_h, bg_fb=splash_bg)
+        logo_base, logo_mask, logo_fire_mask = build_vyperdrive_boot_logo(tex_w, tex_h, bg_fb=splash_bg)
         yy, xx = np.indices((tex_h, tex_w), dtype=np.float32)
         logo_diag_grid = xx + yy * 0.85
+        doom_fire = VyperDoomFire(tex_w, tex_h, pixel_scale=4)
+        for _ in range(45):
+            doom_fire.step()
         sdl2.SDL_RenderSetLogicalSize(renderer, tex_w, tex_h)
         sdl2.SDL_UpdateTexture(texture, None, logo_base.ctypes.data_as(ctypes.c_void_p), tex_w * 3)
 
@@ -1402,6 +1472,9 @@ def run_sdl2(rom_path: str | None = None) -> None:
                 if vdp is None and logo_base is not None and logo_mask is not None and logo_diag_grid is not None:
                     w, h = tex_w, tex_h
                     fb = render_boot_logo_frame(logo_base, logo_mask, logo_diag_grid, frame)
+                    if doom_fire is not None and logo_fire_mask is not None:
+                        fire_rgb = doom_fire.step()
+                        fb[logo_fire_mask] = fire_rgb[logo_fire_mask]
                     sdl2.SDL_UpdateTexture(texture, None, fb.ctypes.data_as(ctypes.c_void_p), w * 3)
                 elif not is_paused and vdp is not None:
                     sh = vdp.regs.screen_height
