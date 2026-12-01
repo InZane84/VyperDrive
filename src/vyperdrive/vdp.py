@@ -1010,8 +1010,15 @@ class VDPDevice:
             0x00: self._write_data_port,
             0x02: self._write_data_port,
             0x04: self._write_control_port,
+            0x10: self._write_psg,
             0x06: self._write_control_port,
             0x11: self._write_psg,
+            0x12: self._write_psg,
+            0x13: self._write_psg,
+            0x14: self._write_psg,
+            0x15: self._write_psg,
+            0x16: self._write_psg,
+            0x17: self._write_psg,
         }
 
         # Data Port Read/Write Dispatch Tables

@@ -254,7 +254,7 @@ class SRAMDevice:
         if self.save_path is not None and self.dirty:
             self.save_path.write_bytes(self.ram)
             self.dirty = False
-            print(f"[SRAM] Saved: {self.save_path.name}")
+            #print(f"[SRAM] Saved: {self.save_path.name}")
 
     def read8(self, offset: int) -> int:
         return self.ram[offset & 0xFFFF]
@@ -648,10 +648,10 @@ def run_headless(rom_path: str, max_frames: int = 600) -> None:
             vint = "ON" if vdp.regs.vint_enable else "OFF"
             elapsed = time.perf_counter() - start_time
             fps = frame / elapsed
-            print(
+            '''print(
                 f"Frame {frame:4d} ({fps:5.1f} FPS) | PC=0x{pc:06X} SR=0x{sr:04X} | "
                 f"Display={disp} V-Int={vint} PlaneA=0x{vdp.regs.plane_a_addr:04X}"
-            )
+            )'''
 
 
 class SysCtrlDevice:
@@ -1655,7 +1655,7 @@ def run_sdl2(rom_path: str | None = None) -> None:
                         sdl2.SDL_QueueAudio(audio_dev, mixed.ctypes.data_as(ctypes.c_void_p), mixed.nbytes)
                 else:
                     fm_stereo = (z80.generate_stereo_samples(FRAME_SAMPLES).astype(np.float32) * 1.35).astype(np.int32)
-                    psg_mono = (psg.generate_samples(FRAME_SAMPLES).astype(np.float32) * 0.25).astype(np.int32)
+                    psg_mono = (psg.generate_samples(FRAME_SAMPLES).astype(np.float32) * 0.65).astype(np.int32)
                     fm_stereo[:, 0] += psg_mono
                     fm_stereo[:, 1] += psg_mono
                     if sdl2.SDL_GetQueuedAudioSize(audio_dev) < max_queued_bytes:
@@ -1714,7 +1714,7 @@ def run_sdl2(rom_path: str | None = None) -> None:
                 if vdp is not None:
                     pc = cpu.pc if mach is None else cpu.r_pc()
                     disp = "ON" if vdp.regs.display_enable else "OFF"
-                    print(f"Frame {frame:4d} ({last_fps:5.1f} FPS) | PC=0x{pc:06X} | Display={disp} ({w}x{h})")
+                    #print(f"Frame {frame:4d} ({last_fps:5.1f} FPS) | PC=0x{pc:06X} | Display={disp} ({w}x{h})")
 
             next_frame_time += frame_duration
             rem = next_frame_time - time.perf_counter()

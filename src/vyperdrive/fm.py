@@ -171,9 +171,11 @@ class GenesisSoundSystem:
             self._ym_write(addr & 0x03, val)
         elif addr < 0x6100:
             self.bank_reg = ((self.bank_reg >> 1) | ((val & 0x01) << 8)) & 0x1FF
-        elif 0x7F10 <= addr < 0x7F20 and (addr & 1):
-            if self.psg is not None:
+        elif 0x7F00 <= addr < 0x8000:
+            if 0x7F10 <= addr <= 0x7F17 and self.psg is not None:
                 self.psg.write(val)
+            else:
+                self.bus.write8(0xC00000 | (addr & 0xFF), val)
         elif addr >= 0x8000:
             m68k_addr = ((self.bank_reg & 0x1FF) << 15) | (addr & 0x7FFF)
             self.bus.write8(m68k_addr, val)
@@ -223,10 +225,10 @@ class GenesisSoundSystem:
         for _ in range(4):
             if self.bus_req == 0 and self.reset == 1:
                 if self._z80_int_pending and self.cpu.iff1:
-                    self.cpu.iff1 = 0
-                    self.cpu.iff2 = 0
                     self.cpu.halted = False
                     self.cpu.on_handle_active_int()
+                    self.cpu.iff1 = 0
+                    self.cpu.iff2 = 0
                     self._z80_int_pending = False
                 self.cpu.ticks_to_stop = 57
                 self.cpu.run()
