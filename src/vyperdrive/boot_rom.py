@@ -156,9 +156,15 @@ class VyperDoomFire:
         """Advances one frame of PSX Doom fire and returns an (out_h, out_w, 3) uint8 RGB image."""
         # Classic PSX Doom propagation: sample row below, decay by 0..3, drift left/right
         src = self.heat[1:, :]
-        decay = self.rng.integers(0, 4, size=src.shape, dtype=np.int16)
-        # Random horizontal wind (-1, 0, +1) biased slightly like PSX Doom's `rand & 3`
-        wind = self.rng.integers(-1, 2, size=src.shape, dtype=np.int16)
+        # Lower average decay (mostly 0 or 1, occasionally 2) so flames reach ~75-85% up the screen
+        #decay = (self.rng.random(src.shape) < 0.35).astype(np.int16)
+        r = self.rng.random(src.shape)
+        decay = (r < 0.29).astype(np.int16) + (r < 0.04).astype(np.int16)
+        
+        # Turbulence: wider integer range (-2 to +2) creates bigger, more dynamic flame tongues
+        # Add +1 or -1 bias to make flames lean right or left (e.g., integers(-1, 3) leans right)
+        #wind = self.rng.integers(-2, +2, size=src.shape, dtype=np.int16)
+        wind = self.rng.integers(-2, +2, size=src.shape, dtype=np.int16)
 
         cols = np.arange(self.fw, dtype=np.int16)[None, :]
         src_cols = np.clip(cols + wind, 0, self.fw - 1)
@@ -1294,8 +1300,8 @@ def run_sdl2(rom_path: str | None = None) -> None:
         logo_base, logo_mask, logo_fire_mask = build_vyperdrive_boot_logo(tex_w, tex_h, bg_fb=splash_bg)
         yy, xx = np.indices((tex_h, tex_w), dtype=np.float32)
         logo_diag_grid = xx + yy * 0.85
-        doom_fire = VyperDoomFire(tex_w, tex_h, pixel_scale=4)
-        for _ in range(45):
+        doom_fire = VyperDoomFire(tex_w, tex_h, pixel_scale=2)
+        for _ in range(160):
             doom_fire.step()
         sdl2.SDL_RenderSetLogicalSize(renderer, tex_w, tex_h)
         sdl2.SDL_UpdateTexture(texture, None, logo_base.ctypes.data_as(ctypes.c_void_p), tex_w * 3)
