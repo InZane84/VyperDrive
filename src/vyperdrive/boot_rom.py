@@ -297,41 +297,137 @@ class WorkRAMDevice:
 
 
 class IOPortsDevice:
-    def __init__(self) -> None:
-        self.pad1_state = 0xFF  # Active low: bit 7=Start, 6=A, 5=C, 4=B, 3=Right, 2=Left, 1=Down, 0=Up
-        self.pad1_th = 0x40
-        self.ctrl1 = 0x00
-        self.ctrl2 = 0x00
+    """Mega Drive I/O Controller ($A10000-$A1001F) with 3-button & 6-button TH state machine."""
 
-    def read8(self, offset: int) -> int:
-        reg = offset & 0x1F
-        if reg in (0x00, 0x01):
-            return 0xA0  # Overseas (US/EU), NTSC, no expansion
-        if reg in (0x02, 0x03):
-            s = self.pad1_state
-            # If TH is configured as input (ctrl1 bit 6 == 0), pull-up resistor holds TH high (0x40)
-            th_high = (self.pad1_th & 0x40) if (self.ctrl1 & 0x40) else 0x40
-            if th_high:
-                return 0x40 | (s & 0x3F)
+    def __init__(self, six_button: bool = True) -> None:
+        self.six_button = six_button
+        # Active-low 12-bit pad state (8-bit writes like 0xFF keep X/Y/Z/Mode unpressed via | 0xF00 on read):
+        # Bits 7..0: Start, A, C, B, Right, Left, Down, Up
+        # Bits 11..8: Mode, X, Y, Z
+        self.pad1_state = 0xFFF
+        self.regs = bytearray([
+            0xA0,  # 0x00: Version (Overseas USA/NTSC=0x80 | No MegaCD=0x20)
+            0x00,  # 0x01: Port A Data ($A10003)
+            0x00,  # 0x02: Port B Data ($A10005)
+            0x00,  # 0x03: Port C Data ($A10007)
+            0x00,  # 0x04: Port A Ctrl ($A10009)
+            0x00,  # 0x05: Port B Ctrl ($A1000B)
+            0x00,  # 0x06: Port C Ctrl ($A1000D)
+            0xFF,  # 0x07: Port A TxData ($A1000F)
+            0x00,  # 0x08: Port A RxData ($A10011)
+            0x00,  # 0x09: Port A S-Ctrl ($A10013)
+            0xFF,  # 0x0A: Port B TxData ($A10015)
+            0x00,  # 0x0B: Port B RxData ($A10017)
+            0x00,  # 0x0C: Port B S-Ctrl ($A10019)
+            0xFB,  # 0x0D: Port C TxData ($A1001B)
+            0x00,  # 0x0E: Port C RxData ($A1001D)
+            0x00,  # 0x0F: Port C S-Ctrl ($A1001F)
+        ])
+        self._th_prev = 1
+        self._th_counter = 0
+        self._th_timeout = 0
+
+    # --- Backwards-compatible properties for existing code & save states ---
+    @property
+    def pad1_th(self) -> int:
+        return self.regs[0x01] & 0x40
+
+    @pad1_th.setter
+    def pad1_th(self, value: int) -> None:
+        self.regs[0x01] = (self.regs[0x01] & ~0x40) | (value & 0x40)
+        self._update_th_edge()
+
+    @property
+    def ctrl1(self) -> int:
+        return self.regs[0x04]
+
+    @ctrl1.setter
+    def ctrl1(self, value: int) -> None:
+        self.regs[0x04] = value & 0xFF
+        self._update_th_edge()
+
+    @property
+    def ctrl2(self) -> int:
+        return self.regs[0x05]
+
+    @ctrl2.setter
+    def ctrl2(self, value: int) -> None:
+        self.regs[0x05] = value & 0xFF
+
+    # --- 6-Button TH Edge Counter & Timeout ---
+    def _effective_th(self) -> int:
+        # TH pin is driven by Port A Data bit 6 if Ctrl bit 6 is output, else pulled high (1)
+        return ((self.regs[0x01] >> 6) & 1) if (self.regs[0x04] & 0x40) else 1
+
+    def _update_th_edge(self) -> None:
+        th = self._effective_th()
+        if self.six_button and self._th_prev == 0 and th == 1:
+            self._th_counter = (self._th_counter + 1) & 0x07
+            self._th_timeout = 25  # ~25 scanlines (~1.6 ms) hardware counter reset timeout
+        self._th_prev = th
+
+    def step_scanline(self) -> None:
+        """Resets the 6-button TH toggle counter after ~1.6 ms of idle TH inactivity."""
+        if self._th_timeout > 0:
+            self._th_timeout -= 1
+            if self._th_timeout == 0:
+                self._th_counter = 0
+
+    def _read_pad1_pins(self) -> int:
+        th = self._effective_th()
+        # Ensure upper 4 bits (Mode/X/Y/Z) default to unpressed (1) if main loop writes an 8-bit pad_state
+        s = self.pad1_state if self.pad1_state > 0xFF else (0xF00 | self.pad1_state)
+        step = self._th_counter if self.six_button else 0
+
+        if th == 1:
+            if step == 6:
+                # 4th TH=1 phase: 0 1 C B Mode X Y Z
+                return 0x40 | (s & 0x30) | ((s >> 8) & 0x0F)
+            # Standard TH=1 phase: 0 1 C B R L D U
+            return 0x40 | (s & 0x3F)
+        else:
+            if step == 5:
+                # 3rd TH=0 phase: 0 0 Start A 0 0 0 0 (6-button detection signature)
+                return (s >> 2) & 0x30
+            if step == 7:
+                # 4th TH=0 phase: 0 0 Start A 1 1 1 1
+                return ((s >> 2) & 0x30) | 0x0F
+            # Standard TH=0 phase: 0 0 Start A 0 0 D U
             return ((s >> 2) & 0x30) | (s & 0x03)
-        if reg in (0x04, 0x05):
-            return 0x7F  # Pad 2 unconnected (all lines pulled high)
-        if reg in (0x08, 0x09):
-            return self.ctrl1
-        if reg in (0x0A, 0x0B):
-            return self.ctrl2
-        return 0x00
+
+    # --- 68000 Bus Interface ($A10000-$A1001F) ---
+    def read8(self, offset: int) -> int:
+        idx = (offset & 0x1F) >> 1
+        if idx in (0x01, 0x02, 0x03):
+            # Genesis Plus GX: output pins + bit 7 return latched Data value; input pins read controller
+            mask = 0x80 | self.regs[idx + 3]
+            pins = self._read_pad1_pins() if idx == 0x01 else 0x7F
+            return (self.regs[idx] & mask) | (pins & ~mask)
+        return self.regs[idx]
 
     def write8(self, offset: int, value: int) -> None:
-        if (offset & 0x1F) in (0x02, 0x03):
-            self.pad1_th = value & 0x40
+        idx = (offset & 0x1F) >> 1
+        value &= 0xFF
+        if idx in (0x01, 0x02, 0x03):        # Port A/B/C Data
+            self.regs[idx] = value
+            if idx == 0x01:
+                self._update_th_edge()
+        elif idx in (0x04, 0x05, 0x06):      # Port A/B/C Ctrl
+            self.regs[idx] = value
+            if idx == 0x04:
+                self._update_th_edge()
+        elif idx in (0x07, 0x0A, 0x0D):      # Port A/B/C TxData
+            self.regs[idx] = value
+        elif idx in (0x09, 0x0C, 0x0F):      # Port A/B/C S-Ctrl (lower 3 bits read-only)
+            self.regs[idx] = value & 0xF8
 
     def read16(self, offset: int) -> int:
-        return (self.read8(offset) << 8) | self.read8(offset + 1)
+        val = self.read8(offset)
+        return (val << 8) | val
 
     def write16(self, offset: int, value: int) -> None:
-        self.write8(offset, (value >> 8) & 0xFF)
-        self.write8(offset + 1, value & 0xFF)
+        # Mega Drive I/O chip sits on D7..D0 (odd byte of 16-bit write)
+        self.write8(offset, value & 0xFF)
 
 
 class Z80StubDevice:
@@ -1523,6 +1619,7 @@ def run_sdl2(rom_path: str | None = None) -> None:
                     for line in range(262):
                         vdp.h_counter = 0
                         z80.step_scanline(line, render=do_render)
+                        io_ports.step_scanline()
                         psg.set_scanline(line, FRAME_SAMPLES)
                 else:
                     for line in range(262):
