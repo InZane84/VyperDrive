@@ -1292,8 +1292,7 @@ def run_sdl2(rom_path: str | None = None) -> None:
         sdl2.SDL_WINDOW_SHOWN | sdl2.SDL_WINDOW_RESIZABLE,
     )
     renderer = sdl2.SDL_CreateRenderer(
-        window, -1, sdl2.SDL_RENDERER_ACCELERATED | sdl2.SDL_RENDERER_PRESENTVSYNC
-    )
+        window, -1, sdl2.SDL_RENDERER_ACCELERATED)
     tex_w, tex_h = 320, 224
     sdl2.SDL_SetHint(sdl2.SDL_HINT_RENDER_SCALE_QUALITY, b"linear")
 
@@ -1604,7 +1603,7 @@ def run_sdl2(rom_path: str | None = None) -> None:
 
             # --- 1. COMPUTE do_render BEFORE THE SCANLINE LOOP ---
             behind = time.perf_counter() - next_frame_time
-            do_render = is_paused or is_rewinding or (behind <= frame_duration * 0.6) or (skipped_frames >= MAX_FRAME_SKIP)
+            do_render = is_paused or is_rewinding or ((frame & 1) == 1) or (behind <= frame_duration * 0.6) or (skipped_frames >= MAX_FRAME_SKIP)
 
             if not is_paused:
                 if is_rewinding:
@@ -1718,9 +1717,11 @@ def run_sdl2(rom_path: str | None = None) -> None:
 
             next_frame_time += frame_duration
             rem = next_frame_time - time.perf_counter()
-            if rem > 0.001:
-                time.sleep(rem - 0.0005)
-            elif rem < -frame_duration * 4:
+            if rem > 0.002:
+                time.sleep(rem - 0.0015)
+            while time.perf_counter() < next_frame_time:
+                pass
+            if time.perf_counter() - next_frame_time > frame_duration * 2:
                 next_frame_time = time.perf_counter()
 
     finally:

@@ -252,13 +252,13 @@ class VDP:
         elif dma_mode == 0x03:
             src_addr = int(self.regs[21]) | (int(self.regs[22]) << 8)
 
-            print(
+            '''print(
                 f"\n[DMA3 START] "
                 f"SRC=0x{src_addr:04X} "
                 f"DST=0x{self.address_reg:04X} "
                 f"LENGTH={length} "
                 f"INC={auto_inc}"
-            )
+            )'''
 
 
             for i in range(length):
@@ -272,7 +272,7 @@ class VDP:
                 logical_byte = int(self.vram[src_addr & 0xFFFF])
                 dest_before = int(self.vram[dest_index])
 
-                print(
+                '''print(
                     f"[DMA3 #{i}] "
                     f"SRC_PTR=0x{src_addr:04X} "
                     f"SRC_INDEX=0x{source_index:04X} "
@@ -280,7 +280,7 @@ class VDP:
                     f"LOGICAL_BYTE=0x{logical_byte:02X} "
                     f"DST=0x{dest_index:04X} "
                     f"DST_BEFORE=0x{dest_before:02X}"
-                )
+                )'''
 
                 # Your original DMA write
                 self.vram[dest_index] = byte_val
@@ -294,11 +294,11 @@ class VDP:
                 src_addr = (src_addr + 1) & 0xFFFF
                 self.address_reg = (self.address_reg + auto_inc) & 0xFFFF
 
-            print(
+            '''print(
                 f"[DMA3 END] "
                 f"NEXT_SRC=0x{src_addr:04X} "
                 f"NEXT_DST=0x{self.address_reg:04X}"
-            )
+            )'''
 
     def _execute_dma_fill(self, fill_word: int):
         length = int(self.regs[19]) | (int(self.regs[20]) << 8)
