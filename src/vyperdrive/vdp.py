@@ -41,6 +41,8 @@ from numpy.typing import NDArray
 
 from .hw_types import BitStruct, BitField, RegField
 
+CYCLES_PER_LINE = 488
+
 class VDP:
 
     def __init__(self):
@@ -987,6 +989,8 @@ class VDPDevice:
         self.target = VDPTarget.VRAM_READ
         self.addr = 0
 
+        self.get_line_cycles = None
+
         self.scanline = 0
         self.h_counter = 0
         self._hint_counter = 0
@@ -1050,19 +1054,44 @@ class VDPDevice:
         return val
 
     def _write_control_port(self, word: int) -> None:
+        word &= 0xFFFF
         if not self.pending_second_word:
             packet = VDPRegisterWrite(word)
             if packet.is_register_write:
                 old_vint = self.regs.vint_enable
                 self.regs.write(packet.reg_num, packet.data)
-                if packet.reg_num == 1 and not old_vint and self.regs.vint_enable and self.status.vint_active:
+                if (
+                    packet.reg_num == 1
+                    and not old_vint
+                    and self.regs.vint_enable
+                    and self.status.vint_active
+                    and self.scanline != self.regs.screen_height
+                ):
                     self.pending_vint = True
                 return
 
-            # First word of a 32-bit address/DMA command
+            # First word immediately updates lower 14 bits of addr and lower 2 bits of target
             self.cmd.first_word = word
+            self.addr = (self.addr & 0xC000) | (word & 0x3FFF)
+            self.target = (self.target & 0x3C) | ((word >> 14) & 0x03)
             self.pending_second_word = True
         else:
+            # Register write while latch is pending clears latch AND updates the register
+            packet = VDPRegisterWrite(word)
+            if packet.is_register_write:
+                self.pending_second_word = False
+                old_vint = self.regs.vint_enable
+                self.regs.write(packet.reg_num, packet.data)
+                if (
+                    packet.reg_num == 1
+                    and not old_vint
+                    and self.regs.vint_enable
+                    and self.status.vint_active
+                    and self.scanline != self.regs.screen_height
+                ):
+                    self.pending_vint = True
+                return
+
             # Second word completes the 32-bit command
             self.cmd.second_word = word
             self.pending_second_word = False
@@ -1081,6 +1110,10 @@ class VDPDevice:
     def _write_data_port(self, word: int) -> None:
         self.pending_second_word = False
 
+        if word != 0 and getattr(self, "_dbg_data_writes", 0) < 5:
+            self._dbg_data_writes = getattr(self, "_dbg_data_writes", 0) + 1
+            print(f"[VDP DATA] target=0x{self.target:02X} addr=0x{self.addr:04X} word=0x{word:04X}")
+
         # 1. If a DMA Fill command was just armed, this Data Port write triggers the fill!
         if self.pending_dma_fill:
             self.pending_dma_fill = False
@@ -1095,6 +1128,14 @@ class VDPDevice:
 
     # --- DMA Engine (Triggered by Control Port Second Word) ---
     def _check_dma_trigger(self) -> None:
+
+        if self.target & 0x20:
+            print(
+                f"[DMA] target=0x{self.target:02X} addr=0x{self.addr:04X} "
+                f"dma_en={self.regs.dma_enable} mode={self.regs.dma_mode} "
+                f"len=0x{self.regs.dma_length:04X} src=0x{self.regs.dma_source_addr:06X}"
+            )
+
         try:
             target_enum = VDPTarget(self.target)
         except ValueError:
@@ -1133,11 +1174,10 @@ class VDPDevice:
         self._update_dma_registers(src_addr)
 
     def _run_dma_fill(self, fill_word: int) -> None:
-        # First, write the full 16-bit word to the current VRAM address
-        self._write_vram_word(fill_word)
-        self._advance_addr()
+        # First write low byte directly to current VRAM address (without auto-increment)
+        self.vram.write8(self.addr, fill_word & 0xFF)
 
-        # Then repeatedly write the upper byte to (addr ^ 1) for dma_length iterations
+        # Then write high byte to (addr ^ 1) for dma_length iterations, incrementing each step
         fill_byte = (fill_word >> 8) & 0xFF
         for _ in range(self.regs.dma_length):
             self.vram.write8(self.addr ^ 1, fill_byte)
@@ -1167,10 +1207,26 @@ class VDPDevice:
 
     # --- H/V Counter & PSG Port Handlers ---
     def _read_hv_counter(self) -> int:
-        """Returns 16-bit H/V beam position (upper byte = V counter, lower byte = H counter)."""
-        v_cnt = self.scanline & 0xFF
-        h_cnt = self.h_counter & 0xFF
-        return (v_cnt << 8) | h_cnt
+        # V-counter wraps cleanly on NTSC (0x00..0xEA, then jumps 0xE5..0xFF)
+        v_cnt = self.scanline
+        if v_cnt > 0xEA:
+            v_cnt = (v_cnt - 6) & 0xFF
+
+        # Derive H-counter from elapsed 68K cycles in the current scanline (0..488)
+        line_cycles = self.get_line_cycles() if self.get_line_cycles else 0
+        progress = min(1.0, max(0.0, line_cycles / CYCLES_PER_LINE))
+
+        # Hardware H-counter wraps non-linearly during H-Blank:
+        # H40 (320px): 0x00..0xB6 (active + border), then 0xE4..0xFF (H-Blank)
+        # H32 (256px): 0x00..0x93 (active + border), then 0xE9..0xFF (H-Blank)
+        if self.regs.h40_mode:
+            h_raw = int(progress * 210)  # 210 total H-steps per H40 line
+            h_cnt = h_raw if h_raw <= 0xB6 else (0xE4 + (h_raw - 0xB7)) & 0xFF
+        else:
+            h_raw = int(progress * 171)  # 171 total H-steps per H32 line
+            h_cnt = h_raw if h_raw <= 0x93 else (0xE9 + (h_raw - 0x94)) & 0xFF
+
+        return (v_cnt << 8) | (h_cnt & 0xFF)
 
     def _write_psg(self, value: int) -> None:
         """Forwards SN76489 PSG writes ($C00011 / $C00013 / $C00015 / $C00017)."""

@@ -223,6 +223,9 @@ class GenesisSoundSystem:
         for _ in range(4):
             if self.bus_req == 0 and self.reset == 1:
                 if self._z80_int_pending and self.cpu.iff1:
+                    self.cpu.iff1 = 0
+                    self.cpu.iff2 = 0
+                    self.cpu.halted = False
                     self.cpu.on_handle_active_int()
                     self._z80_int_pending = False
                 self.cpu.ticks_to_stop = 57

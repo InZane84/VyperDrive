@@ -26,15 +26,15 @@ from collections import deque
 import machine68k
 import numpy as np
 import sdl2
+import IPython
+
 from vyperdrive.bus import GenesisBus
 from vyperdrive.vdp import VDPDevice, VDPRenderer
-
 from vyperdrive.psg import SN76489
 from vyperdrive.fm import GenesisSoundSystem
-
 from vyperdrive.overlay import VyperOverlay
-
 from vyperdrive.sms import SMSSystem
+
 # uv run python -m vyperdrive.boot_rom ~/emu/Columns\ 3\ \(U\).md
 
 def build_vyperdrive_boot_logo(width: int = 320, height: int = 224, bg_fb: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
@@ -298,18 +298,28 @@ class WorkRAMDevice:
 
 class IOPortsDevice:
     def __init__(self) -> None:
-        self.pad1_state = 0xFF  # Active low (all unpressed)
+        self.pad1_state = 0xFF  # Active low: bit 7=Start, 6=A, 5=C, 4=B, 3=Right, 2=Left, 1=Down, 0=Up
         self.pad1_th = 0x40
+        self.ctrl1 = 0x00
+        self.ctrl2 = 0x00
 
     def read8(self, offset: int) -> int:
         reg = offset & 0x1F
         if reg in (0x00, 0x01):
-            return 0xA0  # Overseas NTSC, no expansion
+            return 0xA0  # Overseas (US/EU), NTSC, no expansion
         if reg in (0x02, 0x03):
             s = self.pad1_state
-            if self.pad1_th & 0x40:
+            # If TH is configured as input (ctrl1 bit 6 == 0), pull-up resistor holds TH high (0x40)
+            th_high = (self.pad1_th & 0x40) if (self.ctrl1 & 0x40) else 0x40
+            if th_high:
                 return 0x40 | (s & 0x3F)
             return ((s >> 2) & 0x30) | (s & 0x03)
+        if reg in (0x04, 0x05):
+            return 0x7F  # Pad 2 unconnected (all lines pulled high)
+        if reg in (0x08, 0x09):
+            return self.ctrl1
+        if reg in (0x0A, 0x0B):
+            return self.ctrl2
         return 0x00
 
     def write8(self, offset: int, value: int) -> None:
@@ -373,10 +383,25 @@ def bind_genesis_bus(
     if len(rom.data) <= 0x400000:
         raw = bytes(rom.data)
         rom_r8 = raw.__getitem__
-        rom_r16 = lambda addr: (raw[addr] << 8) | raw[addr + 1]
+
+        def rom_r16(addr: int) -> int:
+            word = (raw[addr] << 8) | raw[addr + 1]
+            # Convert STOP #imm (0x4E72) -> MOVE #imm, SR (0x46FC) so machine68k doesn't deadlock
+            if word == 0x4E72 and addr + 3 < len(raw):
+                imm = (raw[addr + 2] << 8) | raw[addr + 3]
+                if (imm & 0x58E0) == 0:
+                    return 0x46FC
+            return word
     else:
         rom_r8 = rom.read8
-        rom_r16 = rom.read16
+
+        def rom_r16(addr: int) -> int:
+            word = rom.read16(addr)
+            if word == 0x4E72:
+                imm = rom.read16(addr + 2)
+                if (imm & 0x58E0) == 0:
+                    return 0x46FC
+            return word
 
     noop_w = lambda addr, val: None
 
@@ -490,6 +515,8 @@ def run_headless(rom_path: str, max_frames: int = 600) -> None:
     
     mach = machine68k.Machine(machine68k.CPUType.M68000, 0)
     cpu = mach.cpu
+    #vdp._line_start_cycles = 0
+    #vdp.get_line_cycles = lambda: mach.get_cycles() - vdp._line_start_cycles
     bind_genesis_bus(mach.mem, bus, rom, work_ram)
     cpu.pulse_reset()
 
@@ -506,9 +533,13 @@ def run_headless(rom_path: str, max_frames: int = 600) -> None:
             irq = vdp.step_scanline(line, render=False)
             if irq is not None:
                 trigger_m68k_irq(cpu, bus, irq)
-
+            #vdp._line_start_cycles = mach.get_cycles()
             mach.execute(488)
-
+            if vdp.pending_vint:
+                vdp.pending_vint = False
+                trigger_m68k_irq(cpu, bus, 6)
+            z80.step_scanline(line)
+            psg.set_scanline(line, FRAME_SAMPLES)
             # Clear IRQ line once acknowledged so it doesn't re-fire endlessly
             #if irq is not None:
             #    cpu.set_irq(0)
@@ -1020,6 +1051,38 @@ def _load_emulator_state(
     print(f"[STATE] Loaded <- {state_path.name}")
     return True
 
+def debug_break(ns: dict):
+    mach = ns.get("mach")
+    
+    def regs():
+        if not mach:
+            return
+        for i in range(8):
+            d = mach.cpu.r_reg(i)
+            a = mach.cpu.r_reg(i + 8)
+            print(f"D{i}: {d:08X}   A{i}: {a:08X}")
+        print(f"PC: {mach.cpu.r_reg(16):08X}   SR: {mach.cpu.r_reg(17):04X}")
+
+    def dump(addr, length=64):
+        bus = ns.get("bus")
+        if not bus:
+            return
+        data = [bus.read8(addr + i) for i in range(length)]
+        for row in range(0, len(data), 16):
+            chunk = data[row:row+16]
+            hex_str = " ".join(f"{b:02X}" for b in chunk)
+            print(f"{addr + row:06X}: {hex_str}")
+
+    env = dict(ns)
+    env["regs"] = regs
+    env["dump"] = dump
+
+    IPython.embed(
+        banner1="\n=== VyperDrive Breakpoint (regs(), dump(0xFF0000), or Ctrl+D to resume) ===",
+        user_ns=env,
+        confirm_exit=False,
+    )
+
 def run_sdl2(rom_path: str | None = None) -> None:
     current_rom: Path | None = Path(rom_path).expanduser().resolve() if rom_path else None
     default_rom_dir = current_rom.parent if current_rom is not None else Path.cwd()
@@ -1040,6 +1103,13 @@ def run_sdl2(rom_path: str | None = None) -> None:
         def read16(self, raw_addr: int) -> int:
             return self.bus.read16(raw_addr)
 
+# Before the while running: loop in boot_rom.py
+    def on_pc_hook(pc):
+        if pc == 0x001A86:
+            debug_break(mach)
+
+
+
     def boot_machine(target_rom: Path) -> tuple:
         
         # SMS ROM detection/booting
@@ -1053,6 +1123,16 @@ def run_sdl2(rom_path: str | None = None) -> None:
 
         rom_bytes = target_rom.read_bytes()
         rom = ROMDevice(rom_bytes)
+
+        # Fix mismatched Sega Genesis header checksum ($00018E) on patched/modified ROMs
+        if len(rom_bytes) >= 0x200 and rom_bytes[0x100:0x104] in (b"SEGA", b" SEGA"):
+            rom_end = int.from_bytes(rom_bytes[0x1A4:0x1A8], "big")
+            end_offset = min(len(rom_bytes) & ~1, (rom_end + 2) & ~1)
+            if end_offset > 0x200:
+                calc_csum = sum(int.from_bytes(rom_bytes[a : a + 2], "big") for a in range(0x200, end_offset, 2)) & 0xFFFF
+                rom.data[0x18E] = (calc_csum >> 8) & 0xFF
+                rom.data[0x18F] = calc_csum & 0xFF
+
         work_ram = WorkRAMDevice()
         io_ports = IOPortsDevice()
         
@@ -1079,6 +1159,9 @@ def run_sdl2(rom_path: str | None = None) -> None:
         
 
         cpu.pulse_reset()
+        if not (0xE00000 <= (cpu.r_sp() & 0xFFFFFF) <= 0xFFFFFF):
+            cpu.w_sp(0x01000000)
+            cpu.w_isp(0x01000000)
 
         initial_sp = (bus.read16(0x000000) << 16) | bus.read16(0x000002)
         initial_pc = (bus.read16(0x000004) << 16) | bus.read16(0x000006)
@@ -1360,14 +1443,26 @@ def run_sdl2(rom_path: str | None = None) -> None:
                     sym = event.key.keysym.sym
                     if sym in key_map:
                         kb_mask &= ~key_map[sym]
+                    if sym == sdl2.SDLK_F12:
+                        if mach is not None:
+                            sdl2.SDL_PauseAudioDevice(audio_dev, 1)
+                            debug_break(locals())
+                            sdl2.SDL_PauseAudioDevice(audio_dev, 0)
+                    
                     elif sym == sdl2.SDLK_BACKSPACE:
                         kb_rewind = True
+                    
+
+
+
                 elif event.type == sdl2.SDL_KEYUP:
                     sym = event.key.keysym.sym
                     if sym in key_map:
                         kb_mask |= key_map[sym]
                     elif sym == sdl2.SDLK_BACKSPACE:
                         kb_rewind = False
+
+
                 elif event.type == sdl2.SDL_CONTROLLERDEVICEADDED and controller is None:
                     controller = sdl2.SDL_GameControllerOpen(event.cdevice.which)
                     if controller:
