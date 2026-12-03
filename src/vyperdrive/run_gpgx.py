@@ -196,9 +196,7 @@ class VyperDoomFire:
         self.heat[:-1, :] = np.maximum(0, src[rows, src_cols] - decay)
         self.heat[-1, :] = 36
 
-        fire_small = self.palette[self.heat]
-        fire_up = np.repeat(np.repeat(fire_small, self.scale, axis=0), self.scale, axis=1)
-        return fire_up[: self.out_h, : self.out_w]
+        return np.ascontiguousarray(self.palette[self.heat])
 
 
 def render_boot_logo_frame(base_fb: np.ndarray,
@@ -417,10 +415,15 @@ def run_vyperdrive(rom_path: str | None = None,
 
         # Restore RGB24 texture & logical size for the idle splash + Doom fire
         tex_w, tex_h = splash_w, splash_h
-        tex_fmt = sdl2.SDL_PIXELFORMAT_RGB24
+        tex_fmt = sdl2.SDL_PIXELFORMAT_ABGR8888
         sdl2.SDL_DestroyTexture(texture)
         sdl2.SDL_DestroyTexture(scanline_tex)
         texture = create_stream_texture(renderer, tex_fmt, tex_w, tex_h, linear=False)
+        sdl2.SDL_SetTextureBlendMode(texture, sdl2.SDL_BLENDMODE_BLEND)
+        sdl2.SDL_UpdateTexture(texture,
+                               None,
+                               fg_rgba_base.ctypes.data_as(ctypes.c_void_p), tex_w * 4
+        )
         scanline_tex = build_scanline_texture(
             renderer, tex_h, opacity=overlay.video.scanline_alpha
         )
@@ -536,12 +539,32 @@ def run_vyperdrive(rom_path: str | None = None,
     for _ in range(160):
         doom_fire.step()
 
+    fire_tex = create_stream_texture(renderer,
+                                     sdl2.SDL_PIXELFORMAT_RGB24,
+                                     doom_fire.fw,
+                                     doom_fire.fh,
+                                     linear=False)
+
+    # Pre-built RGBA foreground mask (alpha=0 where Doom fire shows through)
+    fg_rgba_base = np.zeros((tex_h, tex_w, 4), dtype=np.uint8)
+    fg_rgba_base[:, :, :3] = logo_base
+    fg_rgba_base[:, :, 3] = np.where(logo_fire_mask, 0, 255)
+    fg_rgba_work = fg_rgba_base.copy()
+
+
     if current_rom is not None:
         boot_rom(current_rom)
         #overlay.visible = False
     else:
+        sdl2.SDL_DestroyTexture(texture)
+        tex_fmt = sdl2.SDL_PIXELFORMAT_ABGR8888
+        texture = create_stream_texture(renderer, tex_fmt, tex_w, tex_h, linear=False)
+        sdl2.SDL_SetTextureBlendMode(texture, sdl2.SDL_BLENDMODE_BLEND)
         sdl2.SDL_RenderSetLogicalSize(renderer, tex_w, tex_h)
-        sdl2.SDL_UpdateTexture(texture, None, logo_base.ctypes.data_as(ctypes.c_void_p), tex_w * 3)
+        sdl2.SDL_UpdateTexture(texture,
+                               None,
+                               fg_rgba_base.ctypes.data_as(ctypes.c_void_p), tex_w * 4
+        )
     controller = None
     for idx in range(sdl2.SDL_NumJoysticks()):
         if sdl2.SDL_IsGameController(idx):
@@ -659,11 +682,27 @@ def run_vyperdrive(rom_path: str | None = None,
                 cur_scanline_alpha = overlay.video.scanline_alpha
                 sdl2.SDL_DestroyTexture(scanline_tex)
                 scanline_tex = build_scanline_texture(renderer, tex_h, opacity=cur_scanline_alpha)
+
             if is_idle:
-                fb = render_boot_logo_frame(logo_base, logo_mask, logo_diag_grid, frame)
-                fire_rgb = doom_fire.step()
-                fb[logo_fire_mask] = fire_rgb[logo_fire_mask]
-                sdl2.SDL_UpdateTexture(texture, None, fb.ctypes.data_as(ctypes.c_void_p), tex_w * 3)
+                # 1. Step tiny fire grid on CPU & upload small texture to GPU
+                fire_small = doom_fire.step()
+                sdl2.SDL_UpdateTexture(
+                    fire_tex, None, fire_small.ctypes.data_as(ctypes.c_void_p), doom_fire.fw * 3
+                )
+
+                # 2. Update foreground sheen only during active sweep frames
+                cycle = frame % (165 + 125)
+                if cycle < 165:
+                    shimmer_rgb = render_boot_logo_frame(logo_base, logo_mask, logo_diag_grid, frame)
+                    fg_rgba_work[:, :, :3] = shimmer_rgb
+                    sdl2.SDL_UpdateTexture(
+                        texture, None, fg_rgba_work.ctypes.data_as(ctypes.c_void_p), tex_w * 4
+                    )
+                elif cycle == 165:
+                    # Reset once at end of sweep; zero uploads during 125-frame pause
+                    sdl2.SDL_UpdateTexture(
+                        texture, None, fg_rgba_base.ctypes.data_as(ctypes.c_void_p), tex_w * 4
+                    )
             else:
                 cur_fmt = get_sdl_pixel_format(core.pixel_format)
                 need_recreate = (
@@ -692,9 +731,12 @@ def run_vyperdrive(rom_path: str | None = None,
                     sdl2.SDL_UpdateTexture(texture, None, core.frame_buffer, core.frame_pitch)
 
             sdl2.SDL_RenderClear(renderer)
+            if is_idle:
+                sdl2.SDL_RenderCopy(renderer, fire_tex, None, None)
             sdl2.SDL_RenderCopy(renderer, texture, None, None)
             if overlay.video.scanlines:
                 sdl2.SDL_RenderCopy(renderer, scanline_tex, None, None)
+
 
             rom_label = current_rom.name if current_rom is not None else "No ROM Loaded"
             overlay.render(rom_label, last_fps, rewinding=is_rewinding)
@@ -731,6 +773,7 @@ def run_vyperdrive(rom_path: str | None = None,
             sdl2.SDL_GameControllerClose(controller)
         if audio_dev > 0:
             sdl2.SDL_CloseAudioDevice(audio_dev)
+        sdl2.SDL_DestroyTexture(fire_tex)
         sdl2.SDL_DestroyTexture(texture)
         sdl2.SDL_DestroyTexture(scanline_tex)
         sdl2.SDL_DestroyRenderer(renderer)
