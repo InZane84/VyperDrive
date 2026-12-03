@@ -428,7 +428,7 @@ class VyperOverlay:
 
         self.video = VideoSettings()
 
-        self.on_core_option_changed = self.on_core_option_changed
+        self.on_core_option_changed = on_core_option_changed
         self.core_opts = CoreSettings.load()
 
         # Floating inspector window visibility (remain open even when top bar closes)
@@ -669,65 +669,65 @@ class VyperOverlay:
                 imgui.end_menu()
 
             # Genesis Plus GX CORE Options
-                     # --- Core Options Dropdown ---
-        if imgui.begin_menu("Core"):
-            changed, self.core_opts.no_sprite_limit = imgui.menu_item(
+            # --- Core Options Dropdown ---
+            if imgui.begin_menu("Core"):
+                changed, self.core_opts.no_sprite_limit = imgui.menu_item(
                 "Remove Sprite Limit (No Flicker)", "", self.core_opts.no_sprite_limit, True
-            )
-            if changed:
-                self.core_opts.save()
-                if self.on_core_option_changed:
-                    self.on_core_option_changed(
-                        "genesis_plus_gx_no_sprite_limit",
-                        "enabled" if self.core_opts.no_sprite_limit else "disabled",
+                )
+                if changed:
+                    self.core_opts.save()
+                    if self.on_core_option_changed:
+                        self.on_core_option_changed(
+                            "genesis_plus_gx_no_sprite_limit",
+                            "enabled" if self.core_opts.no_sprite_limit else "disabled",
+                        )
+
+                imgui.separator()
+
+                # CPU Overclock Combo
+                imgui.text("68K CPU Overclock:")
+                imgui.set_next_item_width(150.0)
+                oc_idx = self.core_opts.OVERCLOCK_CHOICES.index(self.core_opts.overclock)
+                changed, new_oc_idx = imgui.combo(
+                    "##CoreOverclock", oc_idx, self.core_opts.OVERCLOCK_CHOICES
                     )
+                if changed:
+                    self.core_opts.overclock = self.core_opts.OVERCLOCK_CHOICES[new_oc_idx]
+                    self.core_opts.save()
+                    if self.on_core_option_changed:
+                        self.on_core_option_changed(
+                            "genesis_plus_gx_overclock", self.core_opts.overclock
+                        )
 
-            imgui.separator()
+                # Audio Filter Combo
+                imgui.text("FM Audio Filter:")
+                imgui.set_next_item_width(150.0)
+                af_idx = self.core_opts.AUDIO_FILTER_CHOICES.index(self.core_opts.audio_filter)
+                changed, new_af_idx = imgui.combo(
+                    "##CoreAudioFilter", af_idx, self.core_opts.AUDIO_FILTER_CHOICES
+                )
+                if changed:
+                    self.core_opts.audio_filter = self.core_opts.AUDIO_FILTER_CHOICES[new_af_idx]
+                    self.core_opts.save()
+                    if self.on_core_option_changed:
+                        self.on_core_option_changed(
+                            "genesis_plus_gx_audio_filter", self.core_opts.audio_filter
+                        )
 
-            # CPU Overclock Combo
-            imgui.text("68K CPU Overclock:")
-            imgui.set_next_item_width(150.0)
-            oc_idx = self.core_opts.OVERCLOCK_CHOICES.index(self.core_opts.overclock)
-            changed, new_oc_idx = imgui.combo(
-                "##CoreOverclock", oc_idx, self.core_opts.OVERCLOCK_CHOICES
-            )
-            if changed:
-                self.core_opts.overclock = self.core_opts.OVERCLOCK_CHOICES[new_oc_idx]
-                self.core_opts.save()
-                if self.on_core_option_changed:
-                    self.on_core_option_changed(
-                        "genesis_plus_gx_overclock", self.core_opts.overclock
-                    )
+                # YM2612 Chip Model Combo
+                imgui.text("YM2612 Synth Core:")
+                imgui.set_next_item_width(150.0)
+                ym_idx = self.core_opts.YM2612_CHOICES.index(self.core_opts.ym2612)
+                changed, new_ym_idx = imgui.combo(
+                    "##CoreYM2612", ym_idx, self.core_opts.YM2612_CHOICES
+                )
+                if changed:
+                    self.core_opts.ym2612 = self.core_opts.YM2612_CHOICES[new_ym_idx]
+                    self.core_opts.save()
+                    if self.on_core_option_changed:
+                        self.on_core_option_changed("genesis_plus_gx_ym2612", self.core_opts.ym2612)
 
-            # Audio Filter Combo
-            imgui.text("FM Audio Filter:")
-            imgui.set_next_item_width(150.0)
-            af_idx = self.core_opts.AUDIO_FILTER_CHOICES.index(self.core_opts.audio_filter)
-            changed, new_af_idx = imgui.combo(
-                "##CoreAudioFilter", af_idx, self.core_opts.AUDIO_FILTER_CHOICES
-            )
-            if changed:
-                self.core_opts.audio_filter = self.core_opts.AUDIO_FILTER_CHOICES[new_af_idx]
-                self.core_opts.save()
-                if self.on_core_option_changed:
-                    self.on_core_option_changed(
-                        "genesis_plus_gx_audio_filter", self.core_opts.audio_filter
-                    )
-
-            # YM2612 Chip Model Combo
-            imgui.text("YM2612 Synth Core:")
-            imgui.set_next_item_width(150.0)
-            ym_idx = self.core_opts.YM2612_CHOICES.index(self.core_opts.ym2612)
-            changed, new_ym_idx = imgui.combo(
-                "##CoreYM2612", ym_idx, self.core_opts.YM2612_CHOICES
-            )
-            if changed:
-                self.core_opts.ym2612 = self.core_opts.YM2612_CHOICES[new_ym_idx]
-                self.core_opts.save()
-                if self.on_core_option_changed:
-                    self.on_core_option_changed("genesis_plus_gx_ym2612", self.core_opts.ym2612)
-
-            imgui.end_menu()
+                imgui.end_menu()
 
 
             # --- ROMs Dropdown ---

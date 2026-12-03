@@ -485,7 +485,11 @@ def run_vyperdrive(rom_path: str | None = None,
         on_quit=handle_quit,
         on_save_state=handle_save_state,
         on_load_state=handle_load_state,
+        on_core_option_changed=core.set_core_option,
     )
+    for k, v in overlay.core_opts.to_libretro_dict().items():
+        core.set_core_option(k, v)
+
     overlay.video.scanlines = True
     overlay.video.linear_filter = False
 
