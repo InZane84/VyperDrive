@@ -299,7 +299,7 @@ def run_vyperdrive(rom_path: str | None = None,
 
     core = GenesisPlusGXCore(core_path)
     fps = 59.92274
-    sample_rate = 48000
+    sample_rate = 44100
 
     if sdl2.SDL_Init(
         sdl2.SDL_INIT_VIDEO | sdl2.SDL_INIT_AUDIO | sdl2.SDL_INIT_GAMECONTROLLER

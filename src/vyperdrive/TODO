@@ -1,0 +1,15 @@
+
+
+
+
+should be able to launch the program without providing a ROM file
+or a CORE file. On Start with no ROM loaded it shows the idle screen
+
+Menubar and Status bar should appear at program launch
+
+render the doom fire effect on the gpu
+
+the annoying ass mouse pointer issue when resizing the window
+needs to be fixed!!!!!
+
+tweak the scanline effect. kinda crappy 
