@@ -361,12 +361,14 @@ class VyperOverlay:
         on_quit: Callable[[], None],
         on_save_state: Callable[[], None],
         on_load_state: Callable[[], None],
+        on_power_off: Callable[[], None] | None = None,
         hw: dict[str, Any] | None = None,
     ) -> None:
         self.ui = SDL2ImGuiRenderer(window, renderer)
         self.rom_dir = rom_dir
         self.start_dir = Path.cwd()
         self.on_reset = on_reset
+        self.on_power_off = on_power_off
         self.on_load_rom = on_load_rom
         self.on_quit = on_quit
         self.on_save_state = on_save_state
@@ -609,6 +611,9 @@ class VyperOverlay:
                 if imgui.menu_item("Hard Reset", "", False, True)[0]:
                     self.on_reset()
                     self.visible = False
+                if imgui.menu_item("Power Off", "", False, current_rom_name != "No ROM Loaded")[0]:
+                    if self.on_power_off is not None:
+                        self.on_power_off()
                 imgui.separator()
                 if imgui.menu_item("Quit", "", False, True)[0]:
                     self.on_quit()

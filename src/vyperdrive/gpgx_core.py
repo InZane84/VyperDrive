@@ -305,6 +305,14 @@ class GenesisPlusGXCore:
         
         return av_info
 
+    def unload_rom(self):
+        if self.game_loaded:
+            self.lib.retro_unload_game()
+            self.game_loaded = False
+            self.frame_buffer = None
+            self.audio_buffer.clear()
+
+
     def reset(self):
         if self.game_loaded:
             self.lib.retro_reset()

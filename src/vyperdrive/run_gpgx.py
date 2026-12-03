@@ -398,6 +398,32 @@ def run_vyperdrive(rom_path: str | None = None,
         rewind_buffer.clear()
         core.reset()
 
+    def handle_power_off() -> None:
+        nonlocal current_rom, tex_w, tex_h, tex_fmt, texture, scanline_tex
+        if current_rom is not None and core.game_loaded:
+            core.save_sram(current_rom.with_suffix(".srm"))
+        core.unload_rom()
+        current_rom = None
+        rewind_buffer.clear()
+        overlay.paused = False
+
+        if audio_dev > 0:
+            sdl2.SDL_ClearQueuedAudio(audio_dev)
+
+        # Restore RGB24 texture & logical size for the idle splash + Doom fire
+        tex_w, tex_h = splash_w, splash_h
+        tex_fmt = sdl2.SDL_PIXELFORMAT_RGB24
+        sdl2.SDL_DestroyTexture(texture)
+        sdl2.SDL_DestroyTexture(scanline_tex)
+        texture = create_stream_texture(renderer, tex_fmt, tex_w, tex_h, linear=False)
+        scanline_tex = build_scanline_texture(
+            renderer, tex_h, opacity=overlay.video.scanline_alpha
+        )
+        sdl2.SDL_RenderSetLogicalSize(renderer, tex_w, tex_h)
+        sync_overlay_hw()
+        print("[GPGX] Powered off -> returning to idle splash")
+
+
     def handle_load_rom(new_rom: Path) -> None:
         
         nonlocal current_rom
@@ -446,6 +472,7 @@ def run_vyperdrive(rom_path: str | None = None,
         renderer=renderer,
         rom_dir=default_rom_dir,
         on_reset=handle_reset,
+        on_power_off=handle_power_off,
         on_load_rom=handle_load_rom,
         on_quit=handle_quit,
         on_save_state=handle_save_state,
@@ -494,6 +521,7 @@ def run_vyperdrive(rom_path: str | None = None,
             return None
 
     splash_bg = load_idle_splash(find_splash_image())
+    splash_w, splash_h = tex_w, tex_h
     logo_base, logo_mask, logo_fire_mask = build_vyperdrive_boot_logo(
         tex_w, tex_h, bg_fb=splash_bg
     )
