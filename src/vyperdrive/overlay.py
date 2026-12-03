@@ -94,6 +94,52 @@ class VideoSettings:
     linear_filter: bool = False
 
 @dataclass
+class CoreSettings:
+    """Live Genesis Plus GX libretro core options persisted to disk."""
+
+    CONFIG_PATH = Path.home() / ".config" / "vyperdrive" / "core_options.json"
+
+    no_sprite_limit: bool = True
+    overclock: str = "100%"
+    audio_filter: str = "disabled"
+    ym2612: str = "mame (ym2612)"
+
+    OVERCLOCK_CHOICES = ["100%", "125%", "150%", "175%", "200%"]
+    AUDIO_FILTER_CHOICES = ["disabled", "low-pass"]
+    YM2612_CHOICES = ["mame (ym2612)", "nuked (ym2612)", "nuked (ym3438)"]
+
+    def to_libretro_dict(self) -> dict[str, str]:
+        return {
+            "genesis_plus_gx_no_sprite_limit": "enabled" if self.no_sprite_limit else "disabled",
+            "genesis_plus_gx_overclock": self.overclock,
+            "genesis_plus_gx_audio_filter": self.audio_filter,
+            "genesis_plus_gx_ym2612": self.ym2612,
+        }
+
+    def save(self) -> None:
+        self.CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+        self.CONFIG_PATH.write_text(json.dumps(self.to_libretro_dict(), indent=2))
+
+    @classmethod
+    def load(cls) -> CoreSettings:
+        cfg = cls()
+        if not cfg.CONFIG_PATH.exists():
+            return cfg
+        try:
+            data = json.loads(cfg.CONFIG_PATH.read_text())
+            cfg.no_sprite_limit = data.get("genesis_plus_gx_no_sprite_limit", "enabled") == "enabled"
+            if data.get("genesis_plus_gx_overclock") in cls.OVERCLOCK_CHOICES:
+                cfg.overclock = data["genesis_plus_gx_overclock"]
+            if data.get("genesis_plus_gx_audio_filter") in cls.AUDIO_FILTER_CHOICES:
+                cfg.audio_filter = data["genesis_plus_gx_audio_filter"]
+            if data.get("genesis_plus_gx_ym2612") in cls.YM2612_CHOICES:
+                cfg.ym2612 = data["genesis_plus_gx_ym2612"]
+        except Exception:
+            pass
+        return cfg
+
+
+@dataclass
 class ControlBindings:
     """Stores active-low Genesis bitmask mappings for PS4 controller and keyboard."""
 
@@ -362,6 +408,7 @@ class VyperOverlay:
         on_load_state: Callable[[], None],
         on_power_off: Callable[[], None] | None = None,
         hw: dict[str, Any] | None = None,
+        on_core_option_changed: Callable[[str, str], None] | None = None,
     ) -> None:
         self.ui = SDL2ImGuiRenderer(window, renderer)
         self.rom_dir = rom_dir
@@ -380,6 +427,9 @@ class VyperOverlay:
         self.bindings = ControlBindings.load(self.CONFIG_PATH)
 
         self.video = VideoSettings()
+
+        self.on_core_option_changed = self.on_core_option_changed
+        self.core_opts = CoreSettings.load()
 
         # Floating inspector window visibility (remain open even when top bar closes)
         self.show_cpu_vdp: bool = False
@@ -617,6 +667,68 @@ class VyperOverlay:
                 if imgui.menu_item("Quit", "", False, True)[0]:
                     self.on_quit()
                 imgui.end_menu()
+
+            # Genesis Plus GX CORE Options
+                     # --- Core Options Dropdown ---
+        if imgui.begin_menu("Core"):
+            changed, self.core_opts.no_sprite_limit = imgui.menu_item(
+                "Remove Sprite Limit (No Flicker)", "", self.core_opts.no_sprite_limit, True
+            )
+            if changed:
+                self.core_opts.save()
+                if self.on_core_option_changed:
+                    self.on_core_option_changed(
+                        "genesis_plus_gx_no_sprite_limit",
+                        "enabled" if self.core_opts.no_sprite_limit else "disabled",
+                    )
+
+            imgui.separator()
+
+            # CPU Overclock Combo
+            imgui.text("68K CPU Overclock:")
+            imgui.set_next_item_width(150.0)
+            oc_idx = self.core_opts.OVERCLOCK_CHOICES.index(self.core_opts.overclock)
+            changed, new_oc_idx = imgui.combo(
+                "##CoreOverclock", oc_idx, self.core_opts.OVERCLOCK_CHOICES
+            )
+            if changed:
+                self.core_opts.overclock = self.core_opts.OVERCLOCK_CHOICES[new_oc_idx]
+                self.core_opts.save()
+                if self.on_core_option_changed:
+                    self.on_core_option_changed(
+                        "genesis_plus_gx_overclock", self.core_opts.overclock
+                    )
+
+            # Audio Filter Combo
+            imgui.text("FM Audio Filter:")
+            imgui.set_next_item_width(150.0)
+            af_idx = self.core_opts.AUDIO_FILTER_CHOICES.index(self.core_opts.audio_filter)
+            changed, new_af_idx = imgui.combo(
+                "##CoreAudioFilter", af_idx, self.core_opts.AUDIO_FILTER_CHOICES
+            )
+            if changed:
+                self.core_opts.audio_filter = self.core_opts.AUDIO_FILTER_CHOICES[new_af_idx]
+                self.core_opts.save()
+                if self.on_core_option_changed:
+                    self.on_core_option_changed(
+                        "genesis_plus_gx_audio_filter", self.core_opts.audio_filter
+                    )
+
+            # YM2612 Chip Model Combo
+            imgui.text("YM2612 Synth Core:")
+            imgui.set_next_item_width(150.0)
+            ym_idx = self.core_opts.YM2612_CHOICES.index(self.core_opts.ym2612)
+            changed, new_ym_idx = imgui.combo(
+                "##CoreYM2612", ym_idx, self.core_opts.YM2612_CHOICES
+            )
+            if changed:
+                self.core_opts.ym2612 = self.core_opts.YM2612_CHOICES[new_ym_idx]
+                self.core_opts.save()
+                if self.on_core_option_changed:
+                    self.on_core_option_changed("genesis_plus_gx_ym2612", self.core_opts.ym2612)
+
+            imgui.end_menu()
+
 
             # --- ROMs Dropdown ---
             if imgui.begin_menu("ROMs"):

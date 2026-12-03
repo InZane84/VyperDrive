@@ -96,6 +96,12 @@ class RetroSystemAVInfo(ctypes.Structure):
         ("timing", RetroSystemTiming),
     ]
 
+class RetroVariable(ctypes.Structure):
+    _fields_ = [
+        ("key", ctypes.c_char_p),
+        ("value", ctypes.c_char_p)
+    ]
+
 
 CB_ENVIRONMENT = ctypes.CFUNCTYPE(ctypes.c_bool,
                                   ctypes.c_uint,
@@ -150,6 +156,21 @@ class GenesisPlusGXCore:
         self._setup_signatures()
         self._register_callbacks()
         self.lib.retro_init()
+
+        self.core_options: dict[str, str] = {
+            "genesis_plus_gx_no_sprite_limit": "enabled",
+            "genesis_plus_gx_overclock": "100%",
+            "genesis_plus_gx_audio_filter": "disabled",
+            "genesis_plus_gx_ym2612": "mame (ym2612)",
+        }
+        self._options_dirty = True
+        self._var_val_bufs: dict[str, bytes] = {}
+
+    def set_core_option(self, key: str, value: str) -> None:
+        if self.core_options.get(key) != value:
+            self.core_options[key] = value
+            self._options_dirty = True
+
 
     def _setup_signatures(self):
         self.lib.retro_init.restype = None
@@ -231,9 +252,21 @@ class GenesisPlusGXCore:
             self.frame_height = geom.base_height
             return True
 
+        elif cmd == RETRO_ENVIRONMENT_GET_VARIABLE:
+            var = ctypes.cast(data, ctypes.POINTER(RetroVariable)).contents
+            if var.key:
+                key_str = var.key.decode("utf-8")
+                if key_str in self.core_options:
+                    encoded = self.core_options[key_str].encode("utf-8")
+                    self._var_val_bufs[key_str] = encoded
+                    var.value = encoded
+                    return True
+            return False
+
         elif cmd == RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE:
             ptr = ctypes.cast(data, ctypes.POINTER(ctypes.c_bool))
-            ptr.contents.value = False
+            ptr.contents.value = self._options_dirty
+            self._options_dirty = False
             return True
 
         return False
