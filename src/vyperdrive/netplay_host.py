@@ -1,0 +1,258 @@
+import socket
+import struct
+import threading
+import queue
+import time
+import numpy as np
+
+
+# Prefer LZ4 (~0.15ms/frame, GIL-free); fall back to built-in zlib level 1 (~1.5ms/frame)
+try:
+    import lz4.frame
+    CODEC_ID = 1
+    def compress_bytes(data: bytes) -> bytes:
+        return lz4.frame.compress(data, compression_level=0)
+except ImportError:
+    import zlib
+    CODEC_ID = 2
+    def compress_bytes(data: bytes) -> bytes:
+        return zlib.compress(data, level=1)
+
+
+# Packet Types
+MSG_HELLO     = 0x00  # Client -> Host: join request
+MSG_WELCOME   = 0x01  # Host -> Client: accept + session config
+MSG_KEYFRAME  = 0x02  # Host -> Client: full RGB565 frame + audio
+MSG_DELTA     = 0x03  # Host -> Client: XOR delta frame + audio
+MSG_INPUT_ACK = 0x04  # Client -> Host: P2 16-bit button mask + last_received_frame_id
+MSG_BYE       = 0x05  # Either -> Either: clean disconnect
+
+# Header: msg_type(B), codec(B), frame_id(I), base_frame_id(I), width(H), height(H), audio_len(H), video_len(I)
+VIDEO_HEADER_FMT = "<BBIIHHHI"
+VIDEO_HEADER_SIZE = struct.calcsize(VIDEO_HEADER_FMT)
+
+# Client Input Packet: msg_type(B), button_mask(H), ack_frame_id(I)
+INPUT_PACKET_FMT = "<BHI"
+INPUT_PACKET_SIZE = struct.calcsize(INPUT_PACKET_FMT)
+
+KEYFRAME_INTERVAL = 60       # Periodic keyframe every 1s
+MAX_UNACKED_FRAMES = 4       # Force keyframe if client lags >4 frames (~66ms)
+HISTORY_BUFFER_SIZE = 32     # Keep last 32 frames for exact base_frame XOR matching
+CLIENT_TIMEOUT_SEC = 5.0     # Drop client if silent for 5s
+
+
+class NetplayHost:
+    def __init__(self, bind_ip: str = "0.0.0.0", port: int = 27015, sample_rate: int = 44100):
+        self.bind_ip = bind_ip
+        self.port = port
+        self.sample_rate = sample_rate
+
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.sock.bind((self.bind_ip, self.port))
+        self.sock.setblocking(False)
+
+        # Shared state read/written across threads
+        self.client_addr = None
+        self.client_name = ""
+        self.last_client_seen = 0.0
+        self.p2_input_mask = 0        # Atomic int read by main thread for Port 2
+        self.client_acked_frame = -1  # Latest frame_id confirmed by client
+
+        # Producer-Consumer queue (main thread -> network worker)
+        self.tx_queue = queue.Queue(maxsize=2)
+
+        # Worker-only state
+        self.frame_id = 0
+        self.frame_history = {}       # {frame_id: np.ndarray(uint16)}
+        self.running = False
+        self.worker_thread = None
+
+        # Live telemetry stats (for your ImGui overlay)
+        self.stats = {
+            "connected": False,
+            "client_addr": None,
+            "client_name": "",
+            "kbps_out": 0.0,
+            "last_pkt_bytes": 0,
+            "codec": "LZ4" if CODEC_ID == 1 else "ZLIB",
+        }
+        self._bytes_sent_window = 0
+        self._last_stat_time = time.monotonic()
+
+    def start(self):
+        if self.running:
+            return
+        self.running = True
+        self.worker_thread = threading.Thread(
+            target=self._worker_loop, name="VyperSync-HostNet", daemon=True
+        )
+        self.worker_thread.start()
+
+    def stop(self):
+        self.running = False
+        if self.client_addr:
+            try:
+                self.sock.sendto(struct.pack("<B", MSG_BYE), self.client_addr)
+            except OSError:
+                pass
+        if self.worker_thread:
+            self.worker_thread.join(timeout=1.0)
+        self.sock.close()
+
+    def get_p2_input(self) -> int:
+        """Called from main 60Hz thread inside retro_input_state_t for port 1."""
+        return self.p2_input_mask if self.client_addr is not None else 0
+
+    def push_frame(self, fb_uint16: np.ndarray, audio_pcm_bytes: bytes):
+        """
+        Called from main 60Hz thread right after retro_run().
+        Never blocks the main emulation loop.
+        """
+        if self.client_addr is None:
+            return
+        try:
+            # Must copy fb_uint16 because libretro reuses its internal framebuffer memory!
+            self.tx_queue.put_nowait((fb_uint16.copy(), audio_pcm_bytes))
+        except queue.Full:
+            # Drop outbound frame if network thread is saturated
+            pass
+
+    def _poll_incoming(self):
+        """Drain all pending UDP packets from client."""
+        now = time.monotonic()
+        while True:
+            try:
+                data, addr = self.sock.recvfrom(1024)
+            except BlockingIOError:
+                break
+            except OSError:
+                break
+
+            if not data:
+                continue
+
+            msg_type = data[0]
+
+            if msg_type == MSG_HELLO:
+                # Client handshake: [0x00][proto_ver:B][name_utf8...]
+                proto_ver = data[1] if len(data) > 1 else 1
+                if proto_ver != 1:
+                    continue
+                name = data[2:34].decode("utf-8", errors="ignore").strip() or "Player 2"
+                self.client_addr = addr
+                self.client_name = name
+                self.last_client_seen = now
+                self.p2_input_mask = 0
+                self.client_acked_frame = -1
+                self.frame_history.clear()
+
+                # Send WELCOME: [0x01][codec:B][sample_rate:I]
+                welcome_pkt = struct.pack("<BBI", MSG_WELCOME, CODEC_ID, self.sample_rate)
+                self.sock.sendto(welcome_pkt, addr)
+
+                self.stats["connected"] = True
+                self.stats["client_addr"] = f"{addr[0]}:{addr[1]}"
+                self.stats["client_name"] = name
+
+            elif msg_type == MSG_INPUT_ACK and addr == self.client_addr:
+                if len(data) >= INPUT_PACKET_SIZE:
+                    _, mask, ack_id = struct.unpack(INPUT_PACKET_FMT, data[:INPUT_PACKET_SIZE])
+                    self.p2_input_mask = mask
+                    if ack_id > self.client_acked_frame:
+                        self.client_acked_frame = ack_id
+                    self.last_client_seen = now
+
+            elif msg_type == MSG_BYE and addr == self.client_addr:
+                self._disconnect_client()
+
+        # Check client timeout
+        if self.client_addr is not None and (now - self.last_client_seen) > CLIENT_TIMEOUT_SEC:
+            self._disconnect_client()
+
+    def _disconnect_client(self):
+        self.client_addr = None
+        self.client_name = ""
+        self.p2_input_mask = 0
+        self.client_acked_frame = -1
+        self.frame_history.clear()
+        self.stats["connected"] = False
+        self.stats["client_addr"] = None
+        self.stats["client_name"] = ""
+        self.stats["kbps_out"] = 0.0
+
+    def _worker_loop(self):
+        while self.running:
+            self._poll_incoming()
+
+            try:
+                fb, audio_bytes = self.tx_queue.get(timeout=0.008)
+            except queue.Empty:
+                self._update_stats()
+                continue
+
+            if self.client_addr is None:
+                continue
+
+            h, w = fb.shape
+            fid = self.frame_id
+
+            # Determine if we have a valid acknowledged base frame to XOR against
+            base_id = self.client_acked_frame
+            base_fb = self.frame_history.get(base_id)
+
+            need_keyframe = (
+                base_fb is None
+                or base_fb.shape != fb.shape
+                or (fid % KEYFRAME_INTERVAL == 0)
+                or ((fid - base_id) > MAX_UNACKED_FRAMES)
+            )
+
+            if need_keyframe:
+                msg_type = MSG_KEYFRAME
+                base_id = fid
+                raw_video = fb.tobytes()
+            else:
+                msg_type = MSG_DELTA
+                # Vectorized XOR against the exact frame the client currently holds
+                delta = np.bitwise_xor(fb, base_fb)
+                raw_video = delta.tobytes()
+
+            compressed_video = compress_bytes(raw_video)
+
+            header = struct.pack(
+                VIDEO_HEADER_FMT,
+                msg_type,
+                CODEC_ID,
+                fid,
+                base_id,
+                w,
+                h,
+                len(audio_bytes),
+                len(compressed_video),
+            )
+            packet = header + audio_bytes + compressed_video
+
+            # Store frame in sliding history window for future ACKed deltas
+            self.frame_history[fid] = fb
+            oldest_allowed = fid - HISTORY_BUFFER_SIZE
+            if oldest_allowed in self.frame_history:
+                del self.frame_history[oldest_allowed]
+
+            if len(packet) < 65000:
+                try:
+                    sent = self.sock.sendto(packet, self.client_addr)
+                    self._bytes_sent_window += sent
+                    self.stats["last_pkt_bytes"] = sent
+                except OSError:
+                    pass
+
+            self.frame_id += 1
+            self._update_stats()
+
+    def _update_stats(self):
+        now = time.monotonic()
+        elapsed = now - self._last_stat_time
+        if elapsed >= 1.0:
+            self.stats["kbps_out"] = (self._bytes_sent_window * 8.0) / (elapsed * 1000.0)
+            self._bytes_sent_window = 0
+            self._last_stat_time = now

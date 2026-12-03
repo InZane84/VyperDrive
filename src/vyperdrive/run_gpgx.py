@@ -51,6 +51,7 @@ from .gpgx_core import (
 )
 
 from .overlay import VyperOverlay
+from .netplay_host import NetplayHost
 
 # Keyboard -> Libretro Joypad mapping (configured for 6-Button Sega Genesis Pad)
 KEYMAP = {
@@ -336,6 +337,10 @@ def run_vyperdrive(rom_path: str | None = None,
 
     max_queued_bytes = calc_audio_limits(fps)
 
+    net_host = NetplayHost(bind_ip="0.0.0.0", port=27015, sample_rate=sample_rate)
+    net_host.start()
+
+
     tex_w, tex_h = 320, 224
     tex_fmt = sdl2.SDL_PIXELFORMAT_RGB24
     cur_linear = False
@@ -368,6 +373,7 @@ def run_vyperdrive(rom_path: str | None = None,
 
         fps = av_info.timing.fps if av_info.timing.fps > 0 else 59.92274
         sample_rate = int(av_info.timing.sample_rate) if av_info.timing.sample_rate > 0 else 48000
+        net_host.sample_rate = sample_rate
         max_queued_bytes = calc_audio_limits(fps)
 
         new_fmt = get_sdl_pixel_format(core.pixel_format)
@@ -676,7 +682,45 @@ def run_vyperdrive(rom_path: str | None = None,
                             core.step_frame()
                 else:
                     core.apply_vyper_pad_mask(pad_state, port=0)
+
+                    # Apply Player 2 remote input (convert active-high Libretro mask -> active-low Vyper mask)
+                    p2_retro = net_host.get_p2_input()
+                    if p2_retro:
+                        p2_vyper = 0xFF
+                        # Map Libretro bits (UP=4, DOWN=5, LEFT=6, RIGHT=7, Y(A)=1, B(B)=0, A(C)=8, START=3)
+                        if p2_retro & (1 << RETRO_DEVICE_ID_JOYPAD_UP):    p2_vyper &= ~0x01
+                        if p2_retro & (1 << RETRO_DEVICE_ID_JOYPAD_DOWN):  p2_vyper &= ~0x02
+                        if p2_retro & (1 << RETRO_DEVICE_ID_JOYPAD_LEFT):  p2_vyper &= ~0x04
+                        if p2_retro & (1 << RETRO_DEVICE_ID_JOYPAD_RIGHT): p2_vyper &= ~0x08
+                        if p2_retro & (1 << RETRO_DEVICE_ID_JOYPAD_Y):     p2_vyper &= ~0x10  # Genesis A
+                        if p2_retro & (1 << RETRO_DEVICE_ID_JOYPAD_B):     p2_vyper &= ~0x20  # Genesis B
+                        if p2_retro & (1 << RETRO_DEVICE_ID_JOYPAD_A):     p2_vyper &= ~0x40  # Genesis C
+                        if p2_retro & (1 << RETRO_DEVICE_ID_JOYPAD_START): p2_vyper &= ~0x80  # Genesis Start
+                        core.apply_vyper_pad_mask(p2_vyper, port=1)
+                    else:
+                        core.apply_vyper_pad_mask(0xFF, port=1)
+
                     core.step_frame()
+
+                    # Stream RGB565 framebuffer + PCM audio to connected Guest Client
+                    # Important note: net_host.push_frame expects RETRO_PIXEL_FORMAT_RGB565
+                    # which is the default for GPGX/Blastem, so check that:
+                    #
+                    # core.pixel_format == RETRO_PIXEL_FORMAT_RGB565
+                    #
+                    # if a core is loaded that ouputs XRGB8888 
+
+
+                    if net_host.client_addr is not None and core.frame_buffer:
+                        stride_px = core.frame_pitch // 2
+                        raw_fb = np.ctypeslib.as_array(
+                            ctypes.cast(core.frame_buffer, ctypes.POINTER(ctypes.c_uint16)),
+                            shape=(core.frame_height, stride_px),
+                        )
+                        fb_view = raw_fb[:, :core.frame_width]
+                        pcm_bytes = bytes(core.audio_buffer) if core.audio_buffer else b""
+                        net_host.push_frame(fb_view, pcm_bytes)
+
                     if frame % 10 == 0:
                         snap = core.serialize_state(compress_level=1)
                         if snap:
@@ -770,6 +814,7 @@ def run_vyperdrive(rom_path: str | None = None,
                     core.save_sram(current_rom.with_suffix(".srm"))
 
     finally:
+        net_host.stop()
         if current_rom is not None and core.game_loaded:
             core.save_sram(current_rom.with_suffix(".srm"))
         overlay.shutdown()
