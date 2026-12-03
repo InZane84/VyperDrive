@@ -306,6 +306,11 @@ def run_vyperdrive(rom_path: str | None = None,
     ) != 0:
         raise RuntimeError(f"SDL_Init failed: {sdl2.SDL_GetError().decode()}")
 
+    sdl2.SDL_SetHint(sdl2.SDL_HINT_MOUSE_AUTO_CAPTURE, b"1")
+    # Prevent SDL2 from distorting mouse event coordinates
+    # when switching between 320x224 (MD) and 256x192 (SMS)
+    sdl2.SDL_SetHint(b"SDL_MOUSE_RELATIVE_SCALING", b"0")
+
     window = sdl2.SDL_CreateWindow(
         b"VyperDrive - version 0.5",
         sdl2.SDL_WINDOWPOS_CENTERED,

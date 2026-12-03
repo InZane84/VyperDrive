@@ -170,14 +170,11 @@ class SDL2ImGuiRenderer:
         imgui.style_colors_dark()
         self._textures: dict[int, ctypes.c_void_p] = {}
 
-    def _to_window_coords(self, lx: float, ly: float) -> tuple[float, float]:
-        lw, lh = ctypes.c_int(0), ctypes.c_int(0)
-        ww, wh = ctypes.c_int(0), ctypes.c_int(0)
-        sdl2.SDL_RenderGetLogicalSize(self.renderer, ctypes.byref(lw), ctypes.byref(lh))
-        sdl2.SDL_GetWindowSize(self.window, ctypes.byref(ww), ctypes.byref(wh))
-        if lw.value > 0 and lh.value > 0 and ww.value > 0 and wh.value > 0:
-            return lx * (ww.value / lw.value), ly * (wh.value / lh.value)
-        return lx, ly
+    def _get_raw_mouse_pos(self) -> tuple[float, float]:
+        """Reads true OS window mouse coordinates unaffected by SDL_RenderSetLogicalSize."""
+        mx, my = ctypes.c_int(0), ctypes.c_int(0)
+        sdl2.SDL_GetMouseState(ctypes.byref(mx), ctypes.byref(my))
+        return float(mx.value), float(my.value)
 
 
     def process_event(self, event: sdl2.SDL_Event) -> bool:
@@ -187,11 +184,11 @@ class SDL2ImGuiRenderer:
         etype = event.type
         
         if etype == sdl2.SDL_MOUSEMOTION:
-            mx, my = self._to_window_coords(float(event.motion.x), float(event.motion.y))
+            mx, my = self._get_raw_mouse_pos()
             io.add_mouse_pos_event(mx, my)
             return io.want_capture_mouse
         if etype in (sdl2.SDL_MOUSEBUTTONDOWN, sdl2.SDL_MOUSEBUTTONUP):
-            mx, my = self._to_window_coords(float(event.button.x), float(event.button.y))
+            mx, my = self._get_raw_mouse_pos()
             io.add_mouse_pos_event(mx, my)
             btn_map = {
                 sdl2.SDL_BUTTON_LEFT: 0,
@@ -248,6 +245,8 @@ class SDL2ImGuiRenderer:
         h = ctypes.c_int(0)
         sdl2.SDL_GetWindowSize(self.window, ctypes.byref(w), ctypes.byref(h))
         io.display_size = imgui.ImVec2(float(max(1, w.value)), float(max(1, h.value)))
+        mx, my = self._get_raw_mouse_pos()
+        io.add_mouse_pos_event(mx, my)
         io.delta_time = 1.0 / 60.0
         imgui.new_frame()
 
