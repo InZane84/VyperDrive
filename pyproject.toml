@@ -39,4 +39,5 @@ build-backend = "uv_build"
 [dependency-groups]
 dev = [
     "ipython>=9.19.1",
+    "nuitka>=4.4.1",
 ]

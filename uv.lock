@@ -183,6 +183,12 @@ wheels = [
 ]
 
 [[package]]
+name = "nuitka"
+version = "4.4.1"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/38/52/f88a5b22183c26483ea6853971531e2576794a889aa6283faf4c75f89b33/nuitka-4.4.1.tar.gz", hash = "sha256:217fe3dcf4c9a7a946286c48a3e539517674298af8d42975b47576b3adedbf17", size = 4948510, upload-time = "2026-12-01T12:32:11.847Z" }
+
+[[package]]
 name = "numba"
 version = "0.68.1"
 source = { registry = "https://pypi.org/simple" }
@@ -463,6 +469,7 @@ dependencies = [
 [package.dev-dependencies]
 dev = [
     { name = "ipython" },
+    { name = "nuitka" },
 ]
 
 [package.metadata]
@@ -479,7 +486,10 @@ requires-dist = [
 ]
 
 [package.metadata.requires-dev]
-dev = [{ name = "ipython", specifier = ">=9.19.1" }]
+dev = [
+    { name = "ipython", specifier = ">=9.19.1" },
+    { name = "nuitka", specifier = ">=4.4.1" },
+]
 
 [[package]]
 name = "wcwidth"

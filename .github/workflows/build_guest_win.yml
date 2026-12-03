@@ -1,0 +1,36 @@
+name: Build Windows Guest Client (Nuitka)
+
+on:
+  workflow_dispatch:  # Trigger manually from GitHub Actions tab
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies & Nuitka
+        run: |
+          python -m pip install --upgrade pip
+          pip install numpy pysdl2 pysdl2-dll nuitka
+
+      - name: Compile native Windows executable
+        run: |
+          python -m nuitka `
+            --onefile `
+            --standalone `
+            --windows-console-mode=attach `
+            --remove-output `
+            --output-filename=VyperSyncGuest.exe `
+            guest_client.py
+
+      - name: Upload Windows EXE artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: VyperSyncGuest-Windows
+          path: VyperSyncGuest.exe
