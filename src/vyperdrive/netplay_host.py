@@ -1,9 +1,28 @@
+# SPDX-FileCopyrightText: 2026 <InZane>
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# This program is free software; you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation; version 2 of the License.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License along
+# with this program; if not, write to the Free Software Foundation, Inc.,
+# 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
+
+
 import socket
 import struct
 import threading
 import queue
 import time
 import numpy as np
+
+from .adpcm import encode_stereo_adpcm
 
 
 # Prefer LZ4 (~0.15ms/frame, GIL-free); fall back to built-in zlib level 1 (~1.5ms/frame)
@@ -35,7 +54,7 @@ VIDEO_HEADER_SIZE = struct.calcsize(VIDEO_HEADER_FMT)
 INPUT_PACKET_FMT = "<BHI"
 INPUT_PACKET_SIZE = struct.calcsize(INPUT_PACKET_FMT)
 
-KEYFRAME_INTERVAL = 60       # Periodic keyframe every 1s
+KEYFRAME_INTERVAL = 180       # Periodic keyframe every 3s
 MAX_UNACKED_FRAMES = 4       # Force keyframe if client lags >4 frames (~66ms)
 HISTORY_BUFFER_SIZE = 32     # Keep last 32 frames for exact base_frame XOR matching
 CLIENT_TIMEOUT_SEC = 5.0     # Drop client if silent for 5s
@@ -217,7 +236,10 @@ class NetplayHost:
                 delta = np.bitwise_xor(fb, base_fb)
                 raw_video = delta.tobytes()
 
-            compressed_video = compress_bytes(raw_video)
+            # Compress raw PCM audio + raw video in a single block
+            audio_bytes = encode_stereo_adpcm(audio_bytes)
+            combined_raw = audio_bytes + raw_video
+            compressed_payload = compress_bytes(combined_raw)
 
             header = struct.pack(
                 VIDEO_HEADER_FMT,
@@ -227,10 +249,10 @@ class NetplayHost:
                 base_id,
                 w,
                 h,
-                len(audio_bytes),
-                len(compressed_video),
+                len(audio_bytes),         # Uncompressed audio byte length so client can split after decompress
+                len(compressed_payload),  # Total compressed payload length
             )
-            packet = header + audio_bytes + compressed_video
+            packet = header + compressed_payload
 
             # Store frame in sliding history window for future ACKed deltas
             self.frame_history[fid] = fb

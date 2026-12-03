@@ -1,3 +1,20 @@
+# SPDX-FileCopyrightText: 2026 <InZane>
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# This program is free software; you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation; version 2 of the License.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License along
+# with this program; if not, write to the Free Software Foundation, Inc.,
+# 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
+
+
 import socket
 import struct
 import time
@@ -11,6 +28,8 @@ try:
     HAS_LZ4 = True
 except ImportError:
     HAS_LZ4 = False
+
+from .adpcm import decode_stereo_adpcm
 
 
 # Packet Types (must match netplay_host.py)
@@ -217,11 +236,11 @@ class NetplayClient:
                     base_id,
                     w,
                     h,
-                    audio_len,
-                    video_len,
+                    raw_audio_len,
+                    comp_payload_len,
                 ) = struct.unpack(VIDEO_HEADER_FMT, data[:VIDEO_HEADER_SIZE])
 
-                expected_len = VIDEO_HEADER_SIZE + audio_len + video_len
+                expected_len = VIDEO_HEADER_SIZE + comp_payload_len
                 if len(data) < expected_len:
                     continue
 
@@ -229,16 +248,17 @@ class NetplayClient:
                 if fid <= self.latest_frame_id:
                     continue
 
-                audio_start = VIDEO_HEADER_SIZE
-                video_start = audio_start + audio_len
-                audio_bytes = data[audio_start:video_start]
-                comp_video = data[video_start : video_start + video_len]
+                comp_payload = data[VIDEO_HEADER_SIZE : VIDEO_HEADER_SIZE + comp_payload_len]
+                decompressed = decompress_video(codec_id, comp_payload)
+
+                audio_bytes = decompressed[:raw_audio_len]
+                raw_video = decompressed[raw_audio_len:]
 
                 # Queue audio immediately so audio never stutters even if a video delta is skipped
                 if audio_bytes:
+                    audio_bytes = decode_stereo_adpcm(audio_bytes)
                     self.audio.push_pcm(audio_bytes)
 
-                raw_video = decompress_video(codec_id, comp_video)
                 incoming_arr = np.frombuffer(raw_video, dtype=np.uint16).reshape((h, w))
 
                 if msg_type == MSG_KEYFRAME:
