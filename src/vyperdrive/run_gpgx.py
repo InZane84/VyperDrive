@@ -429,7 +429,7 @@ def run_vyperdrive(rom_path: str | None = None,
         nonlocal current_rom
         current_rom = new_rom
         boot_rom(current_rom)
-        overlay.visible = False
+        #overlay.visible = False
 
     def handle_quit() -> None:
         
@@ -533,7 +533,7 @@ def run_vyperdrive(rom_path: str | None = None,
 
     if current_rom is not None:
         boot_rom(current_rom)
-        overlay.visible = False
+        #overlay.visible = False
     else:
         sdl2.SDL_RenderSetLogicalSize(renderer, tex_w, tex_h)
         sdl2.SDL_UpdateTexture(texture, None, logo_base.ctypes.data_as(ctypes.c_void_p), tex_w * 3)
