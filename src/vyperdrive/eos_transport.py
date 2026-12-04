@@ -73,6 +73,9 @@ class EOSTransport:
         self.lib.eos_set_force_relays.argtypes = [ctypes.c_int]
         self.lib.eos_set_force_relays.restype = None
 
+        self.lib.eos_get_outgoing_queue_bytes.argtypes = []
+        self.lib.eos_get_outgoing_queue_bytes.restype = ctypes.c_uint64
+
         self.force_relays = False
         if self.force_relays or os.getenv("EOS_FORCE_RELAYS", "0") == "1":
             self.set_force_relays(True)
@@ -105,6 +108,10 @@ class EOSTransport:
 
     def tick(self):
         self.lib.eos_tick()
+
+    def outgoing_queue_bytes(self) -> int:
+        return int(self.lib.eos_get_outgoing_queue_bytes())
+
 
     def set_force_relays(self, force: bool):
         self.force_relays = bool(force)

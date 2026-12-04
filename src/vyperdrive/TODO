@@ -1,12 +1,21 @@
-
+12/4/26
 
 
 
 should be able to launch the program without providing a ROM file
 or a CORE file. On Start with no ROM loaded it shows the idle screen
 
-option to disable sprite limit
-
-
-
 tweak the scanline effect. kinda crappy 
+
+add core-agnostic loading/running to run_gpgx.py and change the module's name
+
+add some basic menu config options to the client window
+controller remapping, video options, basic shit
+
+add in 6-btn support or gamepad agnost core support
+
+add a chat in the overlay between client/host
+
+remove debug menu for now. clicking on stuff in it might crash the app
+add an about menu option with typical stuff
+

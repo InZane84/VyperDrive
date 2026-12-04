@@ -43,11 +43,11 @@ MSG_BYE       = 0x05
 CODEC_LZ4  = 1
 CODEC_ZLIB = 2
 
-VIDEO_HEADER_FMT = "<BBIIHHHII"
+VIDEO_HEADER_FMT = "<BBIIbHHHII"
 VIDEO_HEADER_SIZE = struct.calcsize(VIDEO_HEADER_FMT)
 
 INPUT_PACKET_FMT = "<BHII"
-HISTORY_BUFFER_SIZE = 32
+HISTORY_BUFFER_SIZE = 64
 HELLO_RETRY_SEC = 0.5
 HOST_TIMEOUT_SEC = 5.0
 
@@ -205,6 +205,7 @@ class NetplayClient:
             codec_id,
             fid,
             base_id,
+            dx,
             w,
             h,
             raw_audio_len,
@@ -219,7 +220,7 @@ class NetplayClient:
                 self.stats["rtt_ms"] = 0.85 * prev_rtt + 0.15 * rtt
                 self.stats["jitter_ms"] = 0.85 * self.stats["jitter_ms"] + 0.15 * abs(rtt - prev_rtt)
 
-        expected_len = VIDEO_HEADER_SIZE + comp_payload_len
+        expected_len = VIDEO_HEADER_SIZE + raw_audio_len + comp_payload_len
         if len(data) < expected_len:
             return False
 
@@ -227,11 +228,11 @@ class NetplayClient:
         if fid <= self.latest_frame_id:
             return False
 
-        comp_payload = data[VIDEO_HEADER_SIZE : VIDEO_HEADER_SIZE + comp_payload_len]
-        decompressed = decompress_video(codec_id, comp_payload)
-
-        audio_bytes = decompressed[:raw_audio_len]
-        raw_video = decompressed[raw_audio_len:]
+        audio_bytes = data[VIDEO_HEADER_SIZE : VIDEO_HEADER_SIZE + raw_audio_len]
+        comp_video = data[
+            VIDEO_HEADER_SIZE + raw_audio_len : VIDEO_HEADER_SIZE + raw_audio_len + comp_payload_len
+        ]
+        raw_video = decompress_video(codec_id, comp_video)
 
         # Queue audio immediately so audio never stutters even if a video delta is skipped
         if audio_bytes:
@@ -248,7 +249,8 @@ class NetplayClient:
                 # Missing reference frame due to packet loss; wait for host's auto-keyframe
                 self.stats["dropped_deltas"] += 1
                 return False
-            reconstructed = np.bitwise_xor(base_fb, incoming_arr)
+            ref_fb = np.roll(base_fb, dx, axis=1) if dx != 0 else base_fb
+            reconstructed = np.bitwise_xor(ref_fb, incoming_arr)
 
         # Store in sliding history ring buffer
         self.frame_history[fid] = reconstructed

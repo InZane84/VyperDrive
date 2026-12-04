@@ -16,6 +16,7 @@ authors = [
 ]
 dependencies = [
     "imgui-bundle>=1.93.0",
+    "lz4>=4.4.5",
     "machine68k>=0.5.2",
     "numba>=0.68.1", # should lower this so users of older python's can run it
     "numpy>=2.5.5",

@@ -1,5 +1,6 @@
 import ctypes
 import sys
+import time
 import sdl2
 
 from vyperdrive.netplay_client import NetplayClient
@@ -118,6 +119,7 @@ def main():
 
     event = sdl2.SDL_Event()
     running = True
+    last_input_send = 0.0
 
     while running:
         while sdl2.SDL_PollEvent(ctypes.byref(event)) != 0:
@@ -166,8 +168,12 @@ def main():
                 sdl2.SDL_RenderSetLogicalSize(renderer, 320, tex_h // 2 if tex_h > 240 else tex_h)
             sdl2.SDL_UpdateTexture(texture, None, fb.ctypes.data, tex_w * 2)
 
-        combined_mask = read_keyboard_mask() | read_controller_mask(controller)
-        client.send_input(combined_mask)
+        # Combine keyboard + controller bitmasks, rate-limited to 60 Hz
+        now = time.monotonic()
+        if fb is not None or (now - last_input_send) >= (1.0 / 60.0):
+            combined_mask = read_keyboard_mask() | read_controller_mask(controller)
+            client.send_input(combined_mask)
+            last_input_send = now
 
         sdl2.SDL_RenderClear(renderer)
         sdl2.SDL_RenderCopy(renderer, texture, None, None)

@@ -49,17 +49,18 @@ MSG_INPUT_ACK = 0x04  # Client -> Host: P2 16-bit button mask + last_received_fr
 MSG_BYE       = 0x05  # Either -> Either: clean disconnect
 
 # Header: msg_type(B), codec(B), frame_id(I), base_frame_id(I), width(H), height(H), audio_len(H), video_len(I), echoed_client_ts(I)
-VIDEO_HEADER_FMT = "<BBIIHHHII"
+VIDEO_HEADER_FMT = "<BBIIbHHHII"
 VIDEO_HEADER_SIZE = struct.calcsize(VIDEO_HEADER_FMT)
 
 # Client Input Packet: msg_type(B), button_mask(H), ack_frame_id(I), client_ts_ms(I)
 INPUT_PACKET_FMT = "<BHII"
 INPUT_PACKET_SIZE = struct.calcsize(INPUT_PACKET_FMT)
 
-KEYFRAME_INTERVAL = 180       # Periodic keyframe every 3s
-MAX_UNACKED_FRAMES = 4       # Force keyframe if client lags >4 frames (~66ms)
-HISTORY_BUFFER_SIZE = 32     # Keep last 32 frames for exact base_frame XOR matching
-CLIENT_TIMEOUT_SEC = 5.0     # Drop client if silent for 5s
+KEYFRAME_INTERVAL = 240       # Periodic keyframe every 3s
+MAX_UNACKED_FRAMES = 24       # Force keyframe if client lags >4 frames (~66ms)
+HISTORY_BUFFER_SIZE = 90     # Keep last 32 frames for exact base_frame XOR matching
+CLIENT_TIMEOUT_SEC = 8.0     # Drop client if silent for 5s
+SEND_EVERY_N_FRAMES = 2
 
 
 class NetplayHost:
@@ -80,6 +81,7 @@ class NetplayHost:
         self.last_client_ts = 0
         self.p2_input_mask = 0        # Atomic int read by main thread for Port 2
         self.client_acked_frame = -1  # Latest frame_id confirmed by client
+        self._last_keyframe_id = -1
 
         # Producer-Consumer queue (main thread -> network worker)
         self.tx_queue = queue.Queue(maxsize=2)
@@ -88,6 +90,7 @@ class NetplayHost:
         self.frame_id = 0
         self.frame_history = {}       # {frame_id: np.ndarray(uint16)}
         self.running = False
+        self._pending_audio = bytearray()
         self.worker_thread = None
 
         # Live telemetry stats (for your ImGui overlay)
@@ -184,7 +187,9 @@ class NetplayHost:
                 self.last_client_seen = now
                 self.p2_input_mask = 0
                 self.client_acked_frame = -1
+                self._last_keyframe_id = -1
                 self.frame_history.clear()
+                self._pending_audio.clear()
 
                 # Send WELCOME: [0x01][codec:B][sample_rate:I]
                 welcome_pkt = struct.pack("<BBI", MSG_WELCOME, CODEC_ID, self.sample_rate)
@@ -243,56 +248,106 @@ class NetplayHost:
                     continue
 
                 fb_bytes, w, h, pitch, is_xrgb8888, audio_bytes = item
+                fid = self.frame_id
+                self.frame_id += 1
+                
+
+                # Always encode & buffer ADPCM audio so audio stays continuous even at 30 FPS video
+                if audio_bytes:
+                    self._pending_audio.extend(encode_stereo_adpcm(audio_bytes))
+
+                # 1. Cadence pacing (1 = 60 FPS, 2 = 30 FPS)
+                if (fid % SEND_EVERY_N_FRAMES) != 0:
+                    self._update_stats()
+                    continue
+
+                # 2. Queue-depth backpressure: never let EOS outgoing buffer exceed 16 KB
+                if self.eos.outgoing_queue_bytes() > 65536:
+                    self._update_stats()
+                    continue
+
+                # 2. Queue-depth backpressure: allow up to 64 KB in flight once client has initial frame
+                if self.client_acked_frame >= 0 and self.eos.outgoing_queue_bytes() > 65536:
+                    self._update_stats()
+                    continue
+
+
                 if is_xrgb8888:
                     raw_32 = np.frombuffer(fb_bytes, dtype=np.uint32).reshape((h, pitch // 4))[:, :w]
                     fb = (
                         (((raw_32 >> 19) & 0x1F) << 11)
                         | (((raw_32 >> 10) & 0x3F) << 5)
                         | ((raw_32 >> 3) & 0x1F)
-                    ).astype(np.uint16)
+                        ).astype(np.uint16)
                 else:
                     fb = np.frombuffer(fb_bytes, dtype=np.uint16).reshape((h, pitch // 2))[:, :w]
+                
+                    
 
-                fid = self.frame_id
+                 # Pick the newest reference frame (either client's ACK or our most recent keyframe)
+                candidate_base = max(self.client_acked_frame, self._last_keyframe_id)
+                base_fb = self.frame_history.get(candidate_base)
 
-                # Determine if we have a valid acknowledged base frame to XOR against
-                base_id = self.client_acked_frame
-                base_fb = self.frame_history.get(base_id)
+                stale_ack = (fid - self.client_acked_frame) > MAX_UNACKED_FRAMES
+                cooldown_ok = (fid - self._last_keyframe_id) >= 30
 
                 need_keyframe = (
                     base_fb is None
                     or base_fb.shape != fb.shape
                     or (fid % KEYFRAME_INTERVAL == 0)
-                    or ((fid - base_id) > MAX_UNACKED_FRAMES)
+                    or (stale_ack and cooldown_ok)
                 )
 
                 if need_keyframe:
                     msg_type = MSG_KEYFRAME
                     base_id = fid
+                    best_dx = 0
                     raw_video = fb.tobytes()
+                    self._last_keyframe_id = fid
                 else:
                     msg_type = MSG_DELTA
-                    # Vectorized XOR against the exact frame the client currently holds
-                    delta = np.bitwise_xor(fb, base_fb)
+                    base_id = candidate_base
+                     # Fast 1D horizontal scroll search on middle scanline
+                    mid = h // 2
+                    best_dx = 0
+                    initial_score = int(np.count_nonzero(fb[mid] != base_fb[mid]))
+                    best_score = initial_score
+                    if initial_score > (w // 4):
+                        for cand_dx in (-8, -6, -4, -3, -2, -1, 1, 2, 3, 4, 6, 8):
+                            if cand_dx > 0:
+                                sc = int(np.count_nonzero(fb[mid, cand_dx:] != base_fb[mid, :-cand_dx]))
+                            else:
+                                sc = int(np.count_nonzero(fb[mid, :cand_dx] != base_fb[mid, -cand_dx:]))
+                            if sc < best_score:
+                                best_score = sc
+                                best_dx = cand_dx
+                        if best_score > (initial_score // 2):
+                            best_dx = 0
+                    # Vectorized XOR against the newest confirmed/keyframe reference
+                    ref_fb = np.roll(base_fb, best_dx, axis=1) if best_dx != 0 else base_fb
+                    delta = np.bitwise_xor(fb, ref_fb)
                     raw_video = delta.tobytes()
 
-                # Compress raw PCM audio + raw video in a single block
-                audio_bytes = encode_stereo_adpcm(audio_bytes)
-                combined_raw = audio_bytes + raw_video
-                compressed_payload = compress_bytes(combined_raw)
 
-                header = struct.pack(VIDEO_HEADER_FMT,
-                                    msg_type,
-                                    CODEC_ID,
-                                    fid,
-                                    base_id,
-                                    w,
-                                    h,
-                                    len(audio_bytes),         # Uncompressed audio byte length so client can split after decompress
-                                    len(compressed_payload),  # Total compressed payload length
-                                    self.last_client_ts,      # Echoed client timestamp for RTT ping & jitter
-                                    )
-                packet = header + compressed_payload
+                # Compress ONLY video so noisy ADPCM audio doesn't pollute the LZ4/zlib dictionary
+                adpcm_chunk = bytes(self._pending_audio)
+                self._pending_audio.clear()
+                compressed_video = compress_bytes(raw_video)
+
+                header = struct.pack(
+                    VIDEO_HEADER_FMT,
+                    msg_type,
+                    CODEC_ID,
+                    fid,
+                    base_id,
+                    best_dx,
+                    w,
+                    h,
+                    len(adpcm_chunk),         # Raw ADPCM audio byte length
+                    len(compressed_video),    # Compressed video byte length
+                    self.last_client_ts,
+                )
+                packet = header + adpcm_chunk + compressed_video
 
                 # Store frame in sliding history window for future ACKed deltas
                 self.frame_history[fid] = fb
@@ -308,7 +363,6 @@ class NetplayHost:
                     except OSError:
                         pass
 
-                self.frame_id += 1
                 self._update_stats()
         finally:
             if self.client_addr:
