@@ -25,14 +25,13 @@ from .adpcm import encode_stereo_adpcm
 from .eos_transport import EOSTransport
 
 
-
 # i don't think we want to use lz4 if its present....
 # Prefer LZ4 (~0.15ms/frame, GIL-free); fall back to built-in zlib level 1 (~1.5ms/frame)
 try:
     import lz4.frame
     CODEC_ID = 1
     def compress_bytes(data: bytes) -> bytes:
-        return lz4.frame.compress(data, compression_level=0)
+        return lz4.frame.compress(data, compression_level=3)
 except ImportError:
     import zlib
     CODEC_ID = 2
@@ -257,7 +256,7 @@ class NetplayHost:
                     self._pending_audio.extend(encode_stereo_adpcm(audio_bytes))
 
                 # 1. Cadence pacing (1 = 60 FPS, 2 = 30 FPS)
-                if (fid % SEND_EVERY_N_FRAMES) != 0:
+                if (fid % SEND_EVERY_N_FRAMES) != 1:
                     self._update_stats()
                     continue
 
