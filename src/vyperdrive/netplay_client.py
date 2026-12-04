@@ -228,29 +228,34 @@ class NetplayClient:
         if fid <= self.latest_frame_id:
             return False
 
-        audio_bytes = data[VIDEO_HEADER_SIZE : VIDEO_HEADER_SIZE + raw_audio_len]
+        comp_audio = data[VIDEO_HEADER_SIZE : VIDEO_HEADER_SIZE + raw_audio_len]
         comp_video = data[
             VIDEO_HEADER_SIZE + raw_audio_len : VIDEO_HEADER_SIZE + raw_audio_len + comp_payload_len
         ]
-        raw_video = decompress_video(codec_id, comp_video)
 
-        # Queue audio immediately so audio never stutters even if a video delta is skipped
-        if audio_bytes:
-            audio_bytes = decode_stereo_adpcm(audio_bytes)
-            self.audio.push_pcm(audio_bytes)
-
-        incoming_arr = np.frombuffer(raw_video, dtype=np.uint16).reshape((h, w))
+        # Decompress & queue audio immediately so audio stays continuous even on static video frames
+        if comp_audio:
+            adpcm_bytes = decompress_video(codec_id, comp_audio)
+            self.audio.push_pcm(decode_stereo_adpcm(adpcm_bytes))
 
         if msg_type == MSG_KEYFRAME:
-            reconstructed = incoming_arr.copy()
+            raw_video = decompress_video(codec_id, comp_video)
+            reconstructed = np.frombuffer(raw_video, dtype=np.uint16).reshape((h, w)).copy()
         else:
             base_fb = self.frame_history.get(base_id)
             if base_fb is None or base_fb.shape != (h, w):
                 # Missing reference frame due to packet loss; wait for host's auto-keyframe
                 self.stats["dropped_deltas"] += 1
                 return False
-            ref_fb = np.roll(base_fb, dx, axis=1) if dx != 0 else base_fb
-            reconstructed = np.bitwise_xor(ref_fb, incoming_arr)
+
+            if not comp_video:
+                # 0-byte video delta: screen is pixel-identical to base_fb
+                reconstructed = base_fb
+            else:
+                raw_video = decompress_video(codec_id, comp_video)
+                incoming_arr = np.frombuffer(raw_video, dtype=np.uint16).reshape((h, w))
+                ref_fb = np.roll(base_fb, dx, axis=1) if dx != 0 else base_fb
+                reconstructed = np.bitwise_xor(ref_fb, incoming_arr)
 
         # Store in sliding history ring buffer
         self.frame_history[fid] = reconstructed

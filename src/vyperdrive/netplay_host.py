@@ -329,10 +329,16 @@ class NetplayHost:
                     raw_video = delta.tobytes()
 
 
-                # Compress ONLY video so noisy ADPCM audio doesn't pollute the LZ4/zlib dictionary
-                adpcm_chunk = bytes(self._pending_audio)
+                # Compress audio and video separately so neither pollutes the other's dictionary
+                raw_adpcm = bytes(self._pending_audio)
                 self._pending_audio.clear()
-                compressed_video = compress_bytes(raw_video)
+                comp_audio = compress_bytes(raw_adpcm) if raw_adpcm else b""
+
+                # Skip video payload completely (0 bytes) when zero pixels changed
+                if msg_type == MSG_DELTA and not np.any(delta):
+                    comp_video = b""
+                else:
+                    comp_video = compress_bytes(raw_video)
 
                 header = struct.pack(
                     VIDEO_HEADER_FMT,
@@ -343,11 +349,11 @@ class NetplayHost:
                     best_dx,
                     w,
                     h,
-                    len(adpcm_chunk),         # Raw ADPCM audio byte length
-                    len(compressed_video),    # Compressed video byte length
+                    len(comp_audio),          # Compressed ADPCM audio byte length
+                    len(comp_video),          # Compressed video byte length (0 if unchanged)
                     self.last_client_ts,
                 )
-                packet = header + adpcm_chunk + compressed_video
+                packet = header + comp_audio + comp_video
 
                 # Store frame in sliding history window for future ACKed deltas
                 self.frame_history[fid] = fb
