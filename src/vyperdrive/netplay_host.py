@@ -46,12 +46,12 @@ MSG_DELTA     = 0x03  # Host -> Client: XOR delta frame + audio
 MSG_INPUT_ACK = 0x04  # Client -> Host: P2 16-bit button mask + last_received_frame_id
 MSG_BYE       = 0x05  # Either -> Either: clean disconnect
 
-# Header: msg_type(B), codec(B), frame_id(I), base_frame_id(I), width(H), height(H), audio_len(H), video_len(I)
-VIDEO_HEADER_FMT = "<BBIIHHHI"
+# Header: msg_type(B), codec(B), frame_id(I), base_frame_id(I), width(H), height(H), audio_len(H), video_len(I), echoed_client_ts(I)
+VIDEO_HEADER_FMT = "<BBIIHHHII"
 VIDEO_HEADER_SIZE = struct.calcsize(VIDEO_HEADER_FMT)
 
-# Client Input Packet: msg_type(B), button_mask(H), ack_frame_id(I)
-INPUT_PACKET_FMT = "<BHI"
+# Client Input Packet: msg_type(B), button_mask(H), ack_frame_id(I), client_ts_ms(I)
+INPUT_PACKET_FMT = "<BHII"
 INPUT_PACKET_SIZE = struct.calcsize(INPUT_PACKET_FMT)
 
 KEYFRAME_INTERVAL = 180       # Periodic keyframe every 3s
@@ -74,6 +74,7 @@ class NetplayHost:
         self.client_addr = None
         self.client_name = ""
         self.last_client_seen = 0.0
+        self.last_client_ts = 0
         self.p2_input_mask = 0        # Atomic int read by main thread for Port 2
         self.client_acked_frame = -1  # Latest frame_id confirmed by client
 
@@ -136,6 +137,24 @@ class NetplayHost:
             # Drop outbound frame if network thread is saturated
             pass
 
+    def push_raw_frame(
+        self,
+        fb_bytes: bytes,
+        width: int,
+        height: int,
+        pitch: int,
+        is_xrgb8888: bool,
+        audio_pcm_bytes: bytes,
+    ):
+        """Called from main 60Hz thread; pushes raw bytes without doing any NumPy math on main thread."""
+        if self.client_addr is None:
+            return
+        try:
+            self.tx_queue.put_nowait((fb_bytes, width, height, pitch, is_xrgb8888, audio_pcm_bytes))
+        except queue.Full:
+            pass
+
+
     def _poll_incoming(self):
         """Drain all pending UDP packets from client."""
         now = time.monotonic()
@@ -175,8 +194,9 @@ class NetplayHost:
 
             elif msg_type == MSG_INPUT_ACK and addr == self.client_addr:
                 if len(data) >= INPUT_PACKET_SIZE:
-                    _, mask, ack_id = struct.unpack(INPUT_PACKET_FMT, data[:INPUT_PACKET_SIZE])
+                    _, mask, ack_id, client_ts = struct.unpack(INPUT_PACKET_FMT, data[:INPUT_PACKET_SIZE])
                     self.p2_input_mask = mask
+                    self.last_client_ts = client_ts
                     if ack_id > self.client_acked_frame:
                         self.client_acked_frame = ack_id
                     self.last_client_seen = now
@@ -204,7 +224,7 @@ class NetplayHost:
             self._poll_incoming()
 
             try:
-                fb, audio_bytes = self.tx_queue.get(timeout=0.008)
+                item = self.tx_queue.get(timeout=0.008)
             except queue.Empty:
                 self._update_stats()
                 continue
@@ -212,7 +232,17 @@ class NetplayHost:
             if self.client_addr is None:
                 continue
 
-            h, w = fb.shape
+            fb_bytes, w, h, pitch, is_xrgb8888, audio_bytes = item
+            if is_xrgb8888:
+                raw_32 = np.frombuffer(fb_bytes, dtype=np.uint32).reshape((h, pitch // 4))[:, :w]
+                fb = (
+                    (((raw_32 >> 19) & 0x1F) << 11)
+                    | (((raw_32 >> 10) & 0x3F) << 5)
+                    | ((raw_32 >> 3) & 0x1F)
+                ).astype(np.uint16)
+            else:
+                fb = np.frombuffer(fb_bytes, dtype=np.uint16).reshape((h, pitch // 2))[:, :w]
+
             fid = self.frame_id
 
             # Determine if we have a valid acknowledged base frame to XOR against
@@ -251,6 +281,7 @@ class NetplayHost:
                 h,
                 len(audio_bytes),         # Uncompressed audio byte length so client can split after decompress
                 len(compressed_payload),  # Total compressed payload length
+                self.last_client_ts,      # Echoed client timestamp for RTT ping & jitter
             )
             packet = header + compressed_payload
 

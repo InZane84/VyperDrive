@@ -43,10 +43,10 @@ MSG_BYE       = 0x05
 CODEC_LZ4  = 1
 CODEC_ZLIB = 2
 
-VIDEO_HEADER_FMT = "<BBIIHHHI"
+VIDEO_HEADER_FMT = "<BBIIHHHII"
 VIDEO_HEADER_SIZE = struct.calcsize(VIDEO_HEADER_FMT)
 
-INPUT_PACKET_FMT = "<BHI"
+INPUT_PACKET_FMT = "<BHII"
 HISTORY_BUFFER_SIZE = 32
 HELLO_RETRY_SEC = 0.5
 HOST_TIMEOUT_SEC = 5.0
@@ -160,6 +160,8 @@ class NetplayClient:
             "frame_id": -1,
             "dropped_deltas": 0,
             "codec": "N/A",
+            "rtt_ms": 0.0,
+            "jitter_ms": 0.0,
         }
         self._bytes_recv_window = 0
         self._last_stat_time = time.monotonic()
@@ -183,7 +185,8 @@ class NetplayClient:
             return
 
         ack_id = max(0, self.latest_frame_id)
-        pkt = struct.pack(INPUT_PACKET_FMT, MSG_INPUT_ACK, joypad_mask & 0xFFFF, ack_id)
+        now_ms = int(time.monotonic() * 1000) & 0xFFFFFFFF
+        pkt = struct.pack(INPUT_PACKET_FMT, MSG_INPUT_ACK, joypad_mask & 0xFFFF, ack_id, now_ms)
         try:
             self.sock.sendto(pkt, self.host_addr)
         except OSError:
@@ -238,7 +241,15 @@ class NetplayClient:
                     h,
                     raw_audio_len,
                     comp_payload_len,
+                    echoed_ts,
                 ) = struct.unpack(VIDEO_HEADER_FMT, data[:VIDEO_HEADER_SIZE])
+
+                if echoed_ts > 0:
+                    rtt = float(((int(now * 1000) & 0xFFFFFFFF) - echoed_ts) & 0xFFFFFFFF)
+                    if 0.0 <= rtt < 5000.0:
+                        prev_rtt = self.stats["rtt_ms"] or rtt
+                        self.stats["rtt_ms"] = 0.85 * prev_rtt + 0.15 * rtt
+                        self.stats["jitter_ms"] = 0.85 * self.stats["jitter_ms"] + 0.15 * abs(rtt - prev_rtt)
 
                 expected_len = VIDEO_HEADER_SIZE + comp_payload_len
                 if len(data) < expected_len:

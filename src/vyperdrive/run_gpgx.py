@@ -15,6 +15,9 @@
 # 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 
 
+
+# TODO: Change this module's name to 'run_core'
+
 import ctypes
 import sys
 import time
@@ -363,7 +366,7 @@ def run_vyperdrive(rom_path: str | None = None,
         )
 
     def boot_rom(target_rom: Path) -> None:
-        nonlocal fps, sample_rate, max_queued_bytes, tex_w, tex_h, tex_fmt, texture, scanline_tex
+        nonlocal fps, sample_rate, max_queued_bytes, tex_w, tex_h, tex_fmt, texture, scanline_tex, audio_dev, obtained_spec
         if current_rom is not None and core.game_loaded:
             core.save_sram(current_rom.with_suffix(".srm"))
 
@@ -374,29 +377,42 @@ def run_vyperdrive(rom_path: str | None = None,
         fps = av_info.timing.fps if av_info.timing.fps > 0 else 59.92274
         sample_rate = int(av_info.timing.sample_rate) if av_info.timing.sample_rate > 0 else 48000
         net_host.sample_rate = sample_rate
+
+        if audio_dev > 0 and obtained_spec.freq != sample_rate:
+            sdl2.SDL_CloseAudioDevice(audio_dev)
+            new_spec = sdl2.SDL_AudioSpec(
+                freq=sample_rate, aformat=sdl2.AUDIO_S16LSB, channels=2, samples=1024
+            )
+            audio_dev = sdl2.SDL_OpenAudioDevice(None, 0, new_spec, obtained_spec, 0)
+            if audio_dev > 0:
+                sdl2.SDL_PauseAudioDevice(audio_dev, 0)
         max_queued_bytes = calc_audio_limits(fps)
 
         new_fmt = get_sdl_pixel_format(core.pixel_format)
         tex_w, tex_h = core.frame_width, core.frame_height
         tex_fmt = new_fmt
-        
+
         sdl2.SDL_DestroyTexture(texture)
         sdl2.SDL_DestroyTexture(scanline_tex)
-        
-        texture = create_stream_texture(renderer,
-                                        tex_fmt,
-                                        tex_w,
-                                        tex_h,
-                                        linear=overlay.video.linear_filter
+
+        texture = create_stream_texture(
+            renderer,
+            tex_fmt,
+            tex_w,
+            tex_h,
+            linear=overlay.video.linear_filter,
         )
-        scanline_tex = build_scanline_texture(renderer,
-                                              tex_h,
-                                              opacity=overlay.video.scanline_alpha
+        scanline_tex = build_scanline_texture(
+            renderer,
+            tex_h,
+            opacity=overlay.video.scanline_alpha,
         )
-        
+
         sdl2.SDL_RenderSetLogicalSize(renderer, 320, tex_h // 2 if tex_h > 240 else tex_h)
         sync_overlay_hw()
-        print(f"[GPGX] Booted {target_rom.name} ({tex_w}x{tex_h} @ {fps:.2f} FPS, {sample_rate} Hz)")
+        core_label = getattr(core, "library_name", Path(core_path).stem)
+        print(f"[{core_label}] Booted {target_rom.name} ({tex_w}x{tex_h} @ {fps:.2f} FPS, {sample_rate} Hz)")
+
 
     def handle_reset() -> None:
         
@@ -711,20 +727,25 @@ def run_vyperdrive(rom_path: str | None = None,
                     # if a core is loaded that ouputs XRGB8888 
 
 
+                    # Stream RGB565 framebuffer + PCM audio to connected Guest Client
+                    # Ultra-fast raw framebuffer handoff (<0.02ms on main thread; conversion runs on worker thread)
                     if net_host.client_addr is not None and core.frame_buffer:
-                        stride_px = core.frame_pitch // 2
-                        raw_fb = np.ctypeslib.as_array(
-                            ctypes.cast(core.frame_buffer, ctypes.POINTER(ctypes.c_uint16)),
-                            shape=(core.frame_height, stride_px),
-                        )
-                        fb_view = raw_fb[:, :core.frame_width]
+                        fb_bytes = ctypes.string_at(core.frame_buffer, core.frame_height * core.frame_pitch)
                         pcm_bytes = bytes(core.audio_buffer) if core.audio_buffer else b""
-                        net_host.push_frame(fb_view, pcm_bytes)
+                        net_host.push_raw_frame(
+                            fb_bytes,
+                            core.frame_width,
+                            core.frame_height,
+                            core.frame_pitch,
+                            core.pixel_format == RETRO_PIXEL_FORMAT_XRGB8888,
+                            pcm_bytes,
+                        )
 
-                    if frame % 10 == 0:
+                    if net_host.client_addr is None and frame % 30 == 0:
                         snap = core.serialize_state(compress_level=1)
                         if snap:
                             rewind_buffer.append(snap)
+
 
             if overlay.video.scanline_alpha != cur_scanline_alpha:
                 cur_scanline_alpha = overlay.video.scanline_alpha

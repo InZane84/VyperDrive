@@ -16,9 +16,9 @@ MSG_INPUT_ACK = 0x04
 MSG_BYE       = 0x05
 
 CODEC_ZLIB = 2
-VIDEO_HEADER_FMT = "<BBIIHHHI"
+VIDEO_HEADER_FMT = "<BBIIHHHII"
 VIDEO_HEADER_SIZE = struct.calcsize(VIDEO_HEADER_FMT)
-INPUT_PACKET_FMT = "<BHI"
+INPUT_PACKET_FMT = "<BHII"
 
 HISTORY_BUFFER_SIZE = 32
 HELLO_RETRY_SEC = 0.5
@@ -100,7 +100,7 @@ class NetplayClient:
         self.latest_frame_id = -1
         self.latest_fb = None
         self.audio = AudioJitterBuffer(44100)
-        self.stats = {"connected": False, "kbps_in": 0.0, "frame_id": -1}
+        self.stats = {"connected": False, "kbps_in": 0.0, "frame_id": -1, "rtt_ms": 0.0, "jitter_ms": 0.0}
         self._bytes_recv = 0
         self._last_stat = time.monotonic()
 
@@ -118,8 +118,9 @@ class NetplayClient:
         if not self.connected:
             self.connect()
             return
+        now_ms = int(time.monotonic() * 1000) & 0xFFFFFFFF
         pkt = struct.pack(
-            INPUT_PACKET_FMT, MSG_INPUT_ACK, joypad_mask & 0xFFFF, max(0, self.latest_frame_id)
+            INPUT_PACKET_FMT, MSG_INPUT_ACK, joypad_mask & 0xFFFF, max(0, self.latest_frame_id), now_ms
         )
         try:
             self.sock.sendto(pkt, self.host_addr)
@@ -155,9 +156,17 @@ class NetplayClient:
             elif msg_type in (MSG_KEYFRAME, MSG_DELTA) and len(data) >= VIDEO_HEADER_SIZE:
                 self.connected = True
                 self.last_host_seen = now
-                _, _, fid, base_id, w, h, raw_audio_len, comp_len = struct.unpack(
+                _, _, fid, base_id, w, h, raw_audio_len, comp_len, echoed_ts = struct.unpack(
                     VIDEO_HEADER_FMT, data[:VIDEO_HEADER_SIZE]
                 )
+
+                if echoed_ts > 0:
+                    rtt = float(((int(now * 1000) & 0xFFFFFFFF) - echoed_ts) & 0xFFFFFFFF)
+                    if 0.0 <= rtt < 5000.0:
+                        prev_rtt = self.stats["rtt_ms"] or rtt
+                        self.stats["rtt_ms"] = 0.85 * prev_rtt + 0.15 * rtt
+                        self.stats["jitter_ms"] = 0.85 * self.stats["jitter_ms"] + 0.15 * abs(rtt - prev_rtt)
+
                 if len(data) < VIDEO_HEADER_SIZE + comp_len or fid <= self.latest_frame_id:
                     continue
 
@@ -384,10 +393,15 @@ def main():
         sdl2.SDL_RenderPresent(renderer)
 
         filt_label = "Linear" if linear_filter else "Nearest"
+        status_str = (
+            f"Ping: {client.stats['rtt_ms']:.1f}ms (±{client.stats['jitter_ms']:.1f}ms)"
+            if client.stats["connected"]
+            else "Connecting..."
+        )
         sdl2.SDL_SetWindowTitle(
             window,
-            f"VyperSync Guest | Connected: {client.stats['connected']} | "
-            f"In: {client.stats['kbps_in']:.1f} kbps | Filter [F2]: {filt_label} | Pad: {pad_name}".encode(),
+            f"VyperSync Guest | {status_str} | In: {client.stats['kbps_in']:.1f} kbps | "
+            f"Filter [F2]: {filt_label} | Pad: {pad_name}".encode(),
         )
 
     client.close()
