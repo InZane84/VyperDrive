@@ -47,3 +47,5 @@ weights/
 !docs/*.md
 !doc_refs/*.md
 *.so
+.env
+eos_secrets.py

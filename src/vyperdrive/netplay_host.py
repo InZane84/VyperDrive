@@ -15,7 +15,6 @@
 # 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 
 
-import socket
 import struct
 import threading
 import queue
@@ -23,8 +22,11 @@ import time
 import numpy as np
 
 from .adpcm import encode_stereo_adpcm
+from .eos_transport import EOSTransport
 
 
+
+# i don't think we want to use lz4 if its present....
 # Prefer LZ4 (~0.15ms/frame, GIL-free); fall back to built-in zlib level 1 (~1.5ms/frame)
 try:
     import lz4.frame
@@ -66,9 +68,10 @@ class NetplayHost:
         self.port = port
         self.sample_rate = sample_rate
 
-        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        self.sock.bind((self.bind_ip, self.port))
-        self.sock.setblocking(False)
+        self.eos = None
+        self.local_puid = ""
+        self.force_relays = False
+        self._applied_force_relays = False
 
         # Shared state read/written across threads
         self.client_addr = None
@@ -90,6 +93,7 @@ class NetplayHost:
         # Live telemetry stats (for your ImGui overlay)
         self.stats = {
             "connected": False,
+            "local_puid": "",
             "client_addr": None,
             "client_name": "",
             "kbps_out": 0.0,
@@ -110,14 +114,9 @@ class NetplayHost:
 
     def stop(self):
         self.running = False
-        if self.client_addr:
-            try:
-                self.sock.sendto(struct.pack("<B", MSG_BYE), self.client_addr)
-            except OSError:
-                pass
         if self.worker_thread:
             self.worker_thread.join(timeout=1.0)
-        self.sock.close()
+
 
     def get_p2_input(self) -> int:
         """Called from main 60Hz thread inside retro_input_state_t for port 1."""
@@ -156,16 +155,19 @@ class NetplayHost:
 
 
     def _poll_incoming(self):
-        """Drain all pending UDP packets from client."""
-        now = time.monotonic()
-        while True:
-            try:
-                data, addr = self.sock.recvfrom(1024)
-            except BlockingIOError:
-                break
-            except OSError:
-                break
+        """Drain all pending EOS P2P control packets from client."""
+        if self.eos is None:
+            return
 
+        # Sync live Force Relays toggle from ImGui thread onto worker thread
+        if self.force_relays != self._applied_force_relays:
+            self.eos.set_force_relays(self.force_relays)
+            self._applied_force_relays = self.force_relays
+
+        self.eos.tick()
+        now = time.monotonic()
+
+        for data, sender_puid in self.eos.recv_control():
             if not data:
                 continue
 
@@ -177,7 +179,7 @@ class NetplayHost:
                 if proto_ver != 1:
                     continue
                 name = data[2:34].decode("utf-8", errors="ignore").strip() or "Player 2"
-                self.client_addr = addr
+                self.client_addr = sender_puid
                 self.client_name = name
                 self.last_client_seen = now
                 self.p2_input_mask = 0
@@ -186,13 +188,13 @@ class NetplayHost:
 
                 # Send WELCOME: [0x01][codec:B][sample_rate:I]
                 welcome_pkt = struct.pack("<BBI", MSG_WELCOME, CODEC_ID, self.sample_rate)
-                self.sock.sendto(welcome_pkt, addr)
+                self.eos.send_control(sender_puid, welcome_pkt, reliable=True)
 
                 self.stats["connected"] = True
-                self.stats["client_addr"] = f"{addr[0]}:{addr[1]}"
+                self.stats["client_addr"] = sender_puid
                 self.stats["client_name"] = name
 
-            elif msg_type == MSG_INPUT_ACK and addr == self.client_addr:
+            elif msg_type == MSG_INPUT_ACK and sender_puid == self.client_addr:
                 if len(data) >= INPUT_PACKET_SIZE:
                     _, mask, ack_id, client_ts = struct.unpack(INPUT_PACKET_FMT, data[:INPUT_PACKET_SIZE])
                     self.p2_input_mask = mask
@@ -201,7 +203,7 @@ class NetplayHost:
                         self.client_acked_frame = ack_id
                     self.last_client_seen = now
 
-            elif msg_type == MSG_BYE and addr == self.client_addr:
+            elif msg_type == MSG_BYE and sender_puid == self.client_addr:
                 self._disconnect_client()
 
         # Check client timeout
@@ -220,87 +222,100 @@ class NetplayHost:
         self.stats["kbps_out"] = 0.0
 
     def _worker_loop(self):
-        while self.running:
-            self._poll_incoming()
 
-            try:
-                item = self.tx_queue.get(timeout=0.008)
-            except queue.Empty:
-                self._update_stats()
-                continue
 
-            if self.client_addr is None:
-                continue
+        self.eos = EOSTransport()
+        self.local_puid = self.eos.wait_until_ready()
+        self.stats["local_puid"] = self.local_puid
+        print(f"[VyperSync] Host PUID: {self.local_puid}")
 
-            fb_bytes, w, h, pitch, is_xrgb8888, audio_bytes = item
-            if is_xrgb8888:
-                raw_32 = np.frombuffer(fb_bytes, dtype=np.uint32).reshape((h, pitch // 4))[:, :w]
-                fb = (
-                    (((raw_32 >> 19) & 0x1F) << 11)
-                    | (((raw_32 >> 10) & 0x3F) << 5)
-                    | ((raw_32 >> 3) & 0x1F)
-                ).astype(np.uint16)
-            else:
-                fb = np.frombuffer(fb_bytes, dtype=np.uint16).reshape((h, pitch // 2))[:, :w]
+        try:
+            while self.running:
+                self._poll_incoming()
 
-            fid = self.frame_id
-
-            # Determine if we have a valid acknowledged base frame to XOR against
-            base_id = self.client_acked_frame
-            base_fb = self.frame_history.get(base_id)
-
-            need_keyframe = (
-                base_fb is None
-                or base_fb.shape != fb.shape
-                or (fid % KEYFRAME_INTERVAL == 0)
-                or ((fid - base_id) > MAX_UNACKED_FRAMES)
-            )
-
-            if need_keyframe:
-                msg_type = MSG_KEYFRAME
-                base_id = fid
-                raw_video = fb.tobytes()
-            else:
-                msg_type = MSG_DELTA
-                # Vectorized XOR against the exact frame the client currently holds
-                delta = np.bitwise_xor(fb, base_fb)
-                raw_video = delta.tobytes()
-
-            # Compress raw PCM audio + raw video in a single block
-            audio_bytes = encode_stereo_adpcm(audio_bytes)
-            combined_raw = audio_bytes + raw_video
-            compressed_payload = compress_bytes(combined_raw)
-
-            header = struct.pack(
-                VIDEO_HEADER_FMT,
-                msg_type,
-                CODEC_ID,
-                fid,
-                base_id,
-                w,
-                h,
-                len(audio_bytes),         # Uncompressed audio byte length so client can split after decompress
-                len(compressed_payload),  # Total compressed payload length
-                self.last_client_ts,      # Echoed client timestamp for RTT ping & jitter
-            )
-            packet = header + compressed_payload
-
-            # Store frame in sliding history window for future ACKed deltas
-            self.frame_history[fid] = fb
-            oldest_allowed = fid - HISTORY_BUFFER_SIZE
-            if oldest_allowed in self.frame_history:
-                del self.frame_history[oldest_allowed]
-
-            if len(packet) < 65000:
                 try:
-                    sent = self.sock.sendto(packet, self.client_addr)
-                    self._bytes_sent_window += sent
-                    self.stats["last_pkt_bytes"] = sent
-                except OSError:
-                    pass
+                    item = self.tx_queue.get(timeout=0.008)
+                except queue.Empty:
+                    self._update_stats()
+                    continue
 
-            self.frame_id += 1
-            self._update_stats()
+                if self.client_addr is None:
+                    continue
+
+                fb_bytes, w, h, pitch, is_xrgb8888, audio_bytes = item
+                if is_xrgb8888:
+                    raw_32 = np.frombuffer(fb_bytes, dtype=np.uint32).reshape((h, pitch // 4))[:, :w]
+                    fb = (
+                        (((raw_32 >> 19) & 0x1F) << 11)
+                        | (((raw_32 >> 10) & 0x3F) << 5)
+                        | ((raw_32 >> 3) & 0x1F)
+                    ).astype(np.uint16)
+                else:
+                    fb = np.frombuffer(fb_bytes, dtype=np.uint16).reshape((h, pitch // 2))[:, :w]
+
+                fid = self.frame_id
+
+                # Determine if we have a valid acknowledged base frame to XOR against
+                base_id = self.client_acked_frame
+                base_fb = self.frame_history.get(base_id)
+
+                need_keyframe = (
+                    base_fb is None
+                    or base_fb.shape != fb.shape
+                    or (fid % KEYFRAME_INTERVAL == 0)
+                    or ((fid - base_id) > MAX_UNACKED_FRAMES)
+                )
+
+                if need_keyframe:
+                    msg_type = MSG_KEYFRAME
+                    base_id = fid
+                    raw_video = fb.tobytes()
+                else:
+                    msg_type = MSG_DELTA
+                    # Vectorized XOR against the exact frame the client currently holds
+                    delta = np.bitwise_xor(fb, base_fb)
+                    raw_video = delta.tobytes()
+
+                # Compress raw PCM audio + raw video in a single block
+                audio_bytes = encode_stereo_adpcm(audio_bytes)
+                combined_raw = audio_bytes + raw_video
+                compressed_payload = compress_bytes(combined_raw)
+
+                header = struct.pack(VIDEO_HEADER_FMT,
+                                    msg_type,
+                                    CODEC_ID,
+                                    fid,
+                                    base_id,
+                                    w,
+                                    h,
+                                    len(audio_bytes),         # Uncompressed audio byte length so client can split after decompress
+                                    len(compressed_payload),  # Total compressed payload length
+                                    self.last_client_ts,      # Echoed client timestamp for RTT ping & jitter
+                                    )
+                packet = header + compressed_payload
+
+                # Store frame in sliding history window for future ACKed deltas
+                self.frame_history[fid] = fb
+                oldest_allowed = fid - HISTORY_BUFFER_SIZE
+                if oldest_allowed in self.frame_history:
+                    del self.frame_history[oldest_allowed]
+
+                if len(packet) < 65000:
+                    try:
+                        sent = self.eos.send_frame_packet(self.client_addr, packet)
+                        self._bytes_sent_window += sent
+                        self.stats["last_pkt_bytes"] = sent
+                    except OSError:
+                        pass
+
+                self.frame_id += 1
+                self._update_stats()
+        finally:
+            if self.client_addr:
+                self.eos.send_control(self.client_addr, struct.pack("<B", MSG_BYE), reliable=True)
+            self.eos.close()
+            self.eos = None
+
 
     def _update_stats(self):
         now = time.monotonic()

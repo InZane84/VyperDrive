@@ -465,6 +465,8 @@ def run_vyperdrive(rom_path: str | None = None,
         )
         sdl2.SDL_RenderSetLogicalSize(renderer, tex_w, tex_h)
         sync_overlay_hw()
+
+        # remove gpgx!!!
         print("[GPGX] Powered off -> returning to idle splash")
 
 
@@ -522,6 +524,7 @@ def run_vyperdrive(rom_path: str | None = None,
         on_save_state=handle_save_state,
         on_load_state=handle_load_state,
         on_core_option_changed=core.set_core_option,
+        net_host=net_host,
     )
     for k, v in overlay.core_opts.to_libretro_dict().items():
         core.set_core_option(k, v)

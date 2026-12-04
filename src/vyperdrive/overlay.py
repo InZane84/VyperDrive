@@ -20,6 +20,7 @@
 
 from __future__ import annotations
 
+import time
 import ctypes
 import json
 from dataclasses import dataclass, field
@@ -409,6 +410,7 @@ class VyperOverlay:
         on_power_off: Callable[[], None] | None = None,
         hw: dict[str, Any] | None = None,
         on_core_option_changed: Callable[[str, str], None] | None = None,
+        net_host: Any = None,
     ) -> None:
         self.ui = SDL2ImGuiRenderer(window, renderer)
         self.rom_dir = rom_dir
@@ -425,6 +427,10 @@ class VyperOverlay:
         self.visible = True
         self.paused = False
         self.bindings = ControlBindings.load(self.CONFIG_PATH)
+
+        self.net_host = net_host
+        self._puid_copied_until: float = 0.0
+
 
         self.video = VideoSettings()
 
@@ -866,6 +872,62 @@ class VyperOverlay:
                 _, self.video.linear_filter = imgui.menu_item(
                     "Linear Texture Filter", "", self.video.linear_filter, True
                 )
+                imgui.end_menu()
+
+            # --- Network (VyperSync EOS P2P) Dropdown ---
+            if imgui.begin_menu("Network"):
+                if self.net_host is None:
+                    imgui.text_disabled("NetplayHost not attached.")
+                else:
+                    stats = self.net_host.stats
+                    local_puid = stats.get("local_puid", "")
+
+                    imgui.text("Host PUID (Share with Guest):")
+                    if local_puid:
+                        short_puid = f"{local_puid[:10]}...{local_puid[-8:]}"
+                        imgui.text_colored((0.45, 0.92, 1.0, 1.0), short_puid)
+                        if imgui.is_item_hovered():
+                            imgui.set_tooltip(local_puid)
+
+                        imgui.same_line()
+                        if imgui.button("Copy PUID"):
+                            sdl2.SDL_SetClipboardText(local_puid.encode("utf-8"))
+                            self._puid_copied_until = time.monotonic() + 2.0
+
+                        if time.monotonic() < self._puid_copied_until:
+                            imgui.same_line()
+                            imgui.text_colored((0.4, 0.95, 0.55, 1.0), "Copied!")
+                    else:
+                        imgui.text_colored((1.0, 0.8, 0.25, 1.0), "Logging into Epic Online Services...")
+
+                    imgui.separator()
+
+                    # Live TURN Relay Test Toggle
+                    changed, new_force = imgui.checkbox(
+                        "Force Epic TURN Relays (Test)", self.net_host.force_relays
+                    )
+                    if changed:
+                        self.net_host.force_relays = new_force
+                    if imgui.is_item_hovered():
+                        imgui.set_tooltip(
+                            "Forces all P2P packets through Epic's TURN relay servers\n"
+                            "instead of direct LAN/UDP (for same-machine & NAT testing)."
+                        )
+
+                    imgui.separator()
+
+                    # Live Session Telemetry
+                    if stats.get("connected"):
+                        guest_name = stats.get("client_name") or "Player 2"
+                        imgui.text_colored((0.4, 0.95, 0.55, 1.0), f"Status: Connected ({guest_name})")
+                        imgui.text(
+                            f"Stream Out: {stats.get('kbps_out', 0.0):.1f} kbps  |  "
+                            f"Codec: {stats.get('codec', 'N/A')}"
+                        )
+                        imgui.text_disabled(f"Last Frame: {stats.get('last_pkt_bytes', 0)} bytes")
+                    else:
+                        imgui.text_disabled("Status: Waiting for Guest...")
+
                 imgui.end_menu()
 
             # --- Debug Dropdown ---
@@ -1315,9 +1377,7 @@ class VyperOverlay:
                 self._exec_python_cmd(cmd)
         imgui.end()
 
-    def shutdown(self) -> None:
-        self.ui.shutdown()
-
+ 
     def old_popup_render(self, current_rom_name: str, fps: float, rewinding:bool = False) -> None:
         if not self.visible and not rewinding:
             return

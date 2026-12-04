@@ -19,7 +19,6 @@ import socket
 import struct
 import time
 import zlib
-import ctypes
 import numpy as np
 import sdl2
 
@@ -30,6 +29,7 @@ except ImportError:
     HAS_LZ4 = False
 
 from .adpcm import decode_stereo_adpcm
+from .eos_transport import EOSTransport
 
 
 # Packet Types (must match netplay_host.py)
@@ -134,13 +134,12 @@ class AudioJitterBuffer:
 
 
 class NetplayClient:
-    def __init__(self, host_ip: str = "127.0.0.1", port: int = 27015, player_name: str = "Player 2"):
-        self.host_addr = (host_ip, port)
+    def __init__(self, host_puid: str = "", port: int = 27015, player_name: str = "Player 2"):
+        self.host_puid = host_puid.strip()
         self.player_name = player_name[:32]
 
-        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        self.sock.setblocking(False)
-
+        self.eos = EOSTransport()
+        self.local_puid = self.eos.wait_until_ready()
         self.connected = False
         self.last_hello_time = 0.0
         self.last_host_seen = 0.0
@@ -155,7 +154,9 @@ class NetplayClient:
         # Telemetry for ImGui overlay
         self.stats = {
             "connected": False,
-            "host_addr": f"{host_ip}:{port}",
+            "local_puid": self.local_puid,
+            "host_puid": self.host_puid,
+            "host_addr": self.host_puid,  # Kept for backwards-compatible overlay labels
             "kbps_in": 0.0,
             "frame_id": -1,
             "dropped_deltas": 0,
@@ -167,15 +168,14 @@ class NetplayClient:
         self._last_stat_time = time.monotonic()
 
     def connect(self):
-        """Initiate or retry handshake with host."""
+        """Initiate or retry handshake with host over EOS P2P."""
+        if not self.host_puid:
+            return
         now = time.monotonic()
         if (now - self.last_hello_time) >= HELLO_RETRY_SEC:
             name_bytes = self.player_name.encode("utf-8")
             pkt = struct.pack("<BB", MSG_HELLO, 1) + name_bytes
-            try:
-                self.sock.sendto(pkt, self.host_addr)
-            except OSError:
-                pass
+            self.eos.send_control(self.host_puid, pkt, reliable=False)
             self.last_hello_time = now
 
     def send_input(self, joypad_mask: int):
@@ -187,31 +187,95 @@ class NetplayClient:
         ack_id = max(0, self.latest_frame_id)
         now_ms = int(time.monotonic() * 1000) & 0xFFFFFFFF
         pkt = struct.pack(INPUT_PACKET_FMT, MSG_INPUT_ACK, joypad_mask & 0xFFFF, ack_id, now_ms)
-        try:
-            self.sock.sendto(pkt, self.host_addr)
-        except OSError:
-            pass
+        self.eos.send_control(self.host_puid, pkt, reliable=False)
+
+    def _handle_frame_packet(self, data: bytes, now: float) -> bool:
+        if len(data) < VIDEO_HEADER_SIZE:
+            return False
+
+        msg_type = data[0]
+        if msg_type not in (MSG_KEYFRAME, MSG_DELTA):
+            return False
+
+        self.connected = True
+        self.last_host_seen = now
+
+        (
+            _,
+            codec_id,
+            fid,
+            base_id,
+            w,
+            h,
+            raw_audio_len,
+            comp_payload_len,
+            echoed_ts,
+        ) = struct.unpack(VIDEO_HEADER_FMT, data[:VIDEO_HEADER_SIZE])
+
+        if echoed_ts > 0:
+            rtt = float(((int(now * 1000) & 0xFFFFFFFF) - echoed_ts) & 0xFFFFFFFF)
+            if 0.0 <= rtt < 5000.0:
+                prev_rtt = self.stats["rtt_ms"] or rtt
+                self.stats["rtt_ms"] = 0.85 * prev_rtt + 0.15 * rtt
+                self.stats["jitter_ms"] = 0.85 * self.stats["jitter_ms"] + 0.15 * abs(rtt - prev_rtt)
+
+        expected_len = VIDEO_HEADER_SIZE + comp_payload_len
+        if len(data) < expected_len:
+            return False
+
+        # Ignore stale out-of-order frames older than what we already displayed
+        if fid <= self.latest_frame_id:
+            return False
+
+        comp_payload = data[VIDEO_HEADER_SIZE : VIDEO_HEADER_SIZE + comp_payload_len]
+        decompressed = decompress_video(codec_id, comp_payload)
+
+        audio_bytes = decompressed[:raw_audio_len]
+        raw_video = decompressed[raw_audio_len:]
+
+        # Queue audio immediately so audio never stutters even if a video delta is skipped
+        if audio_bytes:
+            audio_bytes = decode_stereo_adpcm(audio_bytes)
+            self.audio.push_pcm(audio_bytes)
+
+        incoming_arr = np.frombuffer(raw_video, dtype=np.uint16).reshape((h, w))
+
+        if msg_type == MSG_KEYFRAME:
+            reconstructed = incoming_arr.copy()
+        else:
+            base_fb = self.frame_history.get(base_id)
+            if base_fb is None or base_fb.shape != (h, w):
+                # Missing reference frame due to packet loss; wait for host's auto-keyframe
+                self.stats["dropped_deltas"] += 1
+                return False
+            reconstructed = np.bitwise_xor(base_fb, incoming_arr)
+
+        # Store in sliding history ring buffer
+        self.frame_history[fid] = reconstructed
+        cutoff = fid - HISTORY_BUFFER_SIZE
+        for old_id in [k for k in self.frame_history.keys() if k < cutoff]:
+            del self.frame_history[old_id]
+
+        self.latest_frame_id = fid
+        self.latest_fb = reconstructed
+        self.stats["frame_id"] = fid
+        return True
 
     def poll(self):
         """
-        Drain all incoming UDP packets from host.
+        Tick EOS P2P and drain all incoming control + reassembled frame packets from host.
         Returns the newest reconstructed (height, width) uint16 RGB565 frame, or None if no new frame arrived.
         """
+        self.eos.tick()
         now = time.monotonic()
         if not self.connected:
             self.connect()
 
         new_frame_ready = False
 
-        while True:
-            try:
-                data, addr = self.sock.recvfrom(65535)
-            except BlockingIOError:
-                break
-            except OSError:
-                break
-
-            if not data:
+        # 1. Drain Channel 0 control packets (MSG_WELCOME, MSG_BYE)
+        for data, sender_puid in self.eos.recv_control():
+            if not data or sender_puid != self.host_puid:
                 continue
 
             self._bytes_recv_window += len(data)
@@ -228,74 +292,15 @@ class NetplayClient:
                 self.stats["connected"] = True
                 self.stats["codec"] = "LZ4" if codec_id == CODEC_LZ4 else "ZLIB"
 
-            elif msg_type in (MSG_KEYFRAME, MSG_DELTA) and len(data) >= VIDEO_HEADER_SIZE:
-                self.connected = True
-                self.last_host_seen = now
-
-                (
-                    _,
-                    codec_id,
-                    fid,
-                    base_id,
-                    w,
-                    h,
-                    raw_audio_len,
-                    comp_payload_len,
-                    echoed_ts,
-                ) = struct.unpack(VIDEO_HEADER_FMT, data[:VIDEO_HEADER_SIZE])
-
-                if echoed_ts > 0:
-                    rtt = float(((int(now * 1000) & 0xFFFFFFFF) - echoed_ts) & 0xFFFFFFFF)
-                    if 0.0 <= rtt < 5000.0:
-                        prev_rtt = self.stats["rtt_ms"] or rtt
-                        self.stats["rtt_ms"] = 0.85 * prev_rtt + 0.15 * rtt
-                        self.stats["jitter_ms"] = 0.85 * self.stats["jitter_ms"] + 0.15 * abs(rtt - prev_rtt)
-
-                expected_len = VIDEO_HEADER_SIZE + comp_payload_len
-                if len(data) < expected_len:
-                    continue
-
-                # Ignore stale out-of-order frames older than what we already displayed
-                if fid <= self.latest_frame_id:
-                    continue
-
-                comp_payload = data[VIDEO_HEADER_SIZE : VIDEO_HEADER_SIZE + comp_payload_len]
-                decompressed = decompress_video(codec_id, comp_payload)
-
-                audio_bytes = decompressed[:raw_audio_len]
-                raw_video = decompressed[raw_audio_len:]
-
-                # Queue audio immediately so audio never stutters even if a video delta is skipped
-                if audio_bytes:
-                    audio_bytes = decode_stereo_adpcm(audio_bytes)
-                    self.audio.push_pcm(audio_bytes)
-
-                incoming_arr = np.frombuffer(raw_video, dtype=np.uint16).reshape((h, w))
-
-                if msg_type == MSG_KEYFRAME:
-                    reconstructed = incoming_arr.copy()
-                else:
-                    base_fb = self.frame_history.get(base_id)
-                    if base_fb is None or base_fb.shape != (h, w):
-                        # Missing reference frame due to packet loss; wait for host's auto-keyframe
-                        self.stats["dropped_deltas"] += 1
-                        continue
-                    reconstructed = np.bitwise_xor(base_fb, incoming_arr)
-
-                # Store in sliding history ring buffer
-                self.frame_history[fid] = reconstructed
-                cutoff = fid - HISTORY_BUFFER_SIZE
-                for old_id in [k for k in self.frame_history.keys() if k < cutoff]:
-                    del self.frame_history[old_id]
-
-                self.latest_frame_id = fid
-                self.latest_fb = reconstructed
-                self.stats["frame_id"] = fid
-                new_frame_ready = True
-
             elif msg_type == MSG_BYE:
                 self._disconnect()
                 break
+
+        # 2. Drain Channel 1 reassembled video/audio frames (MSG_KEYFRAME, MSG_DELTA)
+        for frame_pkt in self.eos.recv_reassembled_frames():
+            self._bytes_recv_window += len(frame_pkt)
+            if self._handle_frame_packet(frame_pkt, now):
+                new_frame_ready = True
 
         if self.connected and (now - self.last_host_seen) > HOST_TIMEOUT_SEC:
             self._disconnect()
@@ -318,10 +323,8 @@ class NetplayClient:
             self._last_stat_time = now
 
     def close(self):
-        if self.connected:
-            try:
-                self.sock.sendto(struct.pack("<B", MSG_BYE), self.host_addr)
-            except OSError:
-                pass
+        if self.connected and self.host_puid:
+            self.eos.send_control(self.host_puid, struct.pack("<B", MSG_BYE), reliable=True)
+            self.eos.tick()
         self.audio.close()
-        self.sock.close()
+        self.eos.close()
