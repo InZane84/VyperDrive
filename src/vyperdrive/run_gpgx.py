@@ -18,6 +18,8 @@
 
 # TODO: Change this module's name to 'run_core'
 
+import os
+import sys
 import ctypes
 import sys
 import time
@@ -366,11 +368,23 @@ def run_vyperdrive(rom_path: str | None = None,
         )
 
     def boot_rom(target_rom: Path) -> None:
-        nonlocal fps, sample_rate, max_queued_bytes, tex_w, tex_h, tex_fmt, texture, scanline_tex, audio_dev, obtained_spec
+        nonlocal core, sample_rate, max_queued_bytes, tex_w, tex_h, tex_fmt, texture, scanline_tex, audio_dev, obtained_spec
         if current_rom is not None and core.game_loaded:
             core.save_sram(current_rom.with_suffix(".srm"))
 
         rewind_buffer.clear()
+
+        # BlastEm's libretro wrapper has broken retro_unload_game/retro_deinit cleanup (jumps to 0x0).
+        # Replacing the process cleanly on ROM swap gives BlastEm a fresh JIT state in ~100ms.
+        if core.game_loaded and "blastem" in str(core_path).lower():
+            net_host.stop()
+            overlay.shutdown()
+            sdl2.SDL_Quit()
+            os.execv(
+                sys.executable,
+                [sys.executable, "-m", "vyperdrive.run_gpgx", str(target_rom), str(core_path)],
+            )
+
         av_info = core.load_rom(target_rom)
         core.load_sram(target_rom.with_suffix(".srm"))
 
