@@ -191,7 +191,7 @@ class NetplayHost:
                 self._pending_audio.clear()
 
                 # Send WELCOME: [0x01][codec:B][sample_rate:I]
-                welcome_pkt = struct.pack("<BBI", MSG_WELCOME, CODEC_ID, self.sample_rate)
+                welcome_pkt = struct.pack("<BBI", MSG_WELCOME, CODEC_ID, self.sample_rate // 2)
                 self.eos.send_control(sender_puid, welcome_pkt, reliable=True)
 
                 self.stats["connected"] = True
@@ -253,23 +253,26 @@ class NetplayHost:
 
                 # Always encode & buffer ADPCM audio so audio stays continuous even at 30 FPS video
                 if audio_bytes:
-                    self._pending_audio.extend(encode_stereo_adpcm(audio_bytes))
+                    pcm = np.frombuffer(audio_bytes, dtype=np.int16).reshape(-1, 2)
+                    # Trim to even frame count and average adjacent pairs (44100 Hz -> 22050 Hz)
+                    even_len = (len(pcm) // 2) * 2
+                    if even_len > 0:
+                        pcm_22k = ((pcm[:even_len:2].astype(np.int32) + pcm[1:even_len:2].astype(np.int32)) >> 1).astype(np.int16)
+                        self._pending_audio.extend(encode_stereo_adpcm(pcm_22k.tobytes()))
 
                 # 1. Cadence pacing (1 = 60 FPS, 2 = 30 FPS)
-                if (fid % SEND_EVERY_N_FRAMES) != 1:
+                if (fid % SEND_EVERY_N_FRAMES) != 0:
                     self._update_stats()
                     continue
 
-                # 2. Queue-depth backpressure: never let EOS outgoing buffer exceed 16 KB
-                if self.eos.outgoing_queue_bytes() > 65536:
+                # 2. Adaptive 60 -> 30 FPS pacing + hard backpressure cap
+                queued_bytes = self.eos.outgoing_queue_bytes()
+                if self.client_acked_frame >= 0 and queued_bytes > 65536:
                     self._update_stats()
                     continue
-
-                # 2. Queue-depth backpressure: allow up to 64 KB in flight once client has initial frame
-                if self.client_acked_frame >= 0 and self.eos.outgoing_queue_bytes() > 65536:
+                if self.client_acked_frame >= 0 and queued_bytes > 12288 and (fid % 2) != 0:
                     self._update_stats()
                     continue
-
 
                 if is_xrgb8888:
                     raw_32 = np.frombuffer(fb_bytes, dtype=np.uint32).reshape((h, pitch // 4))[:, :w]
@@ -328,10 +331,9 @@ class NetplayHost:
                     raw_video = delta.tobytes()
 
 
-                # Compress audio and video separately so neither pollutes the other's dictionary
+                # ADPCM is already 4:1 compressed (~367 B/frame at 22.05 kHz); send raw without LZ4 overhead
                 raw_adpcm = bytes(self._pending_audio)
                 self._pending_audio.clear()
-                comp_audio = compress_bytes(raw_adpcm) if raw_adpcm else b""
 
                 # Skip video payload completely (0 bytes) when zero pixels changed
                 if msg_type == MSG_DELTA and not np.any(delta):
@@ -348,11 +350,11 @@ class NetplayHost:
                     best_dx,
                     w,
                     h,
-                    len(comp_audio),          # Compressed ADPCM audio byte length
+                    len(raw_adpcm),          # Compressed ADPCM audio byte length
                     len(comp_video),          # Compressed video byte length (0 if unchanged)
                     self.last_client_ts,
                 )
-                packet = header + comp_audio + comp_video
+                packet = header + raw_adpcm + comp_video
 
                 # Store frame in sliding history window for future ACKed deltas
                 self.frame_history[fid] = fb

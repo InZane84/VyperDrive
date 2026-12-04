@@ -46,7 +46,7 @@ VIDEO_HEADER_FMT = "<BBIIbHHHII"
 VIDEO_HEADER_SIZE = struct.calcsize(VIDEO_HEADER_FMT)
 
 INPUT_PACKET_FMT = "<BHII"
-HISTORY_BUFFER_SIZE = 64
+HISTORY_BUFFER_SIZE = 90
 HELLO_RETRY_SEC = 0.5
 HOST_TIMEOUT_SEC = 5.0
 
@@ -234,8 +234,8 @@ class NetplayClient:
 
         # Decompress & queue audio immediately so audio stays continuous even on static video frames
         if comp_audio:
-            adpcm_bytes = decompress_video(codec_id, comp_audio)
-            self.audio.push_pcm(decode_stereo_adpcm(adpcm_bytes))
+            #adpcm_bytes = decompress_video(codec_id, comp_audio)
+            self.audio.push_pcm(decode_stereo_adpcm(comp_audio))
 
         if msg_type == MSG_KEYFRAME:
             raw_video = decompress_video(codec_id, comp_video)
