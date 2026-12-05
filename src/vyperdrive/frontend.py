@@ -593,11 +593,17 @@ def run_core(rom_path: str | None = None,
         on_core_option_changed=core.set_core_option,
         net_host=net_host,
     )
+    if core.valid_extensions:
+        overlay.set_valid_extensions(core.valid_extensions)
+
     for k, v in overlay.core_opts.to_libretro_dict().items():
         core.set_core_option(k, v)
 
+
+    # TODO: these settings are supposed to be saved to the config file!
     overlay.video.scanlines = True
-    overlay.video.linear_filter = False
+    overlay.video.linear_filter = False # doesn't get saved!
+    # =================================================================
 
     def load_idle_splash(img_path: Path | None) -> np.ndarray | None:
         nonlocal texture, scanline_tex, tex_w, tex_h

@@ -477,6 +477,14 @@ class VyperOverlay:
         self.on_reset = on_reset
         self.on_power_off = on_power_off
         self.on_load_rom = on_load_rom
+
+        self.valid_extensions: set[str] = {
+            ".md", ".bin", ".gen", ".smd", ".sms", ".sg",
+            ".zip", ".7z", ".neo", ".smc", ".sfc", ".nes",
+            ".fds", ".gb", ".gbc", ".gba", ".cue", ".chd",
+            ".iso", ".pbp",
+}
+
         self.on_quit = on_quit
         self.on_save_state = on_save_state
         self.on_load_state = on_load_state
@@ -545,6 +553,13 @@ class VyperOverlay:
         }
         self.bindings = ControlBindings.load(self._bindings_path_for(self.core_name))
         self.listening_for = None
+
+    def set_valid_extensions(self, extensions: list[str] | set[str]) -> None:
+        """Restricts the ROM file browser to the active core's supported extensions."""
+        normalized = {f".{ext.lstrip('.').lower()}" for ext in extensions if ext.strip()}
+        if normalized:
+            self.valid_extensions = normalized
+            self.refresh_rom_list()
 
     def get_control_mapping_rows(self) -> list[tuple[int, str, str, str, str]]:
         """Returns (retro_id, Core Action, RetroPad Name, Keyboard Label, Controller Label)."""
@@ -649,7 +664,6 @@ class VyperOverlay:
         self._poke8(addr + 1, val & 0xFF)
 
     def refresh_rom_list(self) -> None:
-        exts = {".md", ".bin", ".gen", ".smd", ".sms", ".sg"}
         self.sub_dirs: list[Path] = []
         self.rom_files = []
         if self.rom_dir.is_dir():
@@ -658,7 +672,7 @@ class VyperOverlay:
                     continue
                 if p.is_dir():
                     self.sub_dirs.append(p)
-                elif p.suffix.lower() in exts:
+                elif p.suffix.lower() in self.valid_extensions:
                     self.rom_files.append(p)
 
     def toggle(self) -> None:
@@ -868,7 +882,7 @@ class VyperOverlay:
                 imgui.separator()
 
                 if not self.sub_dirs and not self.rom_files:
-                    imgui.text("No folders or .md / .bin / .gen / .sms ROMs here.")
+                    imgui.text(f"No folders or {', '.join(sorted(self.valid_extensions))} ROMs here.")
                 else:
                     if imgui.begin_child("RomMenuScroll", imgui.ImVec2(380.0, 280.0), imgui.ChildFlags_.borders):
                         for d in self.sub_dirs:
