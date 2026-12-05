@@ -4,6 +4,50 @@
 12/4/26
 
 
+game enthusiasts actively search storefronts for terms like:
+       libretro
+       netplay
+       remote play
+       retro multiplayer
+       retro 
+       multiplayer
+"Compatible with standard user-supplied libretro cores(.dll, .so, .dylib)"
+ No cores, BIOS files, or ROMs are included. Supply your own and invite a
+ friend to join. Hassle free, zero setup. No BS! Just PLAY!
+
+    VyperDrive + VyperSync = One hell of a good time!
+
+ - Crisp clear image on the client. NEVER blurry!
+
+ - *****ZERO setup for friends: The HOST loads up their core/game and their friend
+                           just opens the client, pastes the ID supplied by the
+                           host and plays
+
+ - ****Utilizes EOS for netplay! No port-forwading and no configuring routers to host!!!!
+
+ - ***No Version Mismatches: None, at all!
+
+ - *** Core Agnostic, 2D systems now, first-gen 3D yet to come! (mid-late 2027)
+ 
+ - "Doesn't matter if the HOST is on Linux and CLIENT is on Windows"
+
+ - Works across Linux and Windows! MacOS support soon.
+
+ - post 'it just works' meme here! For real though!
+
+ - VyperSync netplay is still under development! While it works well enough, do 
+    keep this in mind. 
+
+ - Our userbase/customers are our gas! Want a feature? Just ask in our discord server!
+   All requests for feature implementations, within reason, will be considered!
+==================================================================================
+DO NOT PROVIDE LINKS TO GPL CORES OR IMPLEMENT A CORE DOWNLOADER
+WITH A LIST OF CORES!!!!!!!
+==================================================================================
+
+
+let the use supply/open the core of their own choosing....
+
 
 should be able to launch the program without providing a ROM file
 or a CORE file. On Start with no ROM loaded it shows the idle screen
@@ -16,13 +60,16 @@ add some basic menu config options to the client window
 controller remapping, video options, basic shit
 
 add in 6-btn support or gamepad agnost core support
+add controller mapping on the client overlay
+
+add core downloader menu on the host overlay
 
 add a chat in the overlay between client/host
 
 remove debug menu for now. clicking on stuff in it might crash the app
 add an about menu option with typical stuff
 
-how does the pkg'd app get the eos keys when not on my machine?
+*** how does the pkg'd app get the eos keys when not on my machine?
 so eos p2p works.....
 
 increase the compression level. can we offload compression to the gpu?
