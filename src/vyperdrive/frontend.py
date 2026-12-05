@@ -110,6 +110,72 @@ def apply_retro_bits(core: LibretroCore, retro_bits: int, port: int = 0) -> None
     for button_id in range(16):
         core.set_button(port, button_id, pressed=bool(retro_bits & (1 << button_id)))
 
+RETROPAD_NAMES: dict[int, str] = {
+    0: "B",
+    1: "Y",
+    2: "Select",
+    3: "Start",
+    4: "Up",
+    5: "Down",
+    6: "Left",
+    7: "Right",
+    8: "A",
+    9: "X",
+    10: "L",
+    11: "R",
+    12: "L2",
+    13: "R2",
+    14: "L3",
+    15: "R3",
+}
+
+def format_controller_mappings(
+    core: LibretroCore,
+    key_map: dict[int, int],
+    pad_btn_map: dict[int, int],
+    port: int = 0,
+) -> list[str]:
+    """Builds human-readable lines mapping Core Action -> RetroPad -> Keyboard & Gamepad."""
+    retro_to_keys: dict[int, list[str]] = {}
+    for sym, mask in key_map.items():
+        if sym in EXTRA_KEY_TO_RETROPAD:
+            continue
+        bits = pad_mask_to_retro_bits(~mask & 0xFF)
+        for retro_id in range(16):
+            if bits & (1 << retro_id):
+                name = sdl2.SDL_GetKeyName(sym).decode("utf-8", errors="replace")
+                retro_to_keys.setdefault(retro_id, []).append(name)
+    for sym, retro_id in EXTRA_KEY_TO_RETROPAD.items():
+        name = sdl2.SDL_GetKeyName(sym).decode("utf-8", errors="replace")
+        if name not in retro_to_keys.get(retro_id, []):
+            retro_to_keys.setdefault(retro_id, []).append(name)
+
+    retro_to_pad: dict[int, list[str]] = {}
+    for btn, mask in pad_btn_map.items():
+        if btn in EXTRA_PAD_TO_RETROPAD:
+            continue
+        bits = pad_mask_to_retro_bits(~mask & 0xFF)
+        for retro_id in range(16):
+            if bits & (1 << retro_id):
+                raw = sdl2.SDL_GameControllerGetStringForButton(btn)
+                name = raw.decode("utf-8", errors="replace").upper() if raw else f"BTN_{btn}"
+                retro_to_pad.setdefault(retro_id, []).append(name)
+    for btn, retro_id in EXTRA_PAD_TO_RETROPAD.items():
+        raw = sdl2.SDL_GameControllerGetStringForButton(btn)
+        name = raw.decode("utf-8", errors="replace").upper() if raw else f"BTN_{btn}"
+        if name not in retro_to_pad.get(retro_id, []):
+            retro_to_pad.setdefault(retro_id, []).append(name)
+
+    lines: list[str] = []
+    for (p, retro_id), label in sorted(core.input_descriptors.items()):
+        if p != port:
+            continue
+        r_name = RETROPAD_NAMES.get(retro_id, f"ID_{retro_id}")
+        keys = ", ".join(retro_to_keys.get(retro_id, [])) or "Unbound"
+        pads = ", ".join(retro_to_pad.get(retro_id, [])) or "Unbound"
+        lines.append(f"  {label:<12} | RetroPad {r_name:<6} | Key: {keys:<12} | Pad: {pads}")
+    return lines
+
 
 def build_vyperdrive_boot_logo(width: int = 320,
                                height: int = 224,
@@ -462,9 +528,13 @@ def run_core(rom_path: str | None = None,
         sync_overlay_hw()
         core_label = getattr(core, "core_name", Path(core_path).stem)
         print(f"[{core_label}] Booted {target_rom.name} ({tex_w}x{tex_h} @ {fps:.2f} FPS, {sample_rate} Hz)")
-        p1_labels = {btn_id: label for (port, btn_id), label in core.input_descriptors.items() if port == 0}
-        if p1_labels:
-            print(f"[{core_label}] P1 Controls: {p1_labels}")
+        mapping_lines = format_controller_mappings(
+            core, overlay.bindings.key_map, overlay.bindings.pad_btn_map, port=0
+        )
+        if mapping_lines:
+            print(f"[{core_label}] P1 Control Mapping:")
+            for line in mapping_lines:
+                print(line)
 
     def handle_reset() -> None:
         
@@ -726,17 +796,17 @@ def run_core(rom_path: str | None = None,
 
                 elif event.type == sdl2.SDL_CONTROLLERBUTTONDOWN:
                     btn = event.cbutton.button
-                    if btn in pad_btn_map:
-                        pad_bits |= pad_mask_to_retro_bits(~pad_btn_map[btn] & 0xFF)
                     if btn in EXTRA_PAD_TO_RETROPAD:
                         pad_bits |= 1 << EXTRA_PAD_TO_RETROPAD[btn]
+                    elif btn in pad_btn_map:
+                        pad_bits |= pad_mask_to_retro_bits(~pad_btn_map[btn] & 0xFF)
 
                 elif event.type == sdl2.SDL_CONTROLLERBUTTONUP:
                     btn = event.cbutton.button
-                    if btn in pad_btn_map:
-                        pad_bits &= ~pad_mask_to_retro_bits(~pad_btn_map[btn] & 0xFF)
                     if btn in EXTRA_PAD_TO_RETROPAD:
                         pad_bits &= ~(1 << EXTRA_PAD_TO_RETROPAD[btn])
+                    elif btn in pad_btn_map:
+                        pad_bits &= ~pad_mask_to_retro_bits(~pad_btn_map[btn] & 0xFF)
 
                 elif event.type == sdl2.SDL_CONTROLLERAXISMOTION:
                     axis = event.caxis.axis
