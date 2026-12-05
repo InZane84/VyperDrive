@@ -34,6 +34,21 @@ import numpy as np
 import sdl2
 from imgui_bundle import imgui
 
+from .libretro_core import (
+    RETRO_DEVICE_ID_JOYPAD_A,
+    RETRO_DEVICE_ID_JOYPAD_B,
+    RETRO_DEVICE_ID_JOYPAD_DOWN,
+    RETRO_DEVICE_ID_JOYPAD_L,
+    RETRO_DEVICE_ID_JOYPAD_LEFT,
+    RETRO_DEVICE_ID_JOYPAD_R,
+    RETRO_DEVICE_ID_JOYPAD_RIGHT,
+    RETRO_DEVICE_ID_JOYPAD_SELECT,
+    RETRO_DEVICE_ID_JOYPAD_START,
+    RETRO_DEVICE_ID_JOYPAD_UP,
+    RETRO_DEVICE_ID_JOYPAD_X,
+    RETRO_DEVICE_ID_JOYPAD_Y,
+)
+
 # ImDrawVert memory layout (20 bytes): float x, float y, float u, float v, uint32 col
 _IMGUI_VERT_DTYPE = np.dtype(
     [("x", "<f4"), ("y", "<f4"), ("u", "<f4"), ("v", "<f4"), ("col", "<u4")]
@@ -42,7 +57,7 @@ _IMGUI_VERT_DTYPE = np.dtype(
 _SDL_VERT_DTYPE = np.dtype(
     [("x", "<f4"), ("y", "<f4"), ("col", "<u4"), ("u", "<f4"), ("v", "<f4")]
 )
-
+'''
 GENESIS_BUTTONS: list[tuple[str, int]] = [
     ("Up", 0x01),
     ("Down", 0x02),
@@ -52,6 +67,40 @@ GENESIS_BUTTONS: list[tuple[str, int]] = [
     ("B", 0x10),
     ("C", 0x20),
     ("Start", 0x80),
+]'''
+
+RETROPAD_NAMES: dict[int, str] = {
+    0: "B",
+    1: "Y",
+    2: "Select",
+    3: "Start",
+    4: "Up",
+    5: "Down",
+    6: "Left",
+    7: "Right",
+    8: "A",
+    9: "X",
+    10: "L",
+    11: "R",
+    12: "L2",
+    13: "R2",
+    14: "L3",
+    15: "R3",
+}
+
+DEFAULT_RETROPAD_ORDER: list[int] = [
+    RETRO_DEVICE_ID_JOYPAD_UP,
+    RETRO_DEVICE_ID_JOYPAD_DOWN,
+    RETRO_DEVICE_ID_JOYPAD_LEFT,
+    RETRO_DEVICE_ID_JOYPAD_RIGHT,
+    RETRO_DEVICE_ID_JOYPAD_B,
+    RETRO_DEVICE_ID_JOYPAD_A,
+    RETRO_DEVICE_ID_JOYPAD_Y,
+    RETRO_DEVICE_ID_JOYPAD_X,
+    RETRO_DEVICE_ID_JOYPAD_L,
+    RETRO_DEVICE_ID_JOYPAD_R,
+    RETRO_DEVICE_ID_JOYPAD_SELECT,
+    RETRO_DEVICE_ID_JOYPAD_START,
 ]
 
 _PAD_BTN_NAMES: dict[int, str] = {
@@ -142,48 +191,58 @@ class CoreSettings:
 
 @dataclass
 class ControlBindings:
-    """Stores active-low Genesis bitmask mappings for PS4 controller and keyboard."""
+    """Stores RetroPad button ID -> SDL GameController / Keyboard mappings."""
 
-    # Genesis mask -> SDL GameController button ID
-    pad_for_mask: dict[int, int] = field(
+    # retro_id (0..15) -> SDL GameController button ID
+    pad_for_retro: dict[int, int] = field(
         default_factory=lambda: {
-            0x01: sdl2.SDL_CONTROLLER_BUTTON_DPAD_UP,
-            0x02: sdl2.SDL_CONTROLLER_BUTTON_DPAD_DOWN,
-            0x04: sdl2.SDL_CONTROLLER_BUTTON_DPAD_LEFT,
-            0x08: sdl2.SDL_CONTROLLER_BUTTON_DPAD_RIGHT,
-            0x40: sdl2.SDL_CONTROLLER_BUTTON_X,      # PS4 Square -> Genesis A
-            0x10: sdl2.SDL_CONTROLLER_BUTTON_A,      # PS4 Cross  -> Genesis B
-            0x20: sdl2.SDL_CONTROLLER_BUTTON_B,      # PS4 Circle -> Genesis C
-            0x80: sdl2.SDL_CONTROLLER_BUTTON_START,  # PS4 Options -> Genesis Start
+            RETRO_DEVICE_ID_JOYPAD_UP: sdl2.SDL_CONTROLLER_BUTTON_DPAD_UP,
+            RETRO_DEVICE_ID_JOYPAD_DOWN: sdl2.SDL_CONTROLLER_BUTTON_DPAD_DOWN,
+            RETRO_DEVICE_ID_JOYPAD_LEFT: sdl2.SDL_CONTROLLER_BUTTON_DPAD_LEFT,
+            RETRO_DEVICE_ID_JOYPAD_RIGHT: sdl2.SDL_CONTROLLER_BUTTON_DPAD_RIGHT,
+            RETRO_DEVICE_ID_JOYPAD_B: sdl2.SDL_CONTROLLER_BUTTON_A,        # Cross -> RetroPad B / Neo Geo A / Genesis B
+            RETRO_DEVICE_ID_JOYPAD_A: sdl2.SDL_CONTROLLER_BUTTON_B,        # Circle -> RetroPad A / Neo Geo B / Genesis C
+            RETRO_DEVICE_ID_JOYPAD_Y: sdl2.SDL_CONTROLLER_BUTTON_X,        # Square -> RetroPad Y / Neo Geo C / Genesis A
+            RETRO_DEVICE_ID_JOYPAD_X: sdl2.SDL_CONTROLLER_BUTTON_Y,        # Triangle -> RetroPad X / Neo Geo D / Genesis Y
+            RETRO_DEVICE_ID_JOYPAD_L: sdl2.SDL_CONTROLLER_BUTTON_LEFTSHOULDER,
+            RETRO_DEVICE_ID_JOYPAD_R: sdl2.SDL_CONTROLLER_BUTTON_RIGHTSHOULDER,
+            RETRO_DEVICE_ID_JOYPAD_SELECT: sdl2.SDL_CONTROLLER_BUTTON_BACK,  # Share -> Select / Coin
+            RETRO_DEVICE_ID_JOYPAD_START: sdl2.SDL_CONTROLLER_BUTTON_START,  # Options -> Start
         }
     )
-    # Genesis mask -> SDL Keycode
-    key_for_mask: dict[int, int] = field(
+    # retro_id (0..15) -> SDL Keycode
+    key_for_retro: dict[int, int] = field(
         default_factory=lambda: {
-            0x01: sdl2.SDLK_UP,
-            0x02: sdl2.SDLK_DOWN,
-            0x04: sdl2.SDLK_LEFT,
-            0x08: sdl2.SDLK_RIGHT,
-            0x40: sdl2.SDLK_z,
-            0x10: sdl2.SDLK_x,
-            0x20: sdl2.SDLK_c,
-            0x80: sdl2.SDLK_RETURN,
+            RETRO_DEVICE_ID_JOYPAD_UP: sdl2.SDLK_UP,
+            RETRO_DEVICE_ID_JOYPAD_DOWN: sdl2.SDLK_DOWN,
+            RETRO_DEVICE_ID_JOYPAD_LEFT: sdl2.SDLK_LEFT,
+            RETRO_DEVICE_ID_JOYPAD_RIGHT: sdl2.SDLK_RIGHT,
+            RETRO_DEVICE_ID_JOYPAD_Y: sdl2.SDLK_z,
+            RETRO_DEVICE_ID_JOYPAD_B: sdl2.SDLK_x,
+            RETRO_DEVICE_ID_JOYPAD_A: sdl2.SDLK_c,
+            RETRO_DEVICE_ID_JOYPAD_L: sdl2.SDLK_a,
+            RETRO_DEVICE_ID_JOYPAD_X: sdl2.SDLK_s,
+            RETRO_DEVICE_ID_JOYPAD_R: sdl2.SDLK_d,
+            RETRO_DEVICE_ID_JOYPAD_SELECT: sdl2.SDLK_RSHIFT,
+            RETRO_DEVICE_ID_JOYPAD_START: sdl2.SDLK_RETURN,
         }
     )
 
     @property
     def pad_btn_map(self) -> dict[int, int]:
-        return {btn: mask for mask, btn in self.pad_for_mask.items()}
+        """Returns {SDL_CONTROLLER_BUTTON_*: retro_id}."""
+        return {btn: retro_id for retro_id, btn in self.pad_for_retro.items()}
 
     @property
     def key_map(self) -> dict[int, int]:
-        return {sym: mask for mask, sym in self.key_for_mask.items()}
+        """Returns {SDLK_*: retro_id}."""
+        return {sym: retro_id for retro_id, sym in self.key_for_retro.items()}
 
     def save(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         payload = {
-            "pad_for_mask": {str(k): v for k, v in self.pad_for_mask.items()},
-            "key_for_mask": {str(k): v for k, v in self.key_for_mask.items()},
+            "pad_for_retro": {str(k): v for k, v in self.pad_for_retro.items()},
+            "key_for_retro": {str(k): v for k, v in self.key_for_retro.items()},
         }
         path.write_text(json.dumps(payload, indent=2))
 
@@ -194,10 +253,10 @@ class ControlBindings:
             return bindings
         try:
             data = json.loads(path.read_text())
-            if "pad_for_mask" in data:
-                bindings.pad_for_mask = {int(k): int(v) for k, v in data["pad_for_mask"].items()}
-            if "key_for_mask" in data:
-                bindings.key_for_mask = {int(k): int(v) for k, v in data["key_for_mask"].items()}
+            if "pad_for_retro" in data:
+                bindings.pad_for_retro = {int(k): int(v) for k, v in data["pad_for_retro"].items()}
+            if "key_for_retro" in data:
+                bindings.key_for_retro = {int(k): int(v) for k, v in data["key_for_retro"].items()}
         except Exception:
             pass
         return bindings
@@ -426,7 +485,9 @@ class VyperOverlay:
 
         self.visible = True
         self.paused = False
-        self.bindings = ControlBindings.load(self.CONFIG_PATH)
+        self.core_name: str = "default"
+        self.core_descriptors: dict[int, str] = {}
+        self.bindings = ControlBindings.load(self._bindings_path_for("default"))
 
         self.net_host = net_host
         self._puid_copied_until: float = 0.0
@@ -469,6 +530,40 @@ class VyperOverlay:
         self.sub_dirs: list[Path] = []
         self.rom_files: list[Path] = []
         self.refresh_rom_list()
+
+    def _bindings_path_for(self, core_name: str) -> Path:
+        slug = "".join(c.lower() if c.isalnum() else "_" for c in core_name).strip("_") or "default"
+        return Path.home() / ".config" / "vyperdrive" / f"controls_{slug}.json"
+
+    def set_core_input_descriptors(
+        self, core_name: str, descriptors: dict[tuple[int, int], str], port: int = 0
+    ) -> None:
+        """Updates the Controls menu with the active core's button labels and loads its profile."""
+        self.core_name = core_name or "default"
+        self.core_descriptors = {
+            btn_id: label for (p, btn_id), label in descriptors.items() if p == port
+        }
+        self.bindings = ControlBindings.load(self._bindings_path_for(self.core_name))
+        self.listening_for = None
+
+    def get_control_mapping_rows(self) -> list[tuple[int, str, str, str, str]]:
+        """Returns (retro_id, Core Action, RetroPad Name, Keyboard Label, Controller Label)."""
+        if self.core_descriptors:
+            ordered_ids = [r_id for r_id in DEFAULT_RETROPAD_ORDER if r_id in self.core_descriptors]
+            for r_id in sorted(self.core_descriptors):
+                if r_id not in ordered_ids:
+                    ordered_ids.append(r_id)
+            items = [(r_id, self.core_descriptors[r_id]) for r_id in ordered_ids]
+        else:
+            items = [(r_id, f"RetroPad {RETROPAD_NAMES[r_id]}") for r_id in DEFAULT_RETROPAD_ORDER]
+
+        rows: list[tuple[int, str, str, str, str]] = []
+        for retro_id, action_label in items:
+            rp_name = RETROPAD_NAMES.get(retro_id, f"ID_{retro_id}")
+            key_txt = format_key_sym(self.bindings.key_for_retro.get(retro_id))
+            pad_txt = format_pad_btn(self.bindings.pad_for_retro.get(retro_id))
+            rows.append((retro_id, action_label, rp_name, key_txt, pad_txt))
+        return rows
 
     def _render_bottom_status_bar(self, current_rom_name: str, fps: float) -> None:
         io = imgui.get_io()
@@ -586,23 +681,36 @@ class VyperOverlay:
             return True
 
         if self.listening_for is not None:
-            mode, mask = self.listening_for
-            if mode == "pad" and event.type == sdl2.SDL_CONTROLLERBUTTONDOWN:
-                btn = int(event.cbutton.button)
-                for m, b in list(self.bindings.pad_for_mask.items()):
-                    if b == btn and m != mask:
-                        del self.bindings.pad_for_mask[m]
-                self.bindings.pad_for_mask[mask] = btn
-                self.bindings.save(self.CONFIG_PATH)
+            mode, retro_id = self.listening_for
+            if event.type == sdl2.SDL_KEYDOWN and event.key.keysym.sym in (
+                sdl2.SDLK_BACKSPACE,
+                sdl2.SDLK_DELETE,
+            ):
+                if mode == "pad":
+                    self.bindings.pad_for_retro.pop(retro_id, None)
+                else:
+                    self.bindings.key_for_retro.pop(retro_id, None)
+                self.bindings.save(self._bindings_path_for(self.core_name))
                 self.listening_for = None
                 return True
+
+            if mode == "pad" and event.type == sdl2.SDL_CONTROLLERBUTTONDOWN:
+                btn = int(event.cbutton.button)
+                for r_id, b in list(self.bindings.pad_for_retro.items()):
+                    if b == btn and r_id != retro_id:
+                        del self.bindings.pad_for_retro[r_id]
+                self.bindings.pad_for_retro[retro_id] = btn
+                self.bindings.save(self._bindings_path_for(self.core_name))
+                self.listening_for = None
+                return True
+
             if mode == "key" and event.type == sdl2.SDL_KEYDOWN:
                 sym = int(event.key.keysym.sym)
-                for m, k in list(self.bindings.key_for_mask.items()):
-                    if k == sym and m != mask:
-                        del self.bindings.key_for_mask[m]
-                self.bindings.key_for_mask[mask] = sym
-                self.bindings.save(self.CONFIG_PATH)
+                for r_id, k in list(self.bindings.key_for_retro.items()):
+                    if k == sym and r_id != retro_id:
+                        del self.bindings.key_for_retro[r_id]
+                self.bindings.key_for_retro[retro_id] = sym
+                self.bindings.save(self._bindings_path_for(self.core_name))
                 self.listening_for = None
                 return True
 
@@ -817,45 +925,59 @@ class VyperOverlay:
 
             # --- Controls Dropdown ---
             if imgui.begin_menu("Controls"):
+                rows = self.get_control_mapping_rows()
                 if self.listening_for is not None:
-                    mode, mask = self.listening_for
-                    btn_label = next(n for n, m in GENESIS_BUTTONS if m == mask)
-                    dev_label = "PS4 Controller button" if mode == "pad" else "Keyboard key"
+                    mode, target_retro_id = self.listening_for
+                    btn_label = self.core_descriptors.get(
+                        target_retro_id, RETROPAD_NAMES.get(target_retro_id, str(target_retro_id))
+                    )
+                    dev_label = "Controller button" if mode == "pad" else "Keyboard key"
                     imgui.text_colored(
                         (1.0, 0.85, 0.2, 1.0),
-                        f"Press any {dev_label} for Genesis [{btn_label}] (Esc to cancel)...",
+                        f"Press any {dev_label} for [{btn_label}] (Del to unbind, Esc to cancel)...",
                     )
                 else:
-                    imgui.text("Click any binding button below to remap:")
+                    imgui.text(f"Profile: {self.core_name} — click a cell to rebind:")
 
                 imgui.separator()
-                if imgui.begin_table("BindMenuTable", 3, imgui.TableFlags_.borders_inner_h):
-                    imgui.table_setup_column("Genesis")
-                    imgui.table_setup_column("PS4 Controller")
+                table_flags = (
+                    imgui.TableFlags_.borders_inner_h
+                    | imgui.TableFlags_.row_bg
+                )
+                if imgui.begin_table("BindMenuTable", 4, table_flags):
+                    imgui.table_setup_column("Core Action")
+                    imgui.table_setup_column("RetroPad")
+                    imgui.table_setup_column("Controller")
                     imgui.table_setup_column("Keyboard")
                     imgui.table_headers_row()
 
-                    for name, mask in GENESIS_BUTTONS:
+                    for retro_id, action_label, rp_name, key_txt, pad_txt in rows:
                         imgui.table_next_row()
-                        imgui.table_next_column()
-                        imgui.text(name)
 
                         imgui.table_next_column()
-                        pad_txt = format_pad_btn(self.bindings.pad_for_mask.get(mask))
-                        if imgui.button(f"{pad_txt}##pad_{mask}", (145.0, 0.0)):
-                            self.listening_for = ("pad", mask)
+                        imgui.text_unformatted(action_label)
 
                         imgui.table_next_column()
-                        key_txt = format_key_sym(self.bindings.key_for_mask.get(mask))
-                        if imgui.button(f"{key_txt}##key_{mask}", (125.0, 0.0)):
-                            self.listening_for = ("key", mask)
+                        imgui.text_disabled(rp_name)
+
+                        imgui.table_next_column()
+                        wait_pad = self.listening_for == ("pad", retro_id)
+                        p_label = "Press button...##p" if wait_pad else f"{pad_txt}##pad_{retro_id}"
+                        if imgui.button(p_label, (135.0, 0.0)):
+                            self.listening_for = ("pad", retro_id)
+
+                        imgui.table_next_column()
+                        wait_key = self.listening_for == ("key", retro_id)
+                        k_label = "Press key...##k" if wait_key else f"{key_txt}##key_{retro_id}"
+                        if imgui.button(k_label, (115.0, 0.0)):
+                            self.listening_for = ("key", retro_id)
 
                     imgui.end_table()
 
                 imgui.separator()
                 if imgui.button("Reset to Defaults"):
                     self.bindings = ControlBindings()
-                    self.bindings.save(self.CONFIG_PATH)
+                    self.bindings.save(self._bindings_path_for(self.core_name))
                     self.listening_for = None
                 imgui.end_menu()
 
