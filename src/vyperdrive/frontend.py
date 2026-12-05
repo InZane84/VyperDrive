@@ -76,6 +76,22 @@ KEYMAP = {
     sdl2.SDLK_d: RETRO_DEVICE_ID_JOYPAD_R,  # Genesis Z
 }
 
+VYPER_PAD_MAP: tuple[tuple[int, int], ...] = (
+    (0x01, RETRO_DEVICE_ID_JOYPAD_UP),
+    (0x02, RETRO_DEVICE_ID_JOYPAD_DOWN),
+    (0x04, RETRO_DEVICE_ID_JOYPAD_LEFT),
+    (0x08, RETRO_DEVICE_ID_JOYPAD_RIGHT),
+    (0x10, RETRO_DEVICE_ID_JOYPAD_B),
+    (0x20, RETRO_DEVICE_ID_JOYPAD_A),
+    (0x40, RETRO_DEVICE_ID_JOYPAD_Y),
+    (0x80, RETRO_DEVICE_ID_JOYPAD_START),
+)
+
+def apply_pad_mask(core: LibretroCore, pad_mask: int, port: int = 0) -> None:
+    for bit, button_id in VYPER_PAD_MAP:
+        core.set_button(port, button_id, pressed=not bool(pad_mask & bit))
+
+
 def build_vyperdrive_boot_logo(width: int = 320,
                                height: int = 224,
                                bg_fb: np.ndarray | None = None
@@ -293,7 +309,7 @@ def find_splash_image() -> Path | None:
     return None
 
 
-def run_vyperdrive(rom_path: str | None = None,
+def run_core(rom_path: str | None = None,
                    core_path: str = "/usr/lib/libretro/genesis_plus_gx_libretro.so",
 ) -> None:
     
@@ -714,24 +730,24 @@ def run_vyperdrive(rom_path: str | None = None,
                         if core.deserialize_state(rewind_buffer.pop()):
                             core.step_frame()
                 else:
-                    core.apply_vyper_pad_mask(pad_state, port=0)
+                    apply_pad_mask(pad_state, port=0)
 
                     # Apply Player 2 remote input (convert active-high Libretro mask -> active-low Vyper mask)
-                    p2_retro = net_host.get_p2_input()
-                    if p2_retro:
-                        p2_vyper = 0xFF
+                    p2_pad = net_host.get_p2_input()
+                    if p2_pad:
+                        p2_btn = 0xFF
                         # Map Libretro bits (UP=4, DOWN=5, LEFT=6, RIGHT=7, Y(A)=1, B(B)=0, A(C)=8, START=3)
-                        if p2_retro & (1 << RETRO_DEVICE_ID_JOYPAD_UP):    p2_vyper &= ~0x01
-                        if p2_retro & (1 << RETRO_DEVICE_ID_JOYPAD_DOWN):  p2_vyper &= ~0x02
-                        if p2_retro & (1 << RETRO_DEVICE_ID_JOYPAD_LEFT):  p2_vyper &= ~0x04
-                        if p2_retro & (1 << RETRO_DEVICE_ID_JOYPAD_RIGHT): p2_vyper &= ~0x08
-                        if p2_retro & (1 << RETRO_DEVICE_ID_JOYPAD_Y):     p2_vyper &= ~0x10  # Genesis A
-                        if p2_retro & (1 << RETRO_DEVICE_ID_JOYPAD_B):     p2_vyper &= ~0x20  # Genesis B
-                        if p2_retro & (1 << RETRO_DEVICE_ID_JOYPAD_A):     p2_vyper &= ~0x40  # Genesis C
-                        if p2_retro & (1 << RETRO_DEVICE_ID_JOYPAD_START): p2_vyper &= ~0x80  # Genesis Start
-                        core.apply_vyper_pad_mask(p2_vyper, port=1)
+                        if p2_pad & (1 << RETRO_DEVICE_ID_JOYPAD_UP):    p2_btn &= ~0x01
+                        if p2_pad & (1 << RETRO_DEVICE_ID_JOYPAD_DOWN):  p2_btn &= ~0x02
+                        if p2_pad & (1 << RETRO_DEVICE_ID_JOYPAD_LEFT):  p2_btn &= ~0x04
+                        if p2_pad & (1 << RETRO_DEVICE_ID_JOYPAD_RIGHT): p2_btn &= ~0x08
+                        if p2_pad & (1 << RETRO_DEVICE_ID_JOYPAD_Y):     p2_btn &= ~0x10  # Genesis A
+                        if p2_pad & (1 << RETRO_DEVICE_ID_JOYPAD_B):     p2_btn &= ~0x20  # Genesis B
+                        if p2_pad & (1 << RETRO_DEVICE_ID_JOYPAD_A):     p2_btn &= ~0x40  # Genesis C
+                        if p2_pad & (1 << RETRO_DEVICE_ID_JOYPAD_START): p2_btn &= ~0x80  # Genesis Start
+                        apply_pad_mask(p2_btn, port=1)
                     else:
-                        core.apply_vyper_pad_mask(0xFF, port=1)
+                        apply_pad_mask(0xFF, port=1)
 
                     core.step_frame()
 
@@ -869,7 +885,13 @@ def run_vyperdrive(rom_path: str | None = None,
         core.close()
 
 
+def main() -> None:
+    rom_arg = sys.argv[1] if len(sys.argv) > 1 and not sys.argv[1].startswith("--") else None
+    core_arg = sys.argv[2] if len(sys.argv) > 2 else "/usr/lib/libretro/genesis_plus_gx_libretro.so"
+    run_core(rom_arg, core_arg)
+
+
 if __name__ == "__main__":
     rom_arg = sys.argv[1] if len(sys.argv) > 1 and not sys.argv[1].startswith("--") else None
     core_arg = sys.argv[2] if len(sys.argv) > 2 else "/usr/lib/libretro/genesis_plus_gx_libretro.so"
-    run_vyperdrive(rom_arg, core_arg)
+    run_core(rom_arg, core_arg)
