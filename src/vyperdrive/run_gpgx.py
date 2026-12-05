@@ -31,8 +31,8 @@ import numpy as np
 import sdl2
 from sdl2 import ext
 
-from .gpgx_core import (
-    GenesisPlusGXCore,
+from .libretro_core import (
+    LibretroCore,
     RETRO_MEMORY_SAVE_RAM,
     RETRO_MEMORY_SYSTEM_RAM,
     RETRO_PIXEL_FORMAT_0RGB1555,
@@ -301,7 +301,7 @@ def run_vyperdrive(rom_path: str | None = None,
     current_rom: Path | None = Path(rom_path).expanduser().resolve() if rom_path else None
     default_rom_dir = current_rom.parent if current_rom is not None else Path.cwd()
 
-    core = GenesisPlusGXCore(core_path)
+    core = LibretroCore(core_path)
     fps = 59.92274
     sample_rate = 44100
 
