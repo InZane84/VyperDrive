@@ -470,9 +470,22 @@ class VyperOverlay:
         hw: dict[str, Any] | None = None,
         on_core_option_changed: Callable[[str, str], None] | None = None,
         net_host: Any = None,
+        core_dir: Path | None = None,
+        on_load_core: Callable[[Path], None] | None = None,
     ) -> None:
         self.ui = SDL2ImGuiRenderer(window, renderer)
         self.rom_dir = rom_dir
+
+        default_core_dirs = [
+            core_dir,
+            Path.home() / "emu" / "libretro_cores" / "RetroArch-Linux-x86_64" / "cores",
+            Path.home() / "emu",
+            #Path("/usr/lib/libretro"),
+            Path.cwd(),
+        ]
+        self.core_dir = next((d for d in default_core_dirs if d is not None and d.is_dir()), Path.cwd())
+        self.on_load_core = on_load_core
+
         self.start_dir = Path.cwd()
         self.on_reset = on_reset
         self.on_power_off = on_power_off

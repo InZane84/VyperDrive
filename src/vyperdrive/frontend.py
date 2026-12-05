@@ -355,14 +355,34 @@ def find_splash_image() -> Path | None:
 
 
 def run_core(rom_path: str | None = None,
-                   core_path: str = "/usr/lib/libretro/genesis_plus_gx_libretro.so",
+             core_path: str | None = None,
 ) -> None:
     
     
     current_rom: Path | None = Path(rom_path).expanduser().resolve() if rom_path else None
     default_rom_dir = current_rom.parent if current_rom is not None else Path.cwd()
 
-    core = LibretroCore(core_path)
+    resolved_core: Path | None = None
+    if core_path:
+        cand = Path(core_path).expanduser().resolve()
+        if cand.exists():
+            resolved_core = cand
+    else:
+        for fallback in (
+            # read in the provided 'core_path' dir provided by the user
+            Path.home() / "emu" / "libretro_cores" / "RetroArch-Linux-x86_64" / "cores" / "genesis_plus_gx_libretro.so",
+            Path("/usr/lib/libretro/genesis_plus_gx_libretro.so"),
+        ):
+            if fallback.exists():
+                resolved_core = fallback
+                break
+
+    core: LibretroCore | None = LibretroCore(str(resolved_core)) if resolved_core else None
+    core_path = str(resolved_core) if resolved_core else None
+
+    #core = LibretroCore(core_path)
+
+    # TODO: The Neo-Geo's fps is different! Don't hard-code fps!!
     fps = 59.92274
     sample_rate = 44100
 
@@ -421,6 +441,8 @@ def run_core(rom_path: str | None = None,
     last_fps = 60.0
 
     def sync_overlay_hw() -> None:
+        if core is None:
+            overlay.set_hardware_context({"wram" : None, "sram" : None})
         overlay.set_hardware_context(
             {
                 "wram": core.get_memory_view(RETRO_MEMORY_SYSTEM_RAM),
@@ -430,6 +452,9 @@ def run_core(rom_path: str | None = None,
 
     def boot_rom(target_rom: Path) -> None:
         nonlocal core, sample_rate, max_queued_bytes, tex_w, tex_h, tex_fmt, texture, scanline_tex, audio_dev, obtained_spec
+        if core is None:
+            print("[CORE] No libretro core loaded. Select one under Core -> Load Core (.so).")
+            return
         if current_rom is not None and core.game_loaded:
             core.save_sram(current_rom.with_suffix(".srm"))
 
@@ -496,6 +521,9 @@ def run_core(rom_path: str | None = None,
                 print(line)
 
     def handle_reset() -> None:
+
+        if core is None or not core.game_loaded:
+            return
         
         if current_rom is None or not core.game_loaded:
             return
@@ -504,8 +532,13 @@ def run_core(rom_path: str | None = None,
         rewind_buffer.clear()
         core.reset()
 
+    # TODO: cleanly shut down the loaded core
     def handle_power_off() -> None:
         nonlocal current_rom, tex_w, tex_h, tex_fmt, texture, scanline_tex
+        
+        if core is None or not core.game_loaded:
+            return
+        
         if current_rom is not None and core.game_loaded:
             core.save_sram(current_rom.with_suffix(".srm"))
         core.unload_rom()
@@ -544,12 +577,25 @@ def run_core(rom_path: str | None = None,
         boot_rom(current_rom)
         #overlay.visible = False
 
+    def handle_load_core(new_core_path: Path) -> None:
+
+        if core is not None:
+            if current_rom is not None and core.game_loaded:
+                core.save_sram(current_rom.with_suffix(".srm"))
+                handle_power_off()
+            core.close()
+        
+        print(f"[CORE] Load core requested (not yet implemented): {new_core_path}")
+
     def handle_quit() -> None:
         
         nonlocal running
         running = False
 
     def handle_save_state(slot: int | None = None) -> None:
+
+        if core is None or not core.game_loaded:
+            return
         
         if not core.game_loaded or current_rom is None:
             return
@@ -563,6 +609,9 @@ def run_core(rom_path: str | None = None,
             print(f"[STATE] Saved -> {state_path.name} ({len(blob)} bytes)")
 
     def handle_load_state(slot: int | None = None) -> bool:
+
+        if core is None or not core.game_loaded:
+            return
         
         if not core.game_loaded or current_rom is None:
             return False
@@ -584,20 +633,23 @@ def run_core(rom_path: str | None = None,
         window=window,
         renderer=renderer,
         rom_dir=default_rom_dir,
+        core_dir=Path(core_path).resolve().parent if core_path else None,
         on_reset=handle_reset,
         on_power_off=handle_power_off,
         on_load_rom=handle_load_rom,
+        on_load_core=handle_load_core,
         on_quit=handle_quit,
         on_save_state=handle_save_state,
         on_load_state=handle_load_state,
-        on_core_option_changed=core.set_core_option,
+        on_core_option_changed=lambda k, v: core.set_core_option(k, v) if core is not None else None,
         net_host=net_host,
     )
-    if core.valid_extensions:
-        overlay.set_valid_extensions(core.valid_extensions)
-
-    for k, v in overlay.core_opts.to_libretro_dict().items():
-        core.set_core_option(k, v)
+    if core is not None:
+        if core.valid_extensions:
+            overlay.set_valid_extensions(core.valid_extensions)
+        overlay.set_core_input_descriptors(core.core_name, core.input_descriptors, port=0)
+        for k, v in overlay.core_opts.to_libretro_dict().items():
+            core.set_core_option(k, v)
 
 
     # TODO: these settings are supposed to be saved to the config file!
@@ -702,7 +754,7 @@ def run_core(rom_path: str | None = None,
     window_start = time.perf_counter()
 
     try:
-        while running and not core.shutdown_requested:
+        while running and not (core is not None and core.shutdown_requested):
             frame_start = time.perf_counter()
 
             while sdl2.SDL_PollEvent(ctypes.byref(event)) != 0:
@@ -784,7 +836,7 @@ def run_core(rom_path: str | None = None,
                             stick_bits |= 1 << RETRO_DEVICE_ID_JOYPAD_DOWN
 
             p1_retro_bits = kb_bits | pad_bits | stick_bits
-            is_idle = not core.game_loaded
+            is_idle = core is None or not core.game_loaded
             is_paused = overlay.paused or is_idle
             is_rewinding = kb_rewind and not is_paused
 
@@ -918,7 +970,8 @@ def run_core(rom_path: str | None = None,
         sdl2.SDL_DestroyRenderer(renderer)
         sdl2.SDL_DestroyWindow(window)
         sdl2.SDL_Quit()
-        core.close()
+        if core is not None:
+            core.close()
 
 
 def main() -> None:

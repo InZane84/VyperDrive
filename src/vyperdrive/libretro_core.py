@@ -44,6 +44,9 @@ RETRO_ENVIRONMENT_SET_GEOMETRY = 37
 RETRO_ENVIRONMENT_GET_CORE_OPTIONS_VERSION = 52
 RETRO_ENVIRONMENT_SET_CORE_OPTIONS = 53
 RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2 = 67
+RETRO_ENVIRONMENT_GET_SAVESTATE_CONTEXT = 65
+RETRO_SAVESTATE_CONTEXT_NORMAL = 0
+
 
 # Pixel formats
 RETRO_PIXEL_FORMAT_0RGB1555 = 0
@@ -335,6 +338,11 @@ class LibretroCore:
         elif cmd == RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY:
             ptr = ctypes.cast(data, ctypes.POINTER(ctypes.c_char_p))
             ptr.contents.value = self._save_dir_bytes
+            return True
+
+        elif cmd == RETRO_ENVIRONMENT_GET_SAVESTATE_CONTEXT:
+            ptr = ctypes.cast(data, ctypes.POINTER(ctypes.c_int))
+            ptr.contents.value = RETRO_SAVESTATE_CONTEXT_NORMAL
             return True
 
         elif cmd == RETRO_ENVIRONMENT_GET_CAN_DUPE:
