@@ -128,6 +128,16 @@ class RetroSystemAVInfo(ctypes.Structure):
     ]
 
 
+class RetroInputDescriptor(ctypes.Structure):
+    _fields_ = [
+        ("port", ctypes.c_uint),
+        ("device", ctypes.c_uint),
+        ("index", ctypes.c_uint),
+        ("id", ctypes.c_uint),
+        ("description", ctypes.c_char_p),
+    ]
+
+
 class RetroVariable(ctypes.Structure):
     _fields_ = [
         ("key", ctypes.c_char_p),
@@ -192,6 +202,7 @@ class LibretroCore:
 
         # Input & Core state
         self.buttons: dict[tuple[int, int], int] = {}
+        self.input_descriptors: dict[tuple[int, int], str] = {}
         self.game_loaded = False
         self.shutdown_requested = False
         self.supports_no_game = False
@@ -362,6 +373,17 @@ class LibretroCore:
             geom = ctypes.cast(data, ctypes.POINTER(RetroGameGeometry)).contents
             self.frame_width = geom.base_width
             self.frame_height = geom.base_height
+            return True
+
+        elif cmd == RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS:
+            self.input_descriptors.clear()
+            descs = ctypes.cast(data, ctypes.POINTER(RetroInputDescriptor))
+            idx = 0
+            while descs[idx].description:
+                if descs[idx].device == RETRO_DEVICE_JOYPAD:
+                    label = descs[idx].description.decode("utf-8", errors="replace")
+                    self.input_descriptors[(descs[idx].port, descs[idx].id)] = label
+                idx += 1
             return True
 
         elif cmd == RETRO_ENVIRONMENT_GET_CORE_OPTIONS_VERSION:

@@ -21,7 +21,6 @@
 import os
 import sys
 import ctypes
-import sys
 import time
 from collections import deque
 from pathlib import Path
@@ -35,9 +34,6 @@ from .libretro_core import (
     LibretroCore,
     RETRO_MEMORY_SAVE_RAM,
     RETRO_MEMORY_SYSTEM_RAM,
-    RETRO_PIXEL_FORMAT_0RGB1555,
-    RETRO_PIXEL_FORMAT_RGB565,
-    RETRO_PIXEL_FORMAT_XRGB8888,
     RETRO_PIXEL_FORMAT_0RGB1555,
     RETRO_PIXEL_FORMAT_XRGB8888,
     RETRO_PIXEL_FORMAT_RGB565,
@@ -59,24 +55,24 @@ from .overlay import VyperOverlay
 from .netplay_host import NetplayHost
 
 # Keyboard -> Libretro Joypad mapping (configured for 6-Button Sega Genesis Pad)
-KEYMAP = {
+KEY_TO_RETROPAD: dict[int, int] = {
     sdl2.SDLK_UP: RETRO_DEVICE_ID_JOYPAD_UP,
     sdl2.SDLK_DOWN: RETRO_DEVICE_ID_JOYPAD_DOWN,
     sdl2.SDLK_LEFT: RETRO_DEVICE_ID_JOYPAD_LEFT,
     sdl2.SDLK_RIGHT: RETRO_DEVICE_ID_JOYPAD_RIGHT,
     sdl2.SDLK_RETURN: RETRO_DEVICE_ID_JOYPAD_START,
-    sdl2.SDLK_RSHIFT: RETRO_DEVICE_ID_JOYPAD_SELECT,  # Genesis 'Mode' button
-    # Bottom row: Genesis A, B, C
-    sdl2.SDLK_z: RETRO_DEVICE_ID_JOYPAD_Y,  # Genesis A
-    sdl2.SDLK_x: RETRO_DEVICE_ID_JOYPAD_B,  # Genesis B
-    sdl2.SDLK_c: RETRO_DEVICE_ID_JOYPAD_A,  # Genesis C
-    # Top row: Genesis X, Y, Z
-    sdl2.SDLK_a: RETRO_DEVICE_ID_JOYPAD_L,  # Genesis X
-    sdl2.SDLK_s: RETRO_DEVICE_ID_JOYPAD_X,  # Genesis Y
-    sdl2.SDLK_d: RETRO_DEVICE_ID_JOYPAD_R,  # Genesis Z
+    sdl2.SDLK_RSHIFT: RETRO_DEVICE_ID_JOYPAD_SELECT,
+    # Bottom row: Genesis A, B, C / Neo Geo C, A, B
+    sdl2.SDLK_z: RETRO_DEVICE_ID_JOYPAD_Y,
+    sdl2.SDLK_x: RETRO_DEVICE_ID_JOYPAD_B,
+    sdl2.SDLK_c: RETRO_DEVICE_ID_JOYPAD_A,
+    # Top row: Genesis X, Y, Z / Neo Geo D
+    sdl2.SDLK_a: RETRO_DEVICE_ID_JOYPAD_L,
+    sdl2.SDLK_s: RETRO_DEVICE_ID_JOYPAD_X,
+    sdl2.SDLK_d: RETRO_DEVICE_ID_JOYPAD_R,
 }
 
-VYPER_PAD_MAP: tuple[tuple[int, int], ...] = (
+BIT_TO_RETROPAD: tuple[tuple[int, int], ...] = (
     (0x01, RETRO_DEVICE_ID_JOYPAD_UP),
     (0x02, RETRO_DEVICE_ID_JOYPAD_DOWN),
     (0x04, RETRO_DEVICE_ID_JOYPAD_LEFT),
@@ -87,9 +83,32 @@ VYPER_PAD_MAP: tuple[tuple[int, int], ...] = (
     (0x80, RETRO_DEVICE_ID_JOYPAD_START),
 )
 
-def apply_pad_mask(core: LibretroCore, pad_mask: int, port: int = 0) -> None:
-    for bit, button_id in VYPER_PAD_MAP:
-        core.set_button(port, button_id, pressed=not bool(pad_mask & bit))
+# Extra RetroPad buttons beyond the 8-bit overlay mask (Select/Coin, X, L, R)
+EXTRA_KEY_TO_RETROPAD: dict[int, int] = {
+    sym: retro_id
+    for sym, retro_id in KEY_TO_RETROPAD.items()
+    if retro_id not in {r_id for _, r_id in BIT_TO_RETROPAD}
+}
+
+EXTRA_PAD_TO_RETROPAD: dict[int, int] = {
+    sdl2.SDL_CONTROLLER_BUTTON_BACK: RETRO_DEVICE_ID_JOYPAD_SELECT,
+    sdl2.SDL_CONTROLLER_BUTTON_Y: RETRO_DEVICE_ID_JOYPAD_X,
+    sdl2.SDL_CONTROLLER_BUTTON_LEFTSHOULDER: RETRO_DEVICE_ID_JOYPAD_L,
+    sdl2.SDL_CONTROLLER_BUTTON_RIGHTSHOULDER: RETRO_DEVICE_ID_JOYPAD_R,
+}
+
+def pad_mask_to_retro_bits(active_low_mask: int) -> int:
+    """Converts an 8-bit active-low pad mask into a 16-bit active-high RetroPad mask."""
+    retro_bits = 0
+    for bit, retro_id in BIT_TO_RETROPAD:
+        if not (active_low_mask & bit):
+            retro_bits |= 1 << retro_id
+    return retro_bits
+
+def apply_retro_bits(core: LibretroCore, retro_bits: int, port: int = 0) -> None:
+    """Pushes a 16-bit active-high RetroPad bitmask to the core."""
+    for button_id in range(16):
+        core.set_button(port, button_id, pressed=bool(retro_bits & (1 << button_id)))
 
 
 def build_vyperdrive_boot_logo(width: int = 320,
@@ -392,14 +411,14 @@ def run_core(rom_path: str | None = None,
 
         # BlastEm's libretro wrapper has broken retro_unload_game/retro_deinit cleanup (jumps to 0x0).
         # Replacing the process cleanly on ROM swap gives BlastEm a fresh JIT state in ~100ms.
-        if core.game_loaded and "blastem" in str(core_path).lower():
+        '''if core.game_loaded and "blastem" in str(core_path).lower():
             net_host.stop()
             overlay.shutdown()
             sdl2.SDL_Quit()
             os.execv(
                 sys.executable,
                 [sys.executable, "-m", "vyperdrive.run_gpgx", str(target_rom), str(core_path)],
-            )
+            )'''
 
         av_info = core.load_rom(target_rom)
         core.load_sram(target_rom.with_suffix(".srm"))
@@ -438,11 +457,14 @@ def run_core(rom_path: str | None = None,
             opacity=overlay.video.scanline_alpha,
         )
 
-        sdl2.SDL_RenderSetLogicalSize(renderer, 320, tex_h // 2 if tex_h > 240 else tex_h)
+        logical_h = tex_h // 2 if tex_h > 240 else tex_h
+        sdl2.SDL_RenderSetLogicalSize(renderer, tex_w, logical_h)
         sync_overlay_hw()
-        core_label = getattr(core, "library_name", Path(core_path).stem)
+        core_label = getattr(core, "core_name", Path(core_path).stem)
         print(f"[{core_label}] Booted {target_rom.name} ({tex_w}x{tex_h} @ {fps:.2f} FPS, {sample_rate} Hz)")
-
+        p1_labels = {btn_id: label for (port, btn_id), label in core.input_descriptors.items() if port == 0}
+        if p1_labels:
+            print(f"[{core_label}] P1 Controls: {p1_labels}")
 
     def handle_reset() -> None:
         
@@ -633,9 +655,9 @@ def run_core(rom_path: str | None = None,
                 print(f"Controller connected: {name}")
                 break
 
-    kb_mask = 0xFF
-    pad_mask = 0xFF
-    stick_mask = 0xFF
+    kb_bits = 0
+    pad_bits = 0
+    stick_bits = 0
     DEADZONE = 12000
 
     kb_rewind = False
@@ -645,7 +667,7 @@ def run_core(rom_path: str | None = None,
     window_start = time.perf_counter()
 
     try:
-        while running:
+        while running and not core.shutdown_requested:
             frame_start = time.perf_counter()
 
             while sdl2.SDL_PollEvent(ctypes.byref(event)) != 0:
@@ -662,7 +684,9 @@ def run_core(rom_path: str | None = None,
                 if event.type == sdl2.SDL_KEYDOWN:
                     sym = event.key.keysym.sym
                     if sym in key_map:
-                        kb_mask &= ~key_map[sym]
+                        kb_bits |= pad_mask_to_retro_bits(~key_map[sym] & 0xFF)
+                    if sym in EXTRA_KEY_TO_RETROPAD:
+                        kb_bits |= 1 << EXTRA_KEY_TO_RETROPAD[sym]
                     elif sym == sdl2.SDLK_BACKSPACE:
                         kb_rewind = True
                     elif sym == sdl2.SDLK_TAB:
@@ -675,11 +699,14 @@ def run_core(rom_path: str | None = None,
                 elif event.type == sdl2.SDL_KEYUP:
                     sym = event.key.keysym.sym
                     if sym in key_map:
-                        kb_mask |= key_map[sym]
+                        kb_bits &= ~pad_mask_to_retro_bits(~key_map[sym] & 0xFF)
+                    if sym in EXTRA_KEY_TO_RETROPAD:
+                        kb_bits &= ~(1 << EXTRA_KEY_TO_RETROPAD[sym])
                     elif sym == sdl2.SDLK_BACKSPACE:
                         kb_rewind = False
                     elif sym == sdl2.SDLK_TAB:
                         fast_forward = False
+
                 elif event.type == sdl2.SDL_CONTROLLERDEVICEADDED and controller is None:
                     controller = sdl2.SDL_GameControllerOpen(event.cdevice.which)
                     if controller:
@@ -693,33 +720,43 @@ def run_core(rom_path: str | None = None,
                     if event.cdevice.which == inst_id:
                         sdl2.SDL_GameControllerClose(controller)
                         controller = None
-                        pad_mask = 0xFF
-                        stick_mask = 0xFF
+                        pad_bits = 0
+                        stick_bits = 0
                         print("Controller disconnected")
 
                 elif event.type == sdl2.SDL_CONTROLLERBUTTONDOWN:
                     btn = event.cbutton.button
                     if btn in pad_btn_map:
-                        pad_mask &= ~pad_btn_map[btn]
+                        pad_bits |= pad_mask_to_retro_bits(~pad_btn_map[btn] & 0xFF)
+                    if btn in EXTRA_PAD_TO_RETROPAD:
+                        pad_bits |= 1 << EXTRA_PAD_TO_RETROPAD[btn]
 
                 elif event.type == sdl2.SDL_CONTROLLERBUTTONUP:
                     btn = event.cbutton.button
                     if btn in pad_btn_map:
-                        pad_mask |= pad_btn_map[btn]
+                        pad_bits &= ~pad_mask_to_retro_bits(~pad_btn_map[btn] & 0xFF)
+                    if btn in EXTRA_PAD_TO_RETROPAD:
+                        pad_bits &= ~(1 << EXTRA_PAD_TO_RETROPAD[btn])
 
                 elif event.type == sdl2.SDL_CONTROLLERAXISMOTION:
                     axis = event.caxis.axis
                     val = event.caxis.value
+                    lr_mask = (1 << RETRO_DEVICE_ID_JOYPAD_LEFT) | (1 << RETRO_DEVICE_ID_JOYPAD_RIGHT)
+                    ud_mask = (1 << RETRO_DEVICE_ID_JOYPAD_UP) | (1 << RETRO_DEVICE_ID_JOYPAD_DOWN)
                     if axis == sdl2.SDL_CONTROLLER_AXIS_LEFTX:
-                        stick_mask = (stick_mask | 0x0C) & ~(
-                            0x04 if val < -DEADZONE else (0x08 if val > DEADZONE else 0)
-                        )
+                        stick_bits &= ~lr_mask
+                        if val < -DEADZONE:
+                            stick_bits |= 1 << RETRO_DEVICE_ID_JOYPAD_LEFT
+                        elif val > DEADZONE:
+                            stick_bits |= 1 << RETRO_DEVICE_ID_JOYPAD_RIGHT
                     elif axis == sdl2.SDL_CONTROLLER_AXIS_LEFTY:
-                        stick_mask = (stick_mask | 0x03) & ~(
-                            0x01 if val < -DEADZONE else (0x02 if val > DEADZONE else 0)
-                        )
+                        stick_bits &= ~ud_mask
+                        if val < -DEADZONE:
+                            stick_bits |= 1 << RETRO_DEVICE_ID_JOYPAD_UP
+                        elif val > DEADZONE:
+                            stick_bits |= 1 << RETRO_DEVICE_ID_JOYPAD_DOWN
 
-            pad_state = kb_mask & pad_mask & stick_mask
+            p1_retro_bits = kb_bits | pad_bits | stick_bits
             is_idle = not core.game_loaded
             is_paused = overlay.paused or is_idle
             is_rewinding = kb_rewind and not is_paused
@@ -730,43 +767,15 @@ def run_core(rom_path: str | None = None,
                         if core.deserialize_state(rewind_buffer.pop()):
                             core.step_frame()
                 else:
-                    apply_pad_mask(pad_state, port=0)
-
-                    # Apply Player 2 remote input (convert active-high Libretro mask -> active-low Vyper mask)
-                    p2_pad = net_host.get_p2_input()
-                    if p2_pad:
-                        p2_btn = 0xFF
-                        # Map Libretro bits (UP=4, DOWN=5, LEFT=6, RIGHT=7, Y(A)=1, B(B)=0, A(C)=8, START=3)
-                        if p2_pad & (1 << RETRO_DEVICE_ID_JOYPAD_UP):    p2_btn &= ~0x01
-                        if p2_pad & (1 << RETRO_DEVICE_ID_JOYPAD_DOWN):  p2_btn &= ~0x02
-                        if p2_pad & (1 << RETRO_DEVICE_ID_JOYPAD_LEFT):  p2_btn &= ~0x04
-                        if p2_pad & (1 << RETRO_DEVICE_ID_JOYPAD_RIGHT): p2_btn &= ~0x08
-                        if p2_pad & (1 << RETRO_DEVICE_ID_JOYPAD_Y):     p2_btn &= ~0x10  # Genesis A
-                        if p2_pad & (1 << RETRO_DEVICE_ID_JOYPAD_B):     p2_btn &= ~0x20  # Genesis B
-                        if p2_pad & (1 << RETRO_DEVICE_ID_JOYPAD_A):     p2_btn &= ~0x40  # Genesis C
-                        if p2_pad & (1 << RETRO_DEVICE_ID_JOYPAD_START): p2_btn &= ~0x80  # Genesis Start
-                        apply_pad_mask(p2_btn, port=1)
-                    else:
-                        apply_pad_mask(0xFF, port=1)
-
+                    apply_retro_bits(core, p1_retro_bits, port=0)
+                    apply_retro_bits(core, net_host.get_p2_input() or 0, port=1)
                     core.step_frame()
 
-                    # Stream RGB565 framebuffer + PCM audio to connected Guest Client
-                    # Important note: net_host.push_frame expects RETRO_PIXEL_FORMAT_RGB565
-                    # which is the default for GPGX/Blastem, so check that:
-                    #
-                    # core.pixel_format == RETRO_PIXEL_FORMAT_RGB565
-                    #
-                    # if a core is loaded that ouputs XRGB8888 
-
-
-                    # Stream RGB565 framebuffer + PCM audio to connected Guest Client
-                    # Ultra-fast raw framebuffer handoff (<0.02ms on main thread; conversion runs on worker thread)
+                    # Stream framebuffer + PCM audio to connected Guest Client
                     if net_host.client_addr is not None and core.frame_buffer:
-                        fb_bytes = ctypes.string_at(core.frame_buffer, core.frame_height * core.frame_pitch)
                         pcm_bytes = bytes(core.audio_buffer) if core.audio_buffer else b""
                         net_host.push_raw_frame(
-                            fb_bytes,
+                            core.frame_buffer,
                             core.frame_width,
                             core.frame_height,
                             core.frame_pitch,
@@ -778,7 +787,6 @@ def run_core(rom_path: str | None = None,
                         snap = core.serialize_state(compress_level=1)
                         if snap:
                             rewind_buffer.append(snap)
-
 
             if overlay.video.scanline_alpha != cur_scanline_alpha:
                 cur_scanline_alpha = overlay.video.scanline_alpha
@@ -827,10 +835,11 @@ def run_core(rom_path: str | None = None,
                         renderer, tex_h, opacity=cur_scanline_alpha
                     )
                     logical_h = tex_h // 2 if tex_h > 240 else tex_h
-                    sdl2.SDL_RenderSetLogicalSize(renderer, 320, logical_h)
+                    sdl2.SDL_RenderSetLogicalSize(renderer, tex_w, logical_h)
 
                 if core.frame_buffer:
                     sdl2.SDL_UpdateTexture(texture, None, core.frame_buffer, core.frame_pitch)
+
 
             sdl2.SDL_RenderClear(renderer)
             if is_idle:
@@ -892,6 +901,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    rom_arg = sys.argv[1] if len(sys.argv) > 1 and not sys.argv[1].startswith("--") else None
-    core_arg = sys.argv[2] if len(sys.argv) > 2 else "/usr/lib/libretro/genesis_plus_gx_libretro.so"
     run_core(rom_arg, core_arg)
