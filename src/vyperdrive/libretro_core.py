@@ -226,12 +226,12 @@ class LibretroCore:
         save_dir: str = "./saves",
         core_options: dict[str, str] | None = None,
     ):
-        self.core_options: dict[str, str] = dict(core_options) if core_options else {}
-        self.default_options: dict[str, str] = {}
+        #self.core_options: dict[str, str] = dict(core_options) if core_options else {}
+        #self.default_options: dict[str, str] = {}
         self.option_choices: dict[str, list[str]] = {}
         self.option_labels: dict[str, str] = {}
-        self._options_dirty = bool(self.core_options)
-        self._var_val_bufs: dict[str, bytes] = {}
+        #self._options_dirty = bool(self.core_options)
+        #self._var_val_bufs: dict[str, bytes] = {}
         
         self.core_path = str(Path(core_path).resolve())
         self.system_dir = str(Path(system_dir).resolve())
@@ -339,9 +339,6 @@ class LibretroCore:
         self.lib.retro_get_system_av_info.argtypes = [ctypes.POINTER(RetroSystemAVInfo)]
         self.lib.retro_get_system_av_info.restype = None
 
-        self.lib.retro_load_game.argtypes = [ctypes.POINTER(RetroGameInfo)]
-        self.lib.retro_load_game.restype = ctypes.c_bool
-        self.lib.retro_unload_game.restype = None
 
         self.lib.retro_load_game.argtypes = [ctypes.POINTER(RetroGameInfo)]
         self.lib.retro_load_game.restype = ctypes.c_bool
@@ -414,39 +411,48 @@ class LibretroCore:
             logger.error("%s%s", prefix, text)
 
     def _on_environment(self, cmd: int, data: int) -> bool:
+        
         if cmd == RETRO_ENVIRONMENT_SHUTDOWN:
             self.shutdown_requested = True
             return True
-
+        if cmd == RETRO_ENVIRONMENT_GET_VARIABLE:
+            if not data:
+                return True  # Core is probing whether GET_VARIABLE is supported
+            var = RetroVariable.from_address(data)
+            if var.key:
+                key_str = var.key.decode("utf-8")
+                ptr_size = ctypes.sizeof(ctypes.c_void_p)
+                if key_str in self.core_options:
+                    encoded = self.core_options[key_str].encode("utf-8")
+                    cstr = ctypes.c_char_p(encoded)
+                    self._var_val_bufs[key_str] = (encoded, cstr)
+                    ctypes.c_void_p.from_address(data + ptr_size).value = ctypes.cast(
+                        cstr, ctypes.c_void_p
+                    ).value
+                else:
+                    ctypes.c_void_p.from_address(data + ptr_size).value = None
+            return True
         if not data:
             return False
-
-
         if cmd == RETRO_ENVIRONMENT_SET_ROTATION:
             self.rotation = ctypes.c_uint.from_address(data).value
             return True
-
         elif cmd == RETRO_ENVIRONMENT_SET_PIXEL_FORMAT:
             self.pixel_format = ctypes.c_int.from_address(data).value
             return True
-
         elif cmd == RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY:
             ctypes.c_void_p.from_address(data).value = ctypes.cast(
                 self._sys_dir_cstr, ctypes.c_void_p
             ).value
             return True
-
         elif cmd == RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY:
             ctypes.c_void_p.from_address(data).value = ctypes.cast(
                 self._save_dir_cstr, ctypes.c_void_p
             ).value
             return True
-
-
         elif cmd == RETRO_ENVIRONMENT_GET_CAN_DUPE:
             ctypes.c_bool.from_address(data).value = True
             return True
-
         elif cmd == RETRO_ENVIRONMENT_GET_OVERSCAN:
             ctypes.c_bool.from_address(data).value = False
             return True
@@ -463,17 +469,14 @@ class LibretroCore:
                 self.last_message = msg.msg.decode("utf-8", errors="replace")
                 logger.info("[%s OSD] %s", self.core_name, self.last_message)
             return True
-
         elif cmd == RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME:
             self.supports_no_game = ctypes.c_bool.from_address(data).value
             return True
-
         elif cmd == RETRO_ENVIRONMENT_SET_GEOMETRY:
             geom = RetroGameGeometry.from_address(data)
             self.frame_width = geom.base_width
             self.frame_height = geom.base_height
             return True
-
         elif cmd == RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS:
             self.input_descriptors.clear()
             descs = ctypes.cast(data, ctypes.POINTER(RetroInputDescriptor))
@@ -484,11 +487,9 @@ class LibretroCore:
                     self.input_descriptors[(descs[idx].port, descs[idx].id)] = label
                 idx += 1
             return True
-
         elif cmd == RETRO_ENVIRONMENT_GET_CORE_OPTIONS_VERSION:
             ctypes.c_uint.from_address(data).value = 0
             return True
-
         elif cmd == RETRO_ENVIRONMENT_SET_VARIABLES:
             vars_ptr = ctypes.cast(data, ctypes.POINTER(RetroVariable))
             idx = 0
@@ -509,22 +510,6 @@ class LibretroCore:
                         self.core_options.setdefault(key, choices[0])
                 idx += 1
             return True
-
-        elif cmd == RETRO_ENVIRONMENT_GET_VARIABLE:
-            var = RetroVariable.from_address(data)
-            if var.key:
-                key_str = var.key.decode("utf-8")
-                if key_str in self.core_options:
-                    encoded = self.core_options[key_str].encode("utf-8")
-                    cstr = ctypes.c_char_p(encoded)
-                    self._var_val_bufs[key_str] = (encoded, cstr)
-                    ptr_size = ctypes.sizeof(ctypes.c_void_p)
-                    ctypes.c_void_p.from_address(data + ptr_size).value = ctypes.cast(
-                        cstr, ctypes.c_void_p
-                    ).value
-                    return True
-            return False
-
         elif cmd == RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE:
             ctypes.c_bool.from_address(data).value = self._options_dirty
             self._options_dirty = False
@@ -547,18 +532,15 @@ class LibretroCore:
             self.hw_depth = bool(hw.depth)
             self.hw_stencil = bool(hw.stencil)
             self.hw_bottom_left_origin = bool(hw.bottom_left_origin)
-
             self._hw_context_reset_cb = (
                 CB_HW_CONTEXT_RESET(hw.context_reset) if hw.context_reset else None
             )
             self._hw_context_destroy_cb = (
                 CB_HW_CONTEXT_RESET(hw.context_destroy) if hw.context_destroy else None
             )
-
             hw.get_current_framebuffer = self._cb_hw_get_fbo
             hw.get_proc_address = self._cb_hw_get_proc
             return True
-
         return False
 
     def _on_video_refresh(self, data, width: int, height: int, pitch: int) -> None:
