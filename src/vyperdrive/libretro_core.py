@@ -538,6 +538,7 @@ class LibretroCore:
 
             hw.get_current_framebuffer = self._cb_hw_get_fbo
             hw.get_proc_address = self._cb_hw_get_proc
+            return True
 
         return False
 
