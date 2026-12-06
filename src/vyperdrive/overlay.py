@@ -466,6 +466,16 @@ class SDL2ImGuiRenderer:
         if orig_w.value > 0 and orig_h.value > 0:
             sdl2.SDL_RenderSetLogicalSize(self.renderer, orig_w.value, orig_h.value)
 
+    def invalidate_textures(self) -> None:
+        for tex in self._textures.values():
+            sdl2.SDL_DestroyTexture(tex)
+        self._textures.clear()
+        imgui.set_current_context(self.ctx)
+        for tex in imgui.get_platform_io().textures:
+            tex.set_tex_id(0)
+            tex.set_status(imgui.ImTextureStatus.want_create)
+
+
     def shutdown(self) -> None:
         for tex in self._textures.values():
             sdl2.SDL_DestroyTexture(tex)
@@ -599,9 +609,11 @@ class VyperOverlay:
     def set_valid_extensions(self, extensions: list[str] | set[str]) -> None:
         """Restricts the ROM file browser to the active core's supported extensions."""
         normalized = {f".{ext.lstrip('.').lower()}" for ext in extensions if ext.strip()}
-        if normalized:
-            self.valid_extensions = normalized
-            self.refresh_rom_list()
+        #N64 cores advertise .bin alongside .z64/.n64/.v64, which pulls in PSX/Genesis .bin dumps
+        if ".z64" in normalized and ".bin" in normalized:
+            normalized.discard(".bin")
+        self.valid_extensions = normalized
+        self.refresh_rom_list()
 
     def set_core_options_schema(
      self,

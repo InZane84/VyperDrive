@@ -656,6 +656,7 @@ def run_core(rom_path: str | None = None,
                 core.trigger_hw_context_destroy()
             core.unload_rom()
             sdl2.SDL_GL_MakeCurrent(window, gl_ctx)
+            sdl2.SDL_RenderFlush(renderer)
             core.close()
 
             core = LibretroCore(str(core_path))
@@ -671,11 +672,14 @@ def run_core(rom_path: str | None = None,
 
         if core.hw_render_enabled:
             sdl2.SDL_GL_MakeCurrent(window, core_gl_ctx)
+            gl_fbo.destroy()
             max_w = max(av_info.geometry.max_width, av_info.geometry.base_width, 640)
             max_h = max(av_info.geometry.max_height, av_info.geometry.base_height, 480)
             core.hw_fbo_id = gl_fbo.allocate(max_w, max_h, depth=core.hw_depth, stencil=core.hw_stencil)
             core.trigger_hw_context_reset()
             sdl2.SDL_GL_MakeCurrent(window,gl_ctx)
+            sdl2.SDL_RenderFlush(renderer)
+            overlay.ui.invalidate_textures()
 
         core.load_sram(target_rom.with_suffix(".srm"))
 
@@ -748,7 +752,7 @@ def run_core(rom_path: str | None = None,
 
     # TODO: cleanly shut down the loaded core
     def handle_power_off() -> None:
-        nonlocal current_rom, tex_w, tex_h, tex_fmt, texture, scanline_tex
+        nonlocal current_rom, tex_w, tex_h, tex_fmt, texture, scanline_tex, fire_tex
         
         if core is None or not core.game_loaded:
             return
@@ -786,7 +790,15 @@ def run_core(rom_path: str | None = None,
         tex_fmt = sdl2.SDL_PIXELFORMAT_ABGR8888
         sdl2.SDL_DestroyTexture(texture)
         sdl2.SDL_DestroyTexture(scanline_tex)
+        sdl2.SDL_DestroyTexture(fire_tex)
         texture = create_stream_texture(renderer, tex_fmt, tex_w, tex_h, linear=False)
+        fire_tex = create_stream_texture(
+            renderer,
+            sdl2.SDL_PIXELFORMAT_RGB24,
+            doom_fire.fw,
+            doom_fire.fh,
+            linear=False,
+        )
         sdl2.SDL_SetTextureBlendMode(texture, sdl2.SDL_BLENDMODE_BLEND)
         sdl2.SDL_UpdateTexture(texture,
                                None,
@@ -799,7 +811,7 @@ def run_core(rom_path: str | None = None,
         sync_overlay_hw()
 
         # remove gpgx!!!
-        print("[GPGX] Powered off -> returning to idle splash")
+        print(f"[{core.core_name}] Powered off -> returning to idle splash")
 
 
     def handle_load_rom(new_rom: Path) -> None:
@@ -987,28 +999,38 @@ def run_core(rom_path: str | None = None,
             frame_start = time.perf_counter()
 
             if pending_core_path is not None:
-             target_core = pending_core_path
-             pending_core_path = None
-             if core is not None:
-                 if current_rom is not None and core.game_loaded:
-                     handle_power_off()
-                 core.close()
-                 core = None
+                target_core = pending_core_path
+                pending_core_path = None
+                was_hw = core is not None and core.hw_render_enabled
+                if core is not None:
+                    if current_rom is not None and core.game_loaded:
+                        handle_power_off()
+                    if was_hw and core_gl_ctx:
+                        sdl2.SDL_GL_MakeCurrent(window, core_gl_ctx)
+                        gl_fbo.destroy()
+                    core.close()
+                    core = None
+                    if was_hw and core_gl_ctx:
+                        sdl2.SDL_GL_MakeCurrent(window, gl_ctx)
+                        sdl2.SDL_GL_DeleteContext(core_gl_ctx)
+                        core_gl_ctx = sdl2.SDL_GL_CreateContext(window)
+                        sdl2.SDL_GL_MakeCurrent(window, gl_ctx)
+                        sdl2.SDL_RenderFlush(renderer)
+                        overlay.ui.invalidate_textures()
 
-             core_path = str(target_core.resolve())
-             core = LibretroCore(core_path)
-             core.hw_proc_resolver = sdl2.SDL_GL_GetProcAddress
+                core_path = str(target_core.resolve())
+                core = LibretroCore(core_path)
+                core.hw_proc_resolver = sdl2.SDL_GL_GetProcAddress
 
-             for k, v in overlay.core_opts.to_libretro_dict().items():
-                 core.set_core_option(k, v)
+                for k, v in overlay.core_opts.to_libretro_dict().items():
+                    core.set_core_option(k, v)
 
-             overlay.set_core_input_descriptors(core.core_name, core.input_descriptors, port=0)
-             overlay.set_core_options_schema(core.core_options, core.option_choices, core.option_labels)
-             if core.valid_extensions:
-                 overlay.set_valid_extensions(core.valid_extensions)
+                overlay.set_core_input_descriptors(core.core_name, core.input_descriptors, port=0)
+                overlay.set_core_options_schema(core.core_options, core.option_choices, core.option_labels)
+                overlay.set_valid_extensions(core.valid_extensions)
 
-             sync_overlay_hw()
-             print(f"[CORE] Loaded {core.core_name} ({target_core.name})")
+                sync_overlay_hw()
+                print(f"[CORE] Loaded {core.core_name} ({target_core.name})")
 
             while sdl2.SDL_PollEvent(ctypes.byref(event)) != 0:
                 if event.type == sdl2.SDL_QUIT:
@@ -1213,6 +1235,7 @@ def run_core(rom_path: str | None = None,
                     linear=overlay.video.linear_filter,
                 )
                 sdl2.SDL_GL_MakeCurrent(window, gl_ctx)
+                sdl2.SDL_RenderFlush(renderer)
             else:
                 sdl2.SDL_RenderClear(renderer)
                 if is_idle:

@@ -230,3 +230,7 @@ is there a way to associate cores with their supported ROMs(filetypes)
 why is stuff getting saved to vyperdrive>saves>xxxxxx ???!!?!?!?!?!?
 
 find the '[GPGX] Powered off -> returning to idle splash msg and remove GPGX
+
+creating a save-state with a n64 core/rom loaded steps on the window gl ctx
+
+setting core settings in the overlay menu do not persist!
