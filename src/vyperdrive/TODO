@@ -48,23 +48,10 @@ WITH A LIST OF CORES!!!!!!!
 
 let the use supply/open the core of their own choosing....
 
-
-should be able to launch the program without providing a ROM file
-or a CORE file. On Start with no ROM loaded it shows the idle screen
-
 tweak the scanline effect. kinda crappy 
-
-add core-agnostic loading/running to run_gpgx.py and change the module's name
-
-add some basic menu config options to the client window
-controller remapping, video options, basic shit
-
-add in 6-btn support or gamepad agnost core support
-add controller mapping on the client overlay
 
 add core downloader menu on the host overlay
 
-add a chat in the overlay between client/host
 
 remove debug menu for now. clicking on stuff in it might crash the app
 add an about menu option with typical stuff
@@ -88,33 +75,6 @@ except ImportError:
 '''
 
 
-TimeoutError: Timed out waiting for EOS Device ID login
-[FB Alpha 2012 Neo Geo] [FBA] Cannot load this game.
-Traceback (most recent call last):
-  File "/home/inzane84/softdevel/py/vyperdrive/.venv/bin/vyperdrive", line 10, in <module>
-    sys.exit(main())
-             ~~~~^^
-  File "/home/inzane84/softdevel/py/vyperdrive/src/vyperdrive/frontend.py", line 900, in main
-    run_core(rom_arg, core_arg)
-    ~~~~~~~~^^^^^^^^^^^^^^^^^^^
-  File "/home/inzane84/softdevel/py/vyperdrive/src/vyperdrive/frontend.py", line 853, in run_core
-    overlay.render(rom_label, last_fps, rewinding=is_rewinding)
-    ~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  File "/home/inzane84/softdevel/py/vyperdrive/src/vyperdrive/overlay.py", line 642, in render
-    self._render_main_menu_bar(current_rom_name, fps)
-    ~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^
-  File "/home/inzane84/softdevel/py/vyperdrive/src/vyperdrive/overlay.py", line 780, in _render_main_menu_bar
-    self.on_load_rom(rom_path)
-    ~~~~~~~~~~~~~~~~^^^^^^^^^^
-  File "/home/inzane84/softdevel/py/vyperdrive/src/vyperdrive/frontend.py", line 515, in handle_load_rom
-    boot_rom(current_rom)
-    ~~~~~~~~^^^^^^^^^^^^^
-  File "/home/inzane84/softdevel/py/vyperdrive/src/vyperdrive/frontend.py", line 423, in boot_rom
-    av_info = core.load_rom(target_rom)
-  File "/home/inzane84/softdevel/py/vyperdrive/src/vyperdrive/libretro_core.py", line 494, in load_rom
-    raise RuntimeError(f"{self.core_name} failed to load ROM: {rom_path}")
-RuntimeError: FB Alpha 2012 Neo Geo failed to load ROM: /home/inzane84/emu/Columns 3 (U).md
-
 
 
 also support adding roms in the overlay with extensions mapped to the loaded core!
@@ -122,99 +82,10 @@ also support adding roms in the overlay with extensions mapped to the loaded cor
 ** make sure we're getting and setting the right audio sample rate from the core
 something about neo-geo audio freq is different..might be hardcoding it
 
+support timing updates - later
 ===========================================================================================
 
-There's a BUG in EOS shutdown!
-
-
-
-##############################################################################################
-➜  vyperdrive git:(main) ✗ uv run vyperdrive ~/emu/snes/roms/ISO/Super\ Metroid.smc ~/emu/libretro_cores/RetroArch-Linux-x86_64/cores/mednafen_snes_libretro.so 
-UserWarning: Using SDL2 binaries from pysdl2-dll 2.32.10
-[EOS-SDK][LogEOS] [Boot] EOSSDK Version 1.20.1.2-61032899@Public booting at 2026-12-05T18:54:52.412Z using C
-[EOS-SDK][LogEOS] [Boot] EOSSDK Platform Configuration linux-dynamic-x86_64
-[EOS-SDK][LogEOS] [Boot] EOSSDK Platform Properties [OS=Linux/endeavouros7.3.6-arch1-2, ClientId=, ProductId=, SandboxId=, DeploymentId=, ProductName=VyperDrive, ProductVersion=0.1.0, IsServer=false, Flags=DisableOverlay+DisableSocialOverlay]
-[EOS-SDK][LogEOSAnalytics] [SDKAnalytics.Heartbeat] RecordRate resolved to 60.0000 seconds.
-[EOS-SDK][LogEOS] [MetricsClient.Heartbeat] RecordRate resolved to 120.0000 seconds.
-[EOS-SDK][LogEOSAntiCheat] [AntiCheatClient] Anti-cheat client not available. Verify that the game was started using the anti-cheat bootstrapper if you intend to use it.
-[EOS-SDK][LogEOS] Updating Platform SDK Config, Time: 0.000457
-[SPLASH] Loaded snakebit.png (800x600)
-[EOS-SDK][LogHttp] 0x7f6c401e06e0: invalid HTTP response code received. URL: https://api.epicgames.dev/sdk/v1/default?platformId=LNX, HTTP code: 0, content length: 0, actual payload size: 0
-[EOS-SDK][LogHttp] 0x7f6c401e06e0: request failed, libcurl error: 6 (Couldn't resolve host name)
-[EOS-SDK][LogHttp] 0x7f6c401e06e0: libcurl info message cache 0 (Could not resolve host: api.epicgames.dev)
-[EOS-SDK][LogHttp] 0x7f6c401e06e0: libcurl info message cache 1 (Closing connection)
-[EOS-SDK][LogHttp] Retry exhausted on https://api.epicgames.dev/sdk/v1/default?platformId=LNX
-[EOS-SDK][LogEOS] Failed to connect to the backend. ServiceName=[SDKConfig], OperationName=[GetPlatformConfigRoute], Url=[<Redacted>]
-[EOS-SDK][LogEOSHTTP] Received successful unexpected response 0 from backend. ServiceName=[SDKConfig], OperationName=[GetPlatformConfigRoute], Url=[<Redacted>], HttpStatus=[0], CorrId=[EOS-q0TtXLRCtp-tF7uxvwoiXQ-nIll66VEpM3bHUGBhCdOag]
-[EOS-SDK][LogEOS] SDK Config Platform Update Request Failed, Result Code: EOS_NoConnection, Retrying after 3.923656 seconds
-[Mednafen bSNES] Booted Super Metroid.smc (256x224 @ 60.10 FPS, 44100 Hz)
-Controller connected: PS4 Controller
-0.726540, 0.727273
-[EOS-SDK][LogEOS] Updating Platform SDK Config, Time: 3.965029
-[EOS-SDK][LogHttp] 0x7f6c401e09e0: invalid HTTP response code received. URL: https://api.epicgames.dev/sdk/v1/default?platformId=LNX, HTTP code: 0, content length: 0, actual payload size: 0
-[EOS-SDK][LogHttp] 0x7f6c401e09e0: request failed, libcurl error: 6 (Couldn't resolve host name)
-[EOS-SDK][LogHttp] 0x7f6c401e09e0: libcurl info message cache 0 (Could not resolve host: api.epicgames.dev)
-[EOS-SDK][LogHttp] 0x7f6c401e09e0: libcurl info message cache 1 (Closing connection)
-[EOS-SDK][LogHttp] Retry exhausted on https://api.epicgames.dev/sdk/v1/default?platformId=LNX
-[EOS-SDK][LogEOS] Failed to connect to the backend. ServiceName=[SDKConfig], OperationName=[GetPlatformConfigRoute], Url=[<Redacted>]
-[EOS-SDK][LogEOSHTTP] Received successful unexpected response 0 from backend. ServiceName=[SDKConfig], OperationName=[GetPlatformConfigRoute], Url=[<Redacted>], HttpStatus=[0], CorrId=[EOS-q0TtXLRCtp-tF7uxvwoiXQ-vpv9QltHXX0qoMSVCxK_kA]
-[EOS-SDK][LogEOS] SDK Config Platform Update Request Failed, Result Code: EOS_NoConnection, Retrying after 6.311549 seconds
-[EOS-SDK][LogEOS] Updating Platform SDK Config, Time: 10.336663
-[EOS-SDK][LogHttp] 0x7f6c401e09e0: invalid HTTP response code received. URL: https://api.epicgames.dev/sdk/v1/default?platformId=LNX, HTTP code: 0, content length: 0, actual payload size: 0
-[EOS-SDK][LogHttp] 0x7f6c401e09e0: request failed, libcurl error: 6 (Couldn't resolve host name)
-[EOS-SDK][LogHttp] 0x7f6c401e09e0: libcurl info message cache 0 (Could not resolve host: api.epicgames.dev)
-[EOS-SDK][LogHttp] 0x7f6c401e09e0: libcurl info message cache 1 (Closing connection)
-[EOS-SDK][LogHttp] Retry exhausted on https://api.epicgames.dev/sdk/v1/default?platformId=LNX
-[EOS-SDK][LogEOS] Failed to connect to the backend. ServiceName=[SDKConfig], OperationName=[GetPlatformConfigRoute], Url=[<Redacted>]
-[EOS-SDK][LogEOSHTTP] Received successful unexpected response 0 from backend. ServiceName=[SDKConfig], OperationName=[GetPlatformConfigRoute], Url=[<Redacted>], HttpStatus=[0], CorrId=[EOS-q0TtXLRCtp-tF7uxvwoiXQ-zUqIlP1PM6ElHTqfj54NTg]
-[EOS-SDK][LogEOS] SDK Config Platform Update Request Failed, Result Code: EOS_NoConnection, Retrying after 8.492601 seconds
-[EOS] Login failed: EOS_NoConnection
-[EOS-SDK][LogEOSAnalytics] Unable to get the client auth token. Last result: EOS_NoConnection.
-[EOS-SDK][LogEOS] Updating Platform SDK Config, Time: 18.882050
-[EOS-SDK][LogHttp] 0x7f6c401e09e0: invalid HTTP response code received. URL: https://api.epicgames.dev/sdk/v1/default?platformId=LNX, HTTP code: 0, content length: 0, actual payload size: 0
-[EOS-SDK][LogHttp] 0x7f6c401e09e0: request failed, libcurl error: 6 (Couldn't resolve host name)
-[EOS-SDK][LogHttp] 0x7f6c401e09e0: libcurl info message cache 0 (Could not resolve host: api.epicgames.dev)
-[EOS-SDK][LogHttp] 0x7f6c401e09e0: libcurl info message cache 1 (Closing connection)
-[EOS-SDK][LogHttp] Retry exhausted on https://api.epicgames.dev/sdk/v1/default?platformId=LNX
-[EOS-SDK][LogEOS] Failed to connect to the backend. ServiceName=[SDKConfig], OperationName=[GetPlatformConfigRoute], Url=[<Redacted>]
-[EOS-SDK][LogEOSHTTP] Received successful unexpected response 0 from backend. ServiceName=[SDKConfig], OperationName=[GetPlatformConfigRoute], Url=[<Redacted>], HttpStatus=[0], CorrId=[EOS-q0TtXLRCtp-tF7uxvwoiXQ-yE8qhfVEcl5yh1u_ZybOmg]
-[EOS-SDK][LogEOS] SDK Config Platform Update Request Failed, Result Code: EOS_NoConnection, Retrying after 3.356295 seconds
-[EOS-SDK][LogEOS] Updating Platform SDK Config, Time: 22.260756
-[EOS-SDK][LogHttp] 0x7f6c401e09e0: invalid HTTP response code received. URL: https://api.epicgames.dev/sdk/v1/default?platformId=LNX, HTTP code: 0, content length: 0, actual payload size: 0
-[EOS-SDK][LogHttp] 0x7f6c401e09e0: request failed, libcurl error: 6 (Couldn't resolve host name)
-[EOS-SDK][LogHttp] 0x7f6c401e09e0: libcurl info message cache 0 (Could not resolve host: api.epicgames.dev)
-[EOS-SDK][LogHttp] 0x7f6c401e09e0: libcurl info message cache 1 (Closing connection)
-[EOS-SDK][LogHttp] Retry exhausted on https://api.epicgames.dev/sdk/v1/default?platformId=LNX
-[EOS-SDK][LogEOS] Failed to connect to the backend. ServiceName=[SDKConfig], OperationName=[GetPlatformConfigRoute], Url=[<Redacted>]
-[EOS-SDK][LogEOSHTTP] Received successful unexpected response 0 from backend. ServiceName=[SDKConfig], OperationName=[GetPlatformConfigRoute], Url=[<Redacted>], HttpStatus=[0], CorrId=[EOS-q0TtXLRCtp-tF7uxvwoiXQ-Wg5YIghH-KPbeZyHBG-2Dg]
-[EOS-SDK][LogEOS] SDK Config Platform Update Request Failed, Result Code: EOS_NoConnection, Retrying after 5.662843 seconds
-[EOS-SDK][LogEOS] Updating Platform SDK Config, Time: 27.978773
-[EOS-SDK][LogHttp] 0x7f6c401e09e0: invalid HTTP response code received. URL: https://api.epicgames.dev/sdk/v1/default?platformId=LNX, HTTP code: 0, content length: 0, actual payload size: 0
-[EOS-SDK][LogHttp] 0x7f6c401e09e0: request failed, libcurl error: 6 (Couldn't resolve host name)
-[EOS-SDK][LogHttp] 0x7f6c401e09e0: libcurl info message cache 0 (Could not resolve host: api.epicgames.dev)
-[EOS-SDK][LogHttp] 0x7f6c401e09e0: libcurl info message cache 1 (Closing connection)
-[EOS-SDK][LogHttp] Retry exhausted on https://api.epicgames.dev/sdk/v1/default?platformId=LNX
-[EOS-SDK][LogEOS] Failed to connect to the backend. ServiceName=[SDKConfig], OperationName=[GetPlatformConfigRoute], Url=[<Redacted>]
-[EOS-SDK][LogEOSHTTP] Received successful unexpected response 0 from backend. ServiceName=[SDKConfig], OperationName=[GetPlatformConfigRoute], Url=[<Redacted>], HttpStatus=[0], CorrId=[EOS-q0TtXLRCtp-tF7uxvwoiXQ-NVBDS_ZLbYlolHec4Nc_Sw]
-[EOS-SDK][LogEOS] SDK Config Platform Update Request Failed, Result Code: EOS_NoConnection, Retrying after 14.326907 seconds
-[EOS-SDK][LogEOSAnalytics] Unable to get the client auth token. Last result: EOS_NoConnection.
-Exception in thread VyperSync-HostNet:
-Traceback (most recent call last):
-  File "/home/inzane84/.local/share/uv/python/cpython-3.14.2-linux-x86_64-gnu/lib/python3.14/threading.py", line 1082, in _bootstrap_inner
-    self._context.run(self.run)
-    ~~~~~~~~~~~~~~~~~^^^^^^^^^^
-  File "/home/inzane84/.local/share/uv/python/cpython-3.14.2-linux-x86_64-gnu/lib/python3.14/threading.py", line 1024, in run
-    self._target(*self._args, **self._kwargs)
-    ~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  File "/home/inzane84/softdevel/py/vyperdrive/src/vyperdrive/netplay_host.py", line 232, in _worker_loop
-    self.local_puid = self.eos.wait_until_ready()
-                      ~~~~~~~~~~~~~~~~~~~~~~~~~^^
-  File "/home/inzane84/softdevel/py/vyperdrive/src/vyperdrive/eos_transport.py", line 107, in wait_until_ready
-    raise TimeoutError("Timed out waiting for EOS Device ID login")
-TimeoutError: Timed out waiting for EOS Device ID login
-[GPGX] Powered off -> returning to idle splash
-double free or corruption (!prev)
-➜  vyperdrive git:(main) ✗ 
+T
 
 *** REMEMBER ***
 YOU ARE NOT ON MAIN! 
@@ -222,15 +93,18 @@ YOU ARE ON feat/opengl-hw-renderer branch!!
 
 fix this!
 
-****load/populate core options into the Core overlay menu
-
 is there a way to associate cores with their supported ROMs(filetypes)
 
-
 why is stuff getting saved to vyperdrive>saves>xxxxxx ???!!?!?!?!?!?
-
-find the '[GPGX] Powered off -> returning to idle splash msg and remove GPGX
 
 creating a save-state with a n64 core/rom loaded steps on the window gl ctx
 
 setting core settings in the overlay menu do not persist!
+
+fix Z button in n64 games not showing up
+
+L2/R2 not detected and/or working
+
+if a title has 'box/cartridge/disc' art at a pre-determined path....
+show it in a window on the right when the mouse selects/hoves on it in 
+the overlay ROMs menu.....
