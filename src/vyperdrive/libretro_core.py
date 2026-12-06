@@ -33,6 +33,7 @@ RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY = 9
 RETRO_ENVIRONMENT_SET_PIXEL_FORMAT = 10
 RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS = 11
 RETRO_ENVIRONMENT_SET_KEYBOARD_CALLBACK = 12
+RETRO_ENVIRONMENT_SET_HW_RENDER = 14
 RETRO_ENVIRONMENT_GET_VARIABLE = 15
 RETRO_ENVIRONMENT_SET_VARIABLES = 16
 RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE = 17
@@ -44,6 +45,7 @@ RETRO_ENVIRONMENT_SET_CONTROLLER_INFO = 35
 RETRO_ENVIRONMENT_SET_GEOMETRY = 37
 RETRO_ENVIRONMENT_GET_CORE_OPTIONS_VERSION = 52
 RETRO_ENVIRONMENT_SET_CORE_OPTIONS = 53
+RETRO_ENVIRONMENT_GET_PREFERRED_HW_RENDER = 56
 RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2 = 67
 
 
@@ -459,11 +461,13 @@ class LibretroCore:
             ctypes.c_bool.from_address(data).value = False
             return True
 
-        #'''elif cmd == RETRO_ENVIRONMENT_GET_LOG_INTERFACE:
-        #    ctypes.c_void_p.from_address(data).value = ctypes.cast(
-        #        self._cb_log, ctypes.c_void_p
-        #    ).value
-        #    return True'''
+        elif cmd == RETRO_ENVIRONMENT_GET_LOG_INTERFACE:
+         if "mupen" not in self.core_name.lower() and "parallel" not in self.core_name.lower():
+             return False
+         ctypes.c_void_p.from_address(data).value = ctypes.cast(
+             self._cb_log, ctypes.c_void_p
+         ).value
+         return True
 
         elif cmd == RETRO_ENVIRONMENT_SET_MESSAGE:
             msg = RetroMessage.from_address(data)
@@ -526,6 +530,9 @@ class LibretroCore:
             self._options_dirty = False
             return True
 
+        elif cmd == RETRO_ENVIRONMENT_GET_PREFERRED_HW_RENDER:
+            ctypes.c_uint.from_address(data).value = RETRO_HW_CONTEXT_OPENGL_CORE
+            return True
         # set that hw renderer
         elif cmd == RETRO_ENVIRONMENT_SET_HW_RENDER:
             hw = RetroHWRenderCallback.from_address(data)

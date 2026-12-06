@@ -50,6 +50,10 @@ from .libretro_core import (
     RETRO_DEVICE_ID_JOYPAD_START,
     RETRO_DEVICE_ID_JOYPAD_SELECT,
     RETRO_HW_CONTEXT_OPENGL_CORE,
+    RETRO_DEVICE_INDEX_ANALOG_LEFT,
+    RETRO_DEVICE_INDEX_ANALOG_RIGHT,
+    RETRO_DEVICE_ID_ANALOG_X,
+    RETRO_DEVICE_ID_ANALOG_Y,
 )
 
 from .overlay import VyperOverlay
@@ -1039,21 +1043,39 @@ def run_core(rom_path: str | None = None,
 
                 elif event.type == sdl2.SDL_CONTROLLERAXISMOTION:
                     axis = event.caxis.axis
-                    val = event.caxis.value
-                    lr_mask = (1 << RETRO_DEVICE_ID_JOYPAD_LEFT) | (1 << RETRO_DEVICE_ID_JOYPAD_RIGHT)
-                    ud_mask = (1 << RETRO_DEVICE_ID_JOYPAD_UP) | (1 << RETRO_DEVICE_ID_JOYPAD_DOWN)
-                    if axis == sdl2.SDL_CONTROLLER_AXIS_LEFTX:
-                        stick_bits &= ~lr_mask
-                        if val < -DEADZONE:
-                            stick_bits |= 1 << RETRO_DEVICE_ID_JOYPAD_LEFT
-                        elif val > DEADZONE:
-                            stick_bits |= 1 << RETRO_DEVICE_ID_JOYPAD_RIGHT
-                    elif axis == sdl2.SDL_CONTROLLER_AXIS_LEFTY:
-                        stick_bits &= ~ud_mask
-                        if val < -DEADZONE:
-                            stick_bits |= 1 << RETRO_DEVICE_ID_JOYPAD_UP
-                        elif val > DEADZONE:
-                            stick_bits |= 1 << RETRO_DEVICE_ID_JOYPAD_DOWN
+                    val = int(event.caxis.value)
+                    norm_val = 0 if abs(val) < DEADZONE else max(-32767, min(32767, val))
+
+                    if core is not None:
+                        if axis == sdl2.SDL_CONTROLLER_AXIS_LEFTX:
+                            core.set_analog(0, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_X, norm_val)
+                        elif axis == sdl2.SDL_CONTROLLER_AXIS_LEFTY:
+                            core.set_analog(0, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_Y, norm_val)
+                        elif axis == sdl2.SDL_CONTROLLER_AXIS_RIGHTX:
+                            core.set_analog(0, RETRO_DEVICE_INDEX_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_X, norm_val)
+                        elif axis == sdl2.SDL_CONTROLLER_AXIS_RIGHTY:
+                            core.set_analog(0, RETRO_DEVICE_INDEX_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_Y, norm_val)
+
+                    # Only mirror left stick to digital D-pad on 2D cores (keeps N64/3D analog sticks independent)
+                    is_3d_core = core is not None and any(
+                        k in core.core_name.lower()
+                        for k in ("mupen", "parallel", "flycast", "pcsx", "mednafen_psx", "ppsspp", "dolphin")
+                    )
+                    if not is_3d_core:
+                        lr_mask = (1 << RETRO_DEVICE_ID_JOYPAD_LEFT) | (1 << RETRO_DEVICE_ID_JOYPAD_RIGHT)
+                        ud_mask = (1 << RETRO_DEVICE_ID_JOYPAD_UP) | (1 << RETRO_DEVICE_ID_JOYPAD_DOWN)
+                        if axis == sdl2.SDL_CONTROLLER_AXIS_LEFTX:
+                            stick_bits &= ~lr_mask
+                            if val < -DEADZONE:
+                                stick_bits |= 1 << RETRO_DEVICE_ID_JOYPAD_LEFT
+                            elif val > DEADZONE:
+                                stick_bits |= 1 << RETRO_DEVICE_ID_JOYPAD_RIGHT
+                        elif axis == sdl2.SDL_CONTROLLER_AXIS_LEFTY:
+                            stick_bits &= ~ud_mask
+                            if val < -DEADZONE:
+                                stick_bits |= 1 << RETRO_DEVICE_ID_JOYPAD_UP
+                            elif val > DEADZONE:
+                                stick_bits |= 1 << RETRO_DEVICE_ID_JOYPAD_DOWN
 
             p1_retro_bits = kb_bits | pad_bits | stick_bits
             is_idle = core is None or not core.game_loaded
