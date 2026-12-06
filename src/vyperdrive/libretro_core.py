@@ -172,7 +172,7 @@ CB_LOG_PRINTF = ctypes.CFUNCTYPE(None, ctypes.c_int, ctypes.c_char_p)
 
 
 class RetroLogCallback(ctypes.Structure):
-    _fields_ = [("log", CB_LOG_PRINTF)]
+    _fields_ = [("log", ctypes.c_void_p)]
 
 
 class LibretroCore:
@@ -321,6 +321,14 @@ class LibretroCore:
             logger.error("%s%s", prefix, text)
 
     def _on_environment(self, cmd: int, data: int) -> bool:
+        if cmd == RETRO_ENVIRONMENT_SHUTDOWN:
+            self.shutdown_requested = True
+            return True
+
+        if not data:
+            return False
+
+
         if cmd == RETRO_ENVIRONMENT_SET_ROTATION:
             self.rotation = ctypes.cast(data, ctypes.POINTER(ctypes.c_uint)).contents.value
             return True
@@ -357,7 +365,7 @@ class LibretroCore:
 
         elif cmd == RETRO_ENVIRONMENT_GET_LOG_INTERFACE:
             cb = ctypes.cast(data, ctypes.POINTER(RetroLogCallback)).contents
-            cb.log = self._cb_log
+            cb.log = ctypes.cast(self._cb_log, ctypes.c_void_p).value
             return True
 
         elif cmd == RETRO_ENVIRONMENT_SET_MESSAGE:
@@ -365,10 +373,6 @@ class LibretroCore:
             if msg.msg:
                 self.last_message = msg.msg.decode("utf-8", errors="replace")
                 logger.info("[%s OSD] %s", self.core_name, self.last_message)
-            return True
-
-        elif cmd == RETRO_ENVIRONMENT_SHUTDOWN:
-            self.shutdown_requested = True
             return True
 
         elif cmd == RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME:

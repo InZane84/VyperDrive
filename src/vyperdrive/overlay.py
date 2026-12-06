@@ -551,6 +551,9 @@ class VyperOverlay:
         self.sub_dirs: list[Path] = []
         self.rom_files: list[Path] = []
         self.refresh_rom_list()
+        self.core_sub_dirs: list[Path] = []
+        self.core_files: list[Path] = []
+        self.refresh_core_list()
 
     def _bindings_path_for(self, core_name: str) -> Path:
         slug = "".join(c.lower() if c.isalnum() else "_" for c in core_name).strip("_") or "default"
@@ -688,6 +691,18 @@ class VyperOverlay:
                 elif p.suffix.lower() in self.valid_extensions:
                     self.rom_files.append(p)
 
+    def refresh_core_list(self) -> None:
+            self.core_sub_dirs = []
+            self.core_files = []
+            if self.core_dir.is_dir():
+                for p in sorted(self.core_dir.iterdir(), key=lambda x: x.name.lower()):
+                    if p.name.startswith("."):
+                        continue
+                    if p.is_dir():
+                        self.core_sub_dirs.append(p)
+                    elif p.suffix.lower() == ".so":
+                        self.core_files.append(p)
+
     def toggle(self) -> None:
         self.visible = not self.visible
         self.listening_for = None
@@ -791,9 +806,13 @@ class VyperOverlay:
         if imgui.begin_main_menu_bar():
             # --- System Dropdown ---
             if imgui.begin_menu("System"):
+                
+                # remove this ==============================================
                 if imgui.menu_item("Resume (Esc)", "", False, True)[0]:
                     self.visible = False
                     self.listening_for = None
+                # ==========================================================
+
                 pause_label = "Unpause Emulation" if self.paused else "Pause Emulation"
                 if imgui.menu_item(pause_label, "", self.paused, True)[0]:
                     self.paused = not self.paused
@@ -809,9 +828,59 @@ class VyperOverlay:
                     self.on_quit()
                 imgui.end_menu()
 
-            # Genesis Plus GX CORE Options
+            
             # --- Core Options Dropdown ---
             if imgui.begin_menu("Core"):
+
+                if imgui.begin_menu("Load Core (.so)"):
+                    if imgui.button("Up (..)##CoreUp"):
+                        if self.core_dir.parent != self.core_dir:
+                            self.core_dir = self.core_dir.parent
+                            self.refresh_core_list()
+                    imgui.same_line()
+                    if imgui.button("~/emu"):
+                        user_cores = Path.home() / "emu"
+                        if user_cores.is_dir():
+                            self.core_dir = user_cores
+                            self.refresh_core_list()
+                    imgui.same_line()
+                    if imgui.button("/usr/lib/libretro"):
+                        sys_cores = Path("/usr/lib/libretro")
+                        if sys_cores.is_dir():
+                            self.core_dir = sys_cores
+                            self.refresh_core_list()
+                    imgui.same_line()
+                    if imgui.button("Refresh##CoreRefresh"):
+                        self.refresh_core_list()
+
+                    imgui.text_disabled(f"Folder: {self.core_dir}")
+                    imgui.separator()
+
+                    if not self.core_sub_dirs and not self.core_files:
+                        imgui.text("No folders or .so libretro cores here.")
+                    else:
+                        if imgui.begin_child("CoreMenuScroll", imgui.ImVec2(380.0, 260.0), imgui.ChildFlags_.borders):
+                            for d in self.core_sub_dirs:
+                                clicked, _ = imgui.selectable(
+                                    f"[DIR] {d.name}/",
+                                    False,
+                                    imgui.SelectableFlags_.no_auto_close_popups,
+                                )
+                                if clicked:
+                                    self.core_dir = d
+                                    self.refresh_core_list()
+                                    break
+                            for c_path in self.core_files:
+                                is_active = self.core_name.lower() in c_path.stem.lower()
+                                clicked, _ = imgui.selectable(c_path.name, is_active)
+                                if clicked and self.on_load_core is not None:
+                                    self.on_load_core(c_path)
+                            imgui.end_child()
+                    imgui.end_menu()
+
+                imgui.separator()
+
+
                 changed, self.core_opts.no_sprite_limit = imgui.menu_item(
                 "Remove Sprite Limit (No Flicker)", "", self.core_opts.no_sprite_limit, True
                 )
@@ -825,8 +894,12 @@ class VyperOverlay:
 
                 imgui.separator()
 
+
+
+                # these need to be auto-populated from the loaded CORE!
+
                 # CPU Overclock Combo
-                imgui.text("68K CPU Overclock:")
+                '''imgui.text("68K CPU Overclock:")
                 imgui.set_next_item_width(150.0)
                 oc_idx = self.core_opts.OVERCLOCK_CHOICES.index(self.core_opts.overclock)
                 changed, new_oc_idx = imgui.combo(
@@ -866,7 +939,7 @@ class VyperOverlay:
                     self.core_opts.ym2612 = self.core_opts.YM2612_CHOICES[new_ym_idx]
                     self.core_opts.save()
                     if self.on_core_option_changed:
-                        self.on_core_option_changed("genesis_plus_gx_ym2612", self.core_opts.ym2612)
+                        self.on_core_option_changed("genesis_plus_gx_ym2612", self.core_opts.ym2612)'''
 
                 imgui.end_menu()
 

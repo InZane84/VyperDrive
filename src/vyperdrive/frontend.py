@@ -578,14 +578,25 @@ def run_core(rom_path: str | None = None,
         #overlay.visible = False
 
     def handle_load_core(new_core_path: Path) -> None:
-
+        nonlocal core, core_path
         if core is not None:
             if current_rom is not None and core.game_loaded:
-                core.save_sram(current_rom.with_suffix(".srm"))
                 handle_power_off()
             core.close()
-        
-        print(f"[CORE] Load core requested (not yet implemented): {new_core_path}")
+            core = None
+
+        core_path = str(new_core_path.resolve())
+        core = LibretroCore(core_path)
+
+        for k, v in overlay.core_opts.to_libretro_dict().items():
+            core.set_core_option(k, v)
+
+        overlay.set_core_input_descriptors(core.core_name, core.input_descriptors, port=0)
+        if core.valid_extensions:
+            overlay.set_valid_extensions(core.valid_extensions)
+
+        sync_overlay_hw()
+        print(f"[CORE] Loaded {core.core_name} ({new_core_path.name})")
 
     def handle_quit() -> None:
         
