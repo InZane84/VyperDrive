@@ -621,6 +621,8 @@ class LibretroCore:
 
     def unload_rom(self) -> None:
         if self.game_loaded:
+            if self.hw_render_enabled:
+                self.trigger_hw_context_destroy()
             self.lib.retro_unload_game()
             self.game_loaded = False
             self.frame_buffer = None
@@ -629,6 +631,8 @@ class LibretroCore:
             self._rom_buf = None
             self.hw_render_enabled = False
             self.hw_frame_rendered = False
+            self._hw_context_reset_cb = None
+            self._hw_context_destroy_cb = None
             
 
     def reset(self) -> None:

@@ -709,7 +709,25 @@ def run_core(rom_path: str | None = None,
         
         if current_rom is not None and core.game_loaded:
             core.save_sram(current_rom.with_suffix(".srm"))
+
+        # 1. Destroy HW GL resources on core_gl_ctx BEFORE unloading the ROM
+        if core.hw_render_enabled:
+            sdl2.SDL_GL_MakeCurrent(window, core_gl_ctx)
+            core.trigger_hw_context_destroy()
+        
         core.unload_rom()
+
+        # 2. Switch back to SDL2's gl_ctx and reset any leftover GL state
+        sdl2.SDL_GL_MakeCurrent(window, gl_ctx)
+        gl_disable_addr = sdl2.SDL_GL_GetProcAddress(b"glDisable")
+        if gl_disable_addr:
+            glDisable = ctypes.CFUNCTYPE(None, ctypes.c_uint)(gl_disable_addr)
+            glDisable(0x0C11)  # GL_SCISSOR_TEST
+            glDisable(0x0B90)  # GL_STENCIL_TEST
+            glDisable(0x0B71)  # GL_DEPTH_TEST
+            glDisable(0x0B44)  # GL_CULL_FACE
+        sdl2.SDL_RenderFlush(renderer)
+
         current_rom = None
         rewind_buffer.clear()
         overlay.paused = False
@@ -1167,6 +1185,12 @@ def run_core(rom_path: str | None = None,
         net_host.stop()
         if current_rom is not None and core.game_loaded:
             core.save_sram(current_rom.with_suffix(".srm"))
+
+        if core is not None and core.hw_render_enabled and core_gl_ctx:
+            sdl2.SDL_GL_MakeCurrent(window, core_gl_ctx)
+            core.trigger_hw_context_destroy()
+            sdl2.SDL_GL_MakeCurrent(window, gl_ctx)
+
         overlay.shutdown()
         if controller is not None:
             sdl2.SDL_GameControllerClose(controller)
