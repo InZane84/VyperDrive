@@ -49,6 +49,7 @@ from .libretro_core import (
     RETRO_DEVICE_ID_JOYPAD_R,
     RETRO_DEVICE_ID_JOYPAD_START,
     RETRO_DEVICE_ID_JOYPAD_SELECT,
+    RETRO_HW_CONTEXT_OPENGL_CORE,
 )
 
 from .overlay import VyperOverlay
@@ -336,6 +337,155 @@ def build_scanline_texture(renderer, height: int, opacity: int = 96):
     
     return tex
 
+class SDLGLFramebuffer:
+    """Zero-dependency OpenGL FBO manager built strictly on sdl2.SDL_GL_GetProcAddress + ctypes."""
+
+    GL_FRAMEBUFFER = 0x8D40
+    GL_READ_FRAMEBUFFER = 0x8CA8
+    GL_DRAW_FRAMEBUFFER = 0x8CA9
+    GL_RENDERBUFFER = 0x8D41
+    GL_COLOR_ATTACHMENT0 = 0x8CE0
+    GL_DEPTH_ATTACHMENT = 0x8D00
+    GL_DEPTH_STENCIL_ATTACHMENT = 0x821A
+    GL_FRAMEBUFFER_COMPLETE = 0x8CD5
+    GL_TEXTURE_2D = 0x0DE1
+    GL_TEXTURE_MIN_FILTER = 0x2801
+    GL_TEXTURE_MAG_FILTER = 0x2800
+    GL_NEAREST = 0x2600
+    GL_LINEAR = 0x2601
+    GL_RGBA = 0x1908
+    GL_RGBA8 = 0x8058
+    GL_UNSIGNED_BYTE = 0x1401
+    GL_DEPTH_COMPONENT24 = 0x81A6
+    GL_DEPTH24_STENCIL8 = 0x88F0
+    GL_COLOR_BUFFER_BIT = 0x00004000
+
+    def __init__(self) -> None:
+        self.fbo: int = 0
+        self.color_tex: int = 0
+        self.rbo: int = 0
+        self.width: int = 0
+        self.height: int = 0
+        self._loaded = False
+
+    def _proc(self, name: bytes, restype, *argtypes):
+        addr = sdl2.SDL_GL_GetProcAddress(name)
+        if not addr:
+            raise RuntimeError(f"Missing OpenGL entry point: {name.decode()}")
+        return ctypes.CFUNCTYPE(restype, *argtypes)(addr)
+
+    def _ensure_procs(self) -> None:
+        if self._loaded:
+            return
+        self.glGenFramebuffers = self._proc(b"glGenFramebuffers", None, ctypes.c_int, ctypes.POINTER(ctypes.c_uint))
+        self.glDeleteFramebuffers = self._proc(b"glDeleteFramebuffers", None, ctypes.c_int, ctypes.POINTER(ctypes.c_uint))
+        self.glBindFramebuffer = self._proc(b"glBindFramebuffer", None, ctypes.c_uint, ctypes.c_uint)
+        self.glFramebufferTexture2D = self._proc(b"glFramebufferTexture2D", None, ctypes.c_uint, ctypes.c_uint, ctypes.c_uint, ctypes.c_uint, ctypes.c_int)
+        self.glCheckFramebufferStatus = self._proc(b"glCheckFramebufferStatus", ctypes.c_uint, ctypes.c_uint)
+        self.glGenTextures = self._proc(b"glGenTextures", None, ctypes.c_int, ctypes.POINTER(ctypes.c_uint))
+        self.glDeleteTextures = self._proc(b"glDeleteTextures", None, ctypes.c_int, ctypes.POINTER(ctypes.c_uint))
+        self.glBindTexture = self._proc(b"glBindTexture", None, ctypes.c_uint, ctypes.c_uint)
+        self.glTexImage2D = self._proc(b"glTexImage2D", None, ctypes.c_uint, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_uint, ctypes.c_uint, ctypes.c_void_p)
+        self.glTexParameteri = self._proc(b"glTexParameteri", None, ctypes.c_uint, ctypes.c_uint, ctypes.c_int)
+        self.glGenRenderbuffers = self._proc(b"glGenRenderbuffers", None, ctypes.c_int, ctypes.POINTER(ctypes.c_uint))
+        self.glDeleteRenderbuffers = self._proc(b"glDeleteRenderbuffers", None, ctypes.c_int, ctypes.POINTER(ctypes.c_uint))
+        self.glBindRenderbuffer = self._proc(b"glBindRenderbuffer", None, ctypes.c_uint, ctypes.c_uint)
+        self.glRenderbufferStorage = self._proc(b"glRenderbufferStorage", None, ctypes.c_uint, ctypes.c_uint, ctypes.c_int, ctypes.c_int)
+        self.glFramebufferRenderbuffer = self._proc(b"glFramebufferRenderbuffer", None, ctypes.c_uint, ctypes.c_uint, ctypes.c_uint, ctypes.c_uint)
+        self.glBlitFramebuffer = self._proc(b"glBlitFramebuffer", None, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_uint, ctypes.c_uint)
+        self.glViewport = self._proc(b"glViewport", None, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int)
+        self.glClearColor = self._proc(b"glClearColor", None, ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.c_float)
+        self.glClear = self._proc(b"glClear", None, ctypes.c_uint)
+        self._loaded = True
+
+    def allocate(self, width: int, height: int, depth: bool = True, stencil: bool = False) -> int:
+        self._ensure_procs()
+        if self.fbo and self.width == width and self.height == height:
+            return self.fbo
+
+        self.destroy()
+        self.width = max(1, width)
+        self.height = max(1, height)
+
+        fbo_id = ctypes.c_uint(0)
+        self.glGenFramebuffers(1, ctypes.byref(fbo_id))
+        self.fbo = int(fbo_id.value)
+        self.glBindFramebuffer(self.GL_FRAMEBUFFER, self.fbo)
+
+        tex_id = ctypes.c_uint(0)
+        self.glGenTextures(1, ctypes.byref(tex_id))
+        self.color_tex = int(tex_id.value)
+        self.glBindTexture(self.GL_TEXTURE_2D, self.color_tex)
+        self.glTexImage2D(
+            self.GL_TEXTURE_2D, 0, self.GL_RGBA8, self.width, self.height,
+            0, self.GL_RGBA, self.GL_UNSIGNED_BYTE, None
+        )
+        self.glTexParameteri(self.GL_TEXTURE_2D, self.GL_TEXTURE_MIN_FILTER, self.GL_LINEAR)
+        self.glTexParameteri(self.GL_TEXTURE_2D, self.GL_TEXTURE_MAG_FILTER, self.GL_LINEAR)
+        self.glFramebufferTexture2D(
+            self.GL_FRAMEBUFFER, self.GL_COLOR_ATTACHMENT0, self.GL_TEXTURE_2D, self.color_tex, 0
+        )
+
+        if depth or stencil:
+            rbo_id = ctypes.c_uint(0)
+            self.glGenRenderbuffers(1, ctypes.byref(rbo_id))
+            self.rbo = int(rbo_id.value)
+            self.glBindRenderbuffer(self.GL_RENDERBUFFER, self.rbo)
+            internal_fmt = self.GL_DEPTH24_STENCIL8 if stencil else self.GL_DEPTH_COMPONENT24
+            attach = self.GL_DEPTH_STENCIL_ATTACHMENT if stencil else self.GL_DEPTH_ATTACHMENT
+            self.glRenderbufferStorage(self.GL_RENDERBUFFER, internal_fmt, self.width, self.height)
+            self.glFramebufferRenderbuffer(self.GL_FRAMEBUFFER, attach, self.GL_RENDERBUFFER, self.rbo)
+
+        status = self.glCheckFramebufferStatus(self.GL_FRAMEBUFFER)
+        self.glBindFramebuffer(self.GL_FRAMEBUFFER, 0)
+        if status != self.GL_FRAMEBUFFER_COMPLETE:
+            raise RuntimeError(f"OpenGL FBO incomplete (status=0x{status:X})")
+        return self.fbo
+
+    def blit_to_window(
+        self,
+        win_w: int,
+        win_h: int,
+        src_w: int,
+        src_h: int,
+        bottom_left: bool = True,
+        linear: bool = False,
+    ) -> None:
+        if not self.fbo:
+            return
+        self.glBindFramebuffer(self.GL_DRAW_FRAMEBUFFER, 0)
+        self.glViewport(0, 0, win_w, win_h)
+        self.glClearColor(0.0, 0.0, 0.0, 1.0)
+        self.glClear(self.GL_COLOR_BUFFER_BIT)
+
+        self.glBindFramebuffer(self.GL_READ_FRAMEBUFFER, self.fbo)
+        src_y0 = 0 if bottom_left else src_h
+        src_y1 = src_h if bottom_left else 0
+        filt = self.GL_LINEAR if linear else self.GL_NEAREST
+        self.glBlitFramebuffer(
+            0, src_y0, src_w, src_y1,
+            0, 0, win_w, win_h,
+            self.GL_COLOR_BUFFER_BIT, filt,
+        )
+        self.glBindFramebuffer(self.GL_FRAMEBUFFER, 0)
+
+    def destroy(self) -> None:
+        if not self._loaded:
+            return
+        if self.rbo:
+            rbo_id = ctypes.c_uint(self.rbo)
+            self.glDeleteRenderbuffers(1, ctypes.byref(rbo_id))
+            self.rbo = 0
+        if self.color_tex:
+            tex_id = ctypes.c_uint(self.color_tex)
+            self.glDeleteTextures(1, ctypes.byref(tex_id))
+            self.color_tex = 0
+        if self.fbo:
+            fbo_id = ctypes.c_uint(self.fbo)
+            self.glDeleteFramebuffers(1, ctypes.byref(fbo_id))
+            self.fbo = 0
+        self.width = 0
+        self.height = 0
 
 def find_splash_image() -> Path | None:
     
@@ -370,6 +520,8 @@ def run_core(rom_path: str | None = None,
 
     core: LibretroCore | None = LibretroCore(str(resolved_core)) if resolved_core else None
     core_path = str(resolved_core) if resolved_core else None
+    if core is not None:
+        core.hw_proc_resolver = sdl2.SDL_GL_GetProcAddress
 
     #core = LibretroCore(core_path)
 
@@ -387,15 +539,28 @@ def run_core(rom_path: str | None = None,
     # when switching between 320x224 (MD) and 256x192 (SMS)
     sdl2.SDL_SetHint(b"SDL_MOUSE_RELATIVE_SCALING", b"0")
 
+    sdl2.SDL_SetHint(sdl2.SDL_HINT_RENDER_DRIVER, b"opengl")
+    sdl2.SDL_GL_SetAttribute(sdl2.SDL_GL_CONTEXT_MAJOR_VERSION, 3)
+    sdl2.SDL_GL_SetAttribute(sdl2.SDL_GL_CONTEXT_MINOR_VERSION, 3)
+    sdl2.SDL_GL_SetAttribute(
+        sdl2.SDL_GL_CONTEXT_PROFILE_MASK, sdl2.SDL_GL_CONTEXT_PROFILE_COMPATIBILITY
+    )
+
     window = sdl2.SDL_CreateWindow(
         b"VyperDrive - version 0.5",
         sdl2.SDL_WINDOWPOS_CENTERED,
         sdl2.SDL_WINDOWPOS_CENTERED,
         960,
         672,
-        sdl2.SDL_WINDOW_SHOWN | sdl2.SDL_WINDOW_RESIZABLE,
+        sdl2.SDL_WINDOW_SHOWN | sdl2.SDL_WINDOW_RESIZABLE | sdl2.SDL_WINDOW_OPENGL,
     )
     renderer = sdl2.SDL_CreateRenderer(window, -1, sdl2.SDL_RENDERER_ACCELERATED)
+    gl_ctx = sdl2.SDL_GL_GetCurrentContext() or sdl2.SDL_GL_CreateContext(window)
+    core_gl_ctx = sdl2.SDL_GL_CreateContext(window)
+    sdl2.SDL_GL_MakeCurrent(window, gl_ctx)
+    gl_fbo = SDLGLFramebuffer()
+    if core is not None:
+        core.hw_proc_resolver = sdl2.SDL_GL_GetProcAddress
 
     desired_spec = sdl2.SDL_AudioSpec(freq=sample_rate,
                                       aformat=sdl2.AUDIO_S16LSB,
@@ -464,6 +629,15 @@ def run_core(rom_path: str | None = None,
             )
 
         av_info = core.load_rom(target_rom)
+
+        if core.hw_render_enabled:
+            sdl2.SDL_GL_MakeCurrent(window, core_gl_ctx)
+            max_w = max(av_info.geometry.base_width, 320)
+            max_h = max(av_info.geometry.base_height, 240)
+            core.hw_fbo_id = gl_fbo.allocate(max_w, max_h, depth=core.hw_depth, stencil=core.hw_stencil)
+            core.trigger_hw_context_reset()
+            sdl2.SDL_GL_MakeCurrent(window,gl_ctx)
+
         core.load_sram(target_rom.with_suffix(".srm"))
 
         fps = av_info.timing.fps if av_info.timing.fps > 0 else 59.92274
@@ -756,6 +930,7 @@ def run_core(rom_path: str | None = None,
 
              core_path = str(target_core.resolve())
              core = LibretroCore(core_path)
+             core.hw_proc_resolver = sdl2.SDL_GL_GetProcAddress
 
              for k, v in overlay.core_opts.to_libretro_dict().items():
                  core.set_core_option(k, v)
@@ -851,6 +1026,13 @@ def run_core(rom_path: str | None = None,
             is_rewinding = kb_rewind and not is_paused
 
             if not is_paused:
+                if core.hw_render_enabled:
+                    sdl2.SDL_GL_MakeCurrent(window, core_gl_ctx)
+                    if (core.frame_width, core.frame_height) != (gl_fbo.width, gl_fbo.height) and core.frame_width > 0:
+                        core.hw_fbo_id = gl_fbo.allocate(
+                            core.frame_width, core.frame_height, depth=core.hw_depth, stencil=core.hw_stencil
+                        )
+                
                 if is_rewinding:
                     if rewind_buffer and frame % 2 == 0:
                         if core.deserialize_state(rewind_buffer.pop()):
@@ -876,6 +1058,8 @@ def run_core(rom_path: str | None = None,
                         snap = core.serialize_state(compress_level=1)
                         if snap:
                             rewind_buffer.append(snap)
+                if core.hw_render_enabled:
+                    sdl2.SDL_GL_MakeCurrent(window, gl_ctx)
 
             if overlay.video.scanline_alpha != cur_scanline_alpha:
                 cur_scanline_alpha = overlay.video.scanline_alpha
@@ -902,7 +1086,7 @@ def run_core(rom_path: str | None = None,
                     sdl2.SDL_UpdateTexture(
                         texture, None, fg_rgba_base.ctypes.data_as(ctypes.c_void_p), tex_w * 4
                     )
-            else:
+            elif not core.hw_frame_rendered:
                 cur_fmt = get_sdl_pixel_format(core.pixel_format)
                 need_recreate = (
                     (core.frame_width != tex_w)
@@ -930,10 +1114,25 @@ def run_core(rom_path: str | None = None,
                     sdl2.SDL_UpdateTexture(texture, None, core.frame_buffer, core.frame_pitch)
 
 
-            sdl2.SDL_RenderClear(renderer)
-            if is_idle:
-                sdl2.SDL_RenderCopy(renderer, fire_tex, None, None)
-            sdl2.SDL_RenderCopy(renderer, texture, None, None)
+            if not is_idle and core.hw_frame_rendered:
+                sdl2.SDL_GL_MakeCurrent(window, core_gl_ctx)
+                win_w, win_h = ctypes.c_int(0), ctypes.c_int(0)
+                sdl2.SDL_GetWindowSize(window, ctypes.byref(win_w), ctypes.byref(win_h))
+                gl_fbo.blit_to_window(
+                    win_w.value,
+                    win_h.value,
+                    core.frame_width,
+                    core.frame_height,
+                    bottom_left=core.hw_bottom_left_origin,
+                    linear=overlay.video.linear_filter,
+                )
+                sdl2.SDL_GL_MakeCurrent(window, gl_ctx)
+            else:
+                sdl2.SDL_RenderClear(renderer)
+                if is_idle:
+                    sdl2.SDL_RenderCopy(renderer, fire_tex, None, None)
+                sdl2.SDL_RenderCopy(renderer, texture, None, None)
+
             if overlay.video.scanlines:
                 sdl2.SDL_RenderCopy(renderer, scanline_tex, None, None)
 
@@ -977,6 +1176,11 @@ def run_core(rom_path: str | None = None,
         sdl2.SDL_DestroyTexture(fire_tex)
         sdl2.SDL_DestroyTexture(texture)
         sdl2.SDL_DestroyTexture(scanline_tex)
+        if core_gl_ctx:
+            sdl2.SDL_GL_MakeCurrent(window, core_gl_ctx)
+            gl_fbo.destroy()
+            sdl2.SDL_GL_MakeCurrent(window, gl_ctx)
+            sdl2.SDL_GL_DeleteContext(core_gl_ctx)
         sdl2.SDL_DestroyRenderer(renderer)
         sdl2.SDL_DestroyWindow(window)
         sdl2.SDL_Quit()

@@ -216,13 +216,17 @@ TimeoutError: Timed out waiting for EOS Device ID login
 double free or corruption (!prev)
 ➜  vyperdrive git:(main) ✗ 
 
+*** REMEMBER ***
+YOU ARE NOT ON MAIN! 
+YOU ARE ON feat/opengl-hw-renderer branch!!
+
 fix this!
 
-load core options into the Core overlay menu
+****load/populate core options into the Core overlay menu
 
 is there a way to associate cores with their supported ROMs(filetypes)
 
-add a System menu option to shutdown the core and load a core....
-...so we can load froms from different cores...
+
+why is stuff getting saved to vyperdrive>saves>xxxxxx ???!!?!?!?!?!?
 
 find the '[GPGX] Powered off -> returning to idle splash msg and remove GPGX

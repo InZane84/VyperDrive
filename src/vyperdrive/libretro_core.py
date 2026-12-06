@@ -174,6 +174,37 @@ class RetroLogCallback(ctypes.Structure):
     _fields_ = [("log", ctypes.c_void_p)]
 
 
+RETRO_ENVIRONMENT_SET_HW_RENDER = 14
+RETRO_HW_FRAME_BUFFER_VALID = ctypes.c_void_p(-1).value
+
+# enum retro_hw_context_type
+RETRO_HW_CONTEXT_NONE = 0
+RETRO_HW_CONTEXT_OPENGL = 1
+RETRO_HW_CONTEXT_OPENGLES2 = 2
+RETRO_HW_CONTEXT_OPENGL_CORE = 3
+RETRO_HW_CONTEXT_OPENGLES3 = 4
+
+CB_HW_CONTEXT_RESET = ctypes.CFUNCTYPE(None)
+CB_HW_GET_CURRENT_FRAMEBUFFER = ctypes.CFUNCTYPE(ctypes.c_size_t)
+CB_HW_GET_PROC_ADDRESS = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_char_p)
+
+
+class RetroHWRenderCallback(ctypes.Structure):
+    _fields_ = [
+        ("context_type", ctypes.c_int),
+        ("context_reset", CB_HW_CONTEXT_RESET),
+        ("get_current_framebuffer", CB_HW_GET_CURRENT_FRAMEBUFFER),
+        ("get_proc_address", CB_HW_GET_PROC_ADDRESS),
+        ("depth", ctypes.c_bool),
+        ("stencil", ctypes.c_bool),
+        ("bottom_left_origin", ctypes.c_bool),
+        ("version_major", ctypes.c_uint),
+        ("version_minor", ctypes.c_uint),
+        ("cache_context", ctypes.c_bool),
+        ("context_destroy", CB_HW_CONTEXT_RESET),
+        ("debug_context", ctypes.c_bool),
+    ]
+
 class LibretroCore:
     """Generic ctypes frontend host for libretro cores."""
 
@@ -213,6 +244,24 @@ class LibretroCore:
         self.shutdown_requested = False
         self.supports_no_game = False
         self.last_message: str | None = None
+
+        # init the hardware opengl renderer state
+        self.hw_render_enabled = False
+        self.hw_context_type = RETRO_HW_CONTEXT_NONE
+        self.hw_version_major = 3
+        self.hw_version_minor = 3
+        self.hw_depth = True
+        self.hw_stencil = False
+        self.hw_bottom_left_origin = True
+        self.hw_fbo_id: int = 0
+        self.hw_frame_rendered = False
+        self.hw_proc_resolver = None
+        self._hw_context_reset_cb = None
+        self._hw_context_destroy_cb = None
+        self._cb_hw_get_fbo = CB_HW_GET_CURRENT_FRAMEBUFFER(lambda: self.hw_fbo_id)
+        self._cb_hw_get_proc = CB_HW_GET_PROC_ADDRESS(self._on_hw_get_proc_address)
+        self._cb_hw_get_fbo_ptr = ctypes.cast(self._cb_hw_get_fbo, ctypes.c_void_p)
+        self._cb_hw_get_proc_ptr = ctypes.cast(self._cb_hw_get_proc, ctypes.c_void_p)
 
         # Core options (v1 variable storage)
         self.core_options: dict[str, str] = dict(core_options) if core_options else {}
@@ -308,6 +357,21 @@ class LibretroCore:
         self.lib.retro_set_audio_sample_batch(self._cb_audio_batch)
         self.lib.retro_set_input_poll(self._cb_input_poll)
         self.lib.retro_set_input_state(self._cb_input_state)
+
+    # hw opengl renderer helpers
+    def _on_hw_get_proc_address(self, sym: bytes | None) -> int | None:
+        if not sym or self.hw_proc_resolver is None:
+            return None
+        return self.hw_proc_resolver(sym)
+
+    def trigger_hw_context_reset(self) -> None:
+        if self._hw_context_reset_cb:
+            self._hw_context_reset_cb()
+
+    def trigger_hw_context_destroy(self) -> None:
+        if self._hw_context_destroy_cb:
+            self._hw_context_destroy_cb()
+    # ==============================================================================
 
     def _on_log(self, level: int, fmt: bytes | None) -> None:
         if not fmt:
@@ -437,6 +501,32 @@ class LibretroCore:
             self._options_dirty = False
             return True
 
+        # set that hw renderer
+        elif cmd == RETRO_ENVIRONMENT_SET_HW_RENDER:
+            hw = RetroHWRenderCallback.from_address(data)
+            if hw.context_type not in (
+                RETRO_HW_CONTEXT_OPENGL,
+                RETRO_HW_CONTEXT_OPENGL_CORE,
+                RETRO_HW_CONTEXT_OPENGLES2,
+                RETRO_HW_CONTEXT_OPENGLES3,
+            ):
+                return False
+            self.hw_render_enabled = True
+            self.hw_context_type = hw.context_type
+            self.hw_version_major = hw.version_major or 3
+            self.hw_version_minor = hw.version_minor or 3
+            self.hw_depth = bool(hw.depth)
+            self.hw_stencil = bool(hw.stencil)
+            self.hw_bottom_left_origin = bool(hw.bottom_left_origin)
+            self._hw_context_reset_cb = hw.context_reset
+            self._hw_context_destroy_cb = hw.context_destroy
+
+            ptr_sz = ctypes.sizeof(ctypes.c_void_p)
+            # Offsets in RetroHWRenderCallback: get_current_framebuffer is 2nd pointer, get_proc_address is 3rd
+            ctypes.memmove(data + ptr_sz * 2, ctypes.byref(self._cb_hw_get_fbo_ptr), ptr_sz)
+            ctypes.memmove(data + ptr_sz * 3, ctypes.byref(self._cb_hw_get_proc_ptr), ptr_sz)
+            return True
+
         return False
 
     def _on_video_refresh(self, data, width: int, height: int, pitch: int) -> None:
@@ -445,7 +535,13 @@ class LibretroCore:
         self.frame_width = width
         self.frame_height = height
         self.frame_pitch = pitch
-        self.frame_buffer = ctypes.string_at(data, pitch * height)
+        if data == RETRO_HW_FRAME_BUFFER_VALID:
+            self.hw_frame_rendered = True
+            self.frame_buffer = None
+        else:
+            self.hw_frame_rendered = False
+            self.frame_buffer = ctypes.string_at(data, pitch * height)
+        #self.frame_buffer = ctypes.string_at(data, pitch * height)
 
     def _on_audio_sample(self, left: int, right: int) -> None:
         self.audio_buffer.extend(left.to_bytes(2, "little", signed=True))
@@ -518,6 +614,9 @@ class LibretroCore:
             self.audio_buffer.clear()
             self._rom_data = None
             self._rom_buf = None
+            self.hw_render_enabled = False
+            self.hw_frame_rendered = False
+            
 
     def reset(self) -> None:
         if self.game_loaded:
