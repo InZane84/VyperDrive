@@ -367,15 +367,6 @@ def run_core(rom_path: str | None = None,
         cand = Path(core_path).expanduser().resolve()
         if cand.exists():
             resolved_core = cand
-    else:
-        for fallback in (
-            # read in the provided 'core_path' dir provided by the user
-            Path.home() / "emu" / "libretro_cores" / "RetroArch-Linux-x86_64" / "cores" / "genesis_plus_gx_libretro.so",
-            Path("/usr/lib/libretro/genesis_plus_gx_libretro.so"),
-        ):
-            if fallback.exists():
-                resolved_core = fallback
-                break
 
     core: LibretroCore | None = LibretroCore(str(resolved_core)) if resolved_core else None
     core_path = str(resolved_core) if resolved_core else None
@@ -443,6 +434,7 @@ def run_core(rom_path: str | None = None,
     def sync_overlay_hw() -> None:
         if core is None:
             overlay.set_hardware_context({"wram" : None, "sram" : None})
+            return
         overlay.set_hardware_context(
             {
                 "wram": core.get_memory_view(RETRO_MEMORY_SYSTEM_RAM),
@@ -462,14 +454,14 @@ def run_core(rom_path: str | None = None,
 
         # BlastEm's libretro wrapper has broken retro_unload_game/retro_deinit cleanup (jumps to 0x0).
         # Replacing the process cleanly on ROM swap gives BlastEm a fresh JIT state in ~100ms.
-        '''if core.game_loaded and "blastem" in str(core_path).lower():
+        if core.game_loaded and "blastem" in str(core_path).lower():
             net_host.stop()
             overlay.shutdown()
             sdl2.SDL_Quit()
             os.execv(
                 sys.executable,
-                [sys.executable, "-m", "vyperdrive.run_gpgx", str(target_rom), str(core_path)],
-            )'''
+                [sys.executable, "-m", "vyperdrive.frontend", str(target_rom), str(core_path)],
+            )
 
         av_info = core.load_rom(target_rom)
         core.load_sram(target_rom.with_suffix(".srm"))
@@ -577,26 +569,11 @@ def run_core(rom_path: str | None = None,
         boot_rom(current_rom)
         #overlay.visible = False
 
+    pending_core_path: Path | None = None
+
     def handle_load_core(new_core_path: Path) -> None:
-        nonlocal core, core_path
-        if core is not None:
-            if current_rom is not None and core.game_loaded:
-                handle_power_off()
-            core.close()
-            core = None
-
-        core_path = str(new_core_path.resolve())
-        core = LibretroCore(core_path)
-
-        for k, v in overlay.core_opts.to_libretro_dict().items():
-            core.set_core_option(k, v)
-
-        overlay.set_core_input_descriptors(core.core_name, core.input_descriptors, port=0)
-        if core.valid_extensions:
-            overlay.set_valid_extensions(core.valid_extensions)
-
-        sync_overlay_hw()
-        print(f"[CORE] Loaded {core.core_name} ({new_core_path.name})")
+        nonlocal pending_core_path
+        pending_core_path = new_core_path
 
     def handle_quit() -> None:
         
@@ -767,6 +744,28 @@ def run_core(rom_path: str | None = None,
     try:
         while running and not (core is not None and core.shutdown_requested):
             frame_start = time.perf_counter()
+
+            if pending_core_path is not None:
+             target_core = pending_core_path
+             pending_core_path = None
+             if core is not None:
+                 if current_rom is not None and core.game_loaded:
+                     handle_power_off()
+                 core.close()
+                 core = None
+
+             core_path = str(target_core.resolve())
+             core = LibretroCore(core_path)
+
+             for k, v in overlay.core_opts.to_libretro_dict().items():
+                 core.set_core_option(k, v)
+
+             overlay.set_core_input_descriptors(core.core_name, core.input_descriptors, port=0)
+             if core.valid_extensions:
+                 overlay.set_valid_extensions(core.valid_extensions)
+
+             sync_overlay_hw()
+             print(f"[CORE] Loaded {core.core_name} ({target_core.name})")
 
             while sdl2.SDL_PollEvent(ctypes.byref(event)) != 0:
                 if event.type == sdl2.SDL_QUIT:
@@ -987,9 +986,10 @@ def run_core(rom_path: str | None = None,
 
 def main() -> None:
     rom_arg = sys.argv[1] if len(sys.argv) > 1 and not sys.argv[1].startswith("--") else None
-    core_arg = sys.argv[2] if len(sys.argv) > 2 else "/usr/lib/libretro/genesis_plus_gx_libretro.so"
+    core_arg = sys.argv[2] if len(sys.argv) > 2 else None
     run_core(rom_arg, core_arg)
 
 
 if __name__ == "__main__":
-    run_core(rom_arg, core_arg)
+    main()
+    #run_core(rom_arg, core_arg)

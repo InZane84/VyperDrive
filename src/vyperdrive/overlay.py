@@ -616,7 +616,13 @@ class VyperOverlay:
             state_color = (1.0, 0.78, 0.25, 1.0) if self.paused else (0.45, 0.95, 0.6, 1.0)
             imgui.text_colored(state_color, f"[{state_tag}]")
             imgui.same_line()
-            imgui.text(f"  {current_rom_name}")
+
+            core_label = (
+                self.core_name
+                if (self.core_name and self.core_name != "default")
+                else "No CORE loaded"
+            )
+            imgui.text(f"  {core_label}")
 
             right_txt = f"Slot {self.state_slot} (.ss{self.state_slot})  |  {fps:.1f} FPS"
             text_w = imgui.calc_text_size(right_txt).x

@@ -44,8 +44,7 @@ RETRO_ENVIRONMENT_SET_GEOMETRY = 37
 RETRO_ENVIRONMENT_GET_CORE_OPTIONS_VERSION = 52
 RETRO_ENVIRONMENT_SET_CORE_OPTIONS = 53
 RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2 = 67
-RETRO_ENVIRONMENT_GET_SAVESTATE_CONTEXT = 65
-RETRO_SAVESTATE_CONTEXT_NORMAL = 0
+
 
 
 # Pixel formats
@@ -194,6 +193,10 @@ class LibretroCore:
         self._sys_dir_bytes = self.system_dir.encode("utf-8")
         self._save_dir_bytes = self.save_dir.encode("utf-8")
 
+        self._sys_dir_cstr = ctypes.c_char_p(self._sys_dir_bytes)
+        self._save_dir_cstr = ctypes.c_char_p(self._save_dir_bytes)
+       
+
         # Video / Audio state
         self.pixel_format = RETRO_PIXEL_FORMAT_RGB565
         self.rotation = 0
@@ -330,59 +333,53 @@ class LibretroCore:
 
 
         if cmd == RETRO_ENVIRONMENT_SET_ROTATION:
-            self.rotation = ctypes.cast(data, ctypes.POINTER(ctypes.c_uint)).contents.value
+            self.rotation = ctypes.c_uint.from_address(data).value
             return True
 
         elif cmd == RETRO_ENVIRONMENT_SET_PIXEL_FORMAT:
-            fmt = ctypes.cast(data, ctypes.POINTER(ctypes.c_int)).contents.value
-            self.pixel_format = fmt
+            self.pixel_format = ctypes.c_int.from_address(data).value
             return True
 
         elif cmd == RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY:
-            ptr = ctypes.cast(data, ctypes.POINTER(ctypes.c_char_p))
-            ptr.contents.value = self._sys_dir_bytes
+            ctypes.c_void_p.from_address(data).value = ctypes.cast(
+                self._sys_dir_cstr, ctypes.c_void_p
+            ).value
             return True
 
         elif cmd == RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY:
-            ptr = ctypes.cast(data, ctypes.POINTER(ctypes.c_char_p))
-            ptr.contents.value = self._save_dir_bytes
+            ctypes.c_void_p.from_address(data).value = ctypes.cast(
+                self._save_dir_cstr, ctypes.c_void_p
+            ).value
             return True
 
-        elif cmd == RETRO_ENVIRONMENT_GET_SAVESTATE_CONTEXT:
-            ptr = ctypes.cast(data, ctypes.POINTER(ctypes.c_int))
-            ptr.contents.value = RETRO_SAVESTATE_CONTEXT_NORMAL
-            return True
 
         elif cmd == RETRO_ENVIRONMENT_GET_CAN_DUPE:
-            ptr = ctypes.cast(data, ctypes.POINTER(ctypes.c_bool))
-            ptr.contents.value = True
+            ctypes.c_bool.from_address(data).value = True
             return True
 
         elif cmd == RETRO_ENVIRONMENT_GET_OVERSCAN:
-            ptr = ctypes.cast(data, ctypes.POINTER(ctypes.c_bool))
-            ptr.contents.value = False
+            ctypes.c_bool.from_address(data).value = False
             return True
 
-        elif cmd == RETRO_ENVIRONMENT_GET_LOG_INTERFACE:
-            cb = ctypes.cast(data, ctypes.POINTER(RetroLogCallback)).contents
-            cb.log = ctypes.cast(self._cb_log, ctypes.c_void_p).value
-            return True
+        #'''elif cmd == RETRO_ENVIRONMENT_GET_LOG_INTERFACE:
+        #    ctypes.c_void_p.from_address(data).value = ctypes.cast(
+        #        self._cb_log, ctypes.c_void_p
+        #    ).value
+        #    return True'''
 
         elif cmd == RETRO_ENVIRONMENT_SET_MESSAGE:
-            msg = ctypes.cast(data, ctypes.POINTER(RetroMessage)).contents
+            msg = RetroMessage.from_address(data)
             if msg.msg:
                 self.last_message = msg.msg.decode("utf-8", errors="replace")
                 logger.info("[%s OSD] %s", self.core_name, self.last_message)
             return True
 
         elif cmd == RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME:
-            self.supports_no_game = ctypes.cast(
-                data, ctypes.POINTER(ctypes.c_bool)
-            ).contents.value
+            self.supports_no_game = ctypes.c_bool.from_address(data).value
             return True
 
         elif cmd == RETRO_ENVIRONMENT_SET_GEOMETRY:
-            geom = ctypes.cast(data, ctypes.POINTER(RetroGameGeometry)).contents
+            geom = RetroGameGeometry.from_address(data)
             self.frame_width = geom.base_width
             self.frame_height = geom.base_height
             return True
@@ -399,13 +396,10 @@ class LibretroCore:
             return True
 
         elif cmd == RETRO_ENVIRONMENT_GET_CORE_OPTIONS_VERSION:
-            # Return 0 so cores fall back to v1 SET_VARIABLES / GET_VARIABLE
-            ptr = ctypes.cast(data, ctypes.POINTER(ctypes.c_uint))
-            ptr.contents.value = 0
+            ctypes.c_uint.from_address(data).value = 0
             return True
 
         elif cmd == RETRO_ENVIRONMENT_SET_VARIABLES:
-            # Parse null-terminated array of RetroVariable ("Description; val1|val2")
             vars_ptr = ctypes.cast(data, ctypes.POINTER(RetroVariable))
             idx = 0
             while vars_ptr[idx].key:
@@ -424,19 +418,22 @@ class LibretroCore:
             return True
 
         elif cmd == RETRO_ENVIRONMENT_GET_VARIABLE:
-            var = ctypes.cast(data, ctypes.POINTER(RetroVariable)).contents
+            var = RetroVariable.from_address(data)
             if var.key:
                 key_str = var.key.decode("utf-8")
                 if key_str in self.core_options:
                     encoded = self.core_options[key_str].encode("utf-8")
-                    self._var_val_bufs[key_str] = encoded
-                    var.value = encoded
+                    cstr = ctypes.c_char_p(encoded)
+                    self._var_val_bufs[key_str] = (encoded, cstr)
+                    ptr_size = ctypes.sizeof(ctypes.c_void_p)
+                    ctypes.c_void_p.from_address(data + ptr_size).value = ctypes.cast(
+                        cstr, ctypes.c_void_p
+                    ).value
                     return True
             return False
 
         elif cmd == RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE:
-            ptr = ctypes.cast(data, ctypes.POINTER(ctypes.c_bool))
-            ptr.contents.value = self._options_dirty
+            ctypes.c_bool.from_address(data).value = self._options_dirty
             self._options_dirty = False
             return True
 
