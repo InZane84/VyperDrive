@@ -400,6 +400,12 @@ class SDLGLFramebuffer:
         self.glViewport = self._proc(b"glViewport", None, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int)
         self.glClearColor = self._proc(b"glClearColor", None, ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.c_float)
         self.glClear = self._proc(b"glClear", None, ctypes.c_uint)
+        self.glViewport = self._proc(b"glViewport", None, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int)
+        self.glClearColor = self._proc(b"glClearColor", None, ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.c_float)
+        self.glClear = self._proc(b"glClear", None, ctypes.c_uint)
+        self.glDisable = self._proc(b"glDisable", None, ctypes.c_uint)
+        self._loaded = True
+
         self._loaded = True
 
     def allocate(self, width: int, height: int, depth: bool = True, stencil: bool = False) -> int:
@@ -457,6 +463,7 @@ class SDLGLFramebuffer:
     ) -> None:
         if not self.fbo:
             return
+        self.glDisable(0x0C11)  # GL_SCISSOR_TEST — prevent SDL2/ImGui clip rect from masking the blit!
         self.glBindFramebuffer(self.GL_DRAW_FRAMEBUFFER, 0)
         self.glViewport(0, 0, win_w, win_h)
         self.glClearColor(0.0, 0.0, 0.0, 1.0)
@@ -639,6 +646,25 @@ def run_core(rom_path: str | None = None,
                 [sys.executable, "-m", "vyperdrive.frontend", str(target_rom), str(core_path)],
             )
 
+        # cleanly cylce core & gl context when hot-swapping n64/hw-redered cores..
+        if core.game_loaded and (
+            core.hw_render_enabled
+            or any(k in str(core_path).lower() for k in ("mupen", "parallel", "flycast", "pcsx2"))
+        ):
+            if core.hw_render_enabled:
+                sdl2.SDL_GL_MakeCurrent(window, core_gl_ctx)
+                core.trigger_hw_context_destroy()
+            core.unload_rom()
+            sdl2.SDL_GL_MakeCurrent(window, gl_ctx)
+            core.close()
+
+            core = LibretroCore(str(core_path))
+            core.hw_proc_resolver = sdl2.SDL_GL_GetProcAddress
+            for k, v in overlay.core_opts.to_libretro_dict().items():
+                core.set_core_option(k, v)
+            for k, v in overlay.dynamic_core_options.items():
+                core.set_core_option(k, v)
+
         av_info = core.load_rom(target_rom)
         overlay.set_core_options_schema(core.core_options, core.option_choices, core.option_labels)
 
@@ -692,7 +718,10 @@ def run_core(rom_path: str | None = None,
         # sdl2.SDL_RenderSetLogicalSize(renderer, tex_w, logical_h)
         # ===========================================================
         # the fix:
-        apply_logical_aspect(av_info.geometry.aspect_ratio, tex_h)
+        if core.hw_render_enabled:
+            sdl2.SDL_RenderSetLogicalSize(renderer, 0, 0)
+        else:
+            apply_logical_aspect(av_info.geometry.aspect_ratio, tex_h)
         
         
         sync_overlay_hw()
