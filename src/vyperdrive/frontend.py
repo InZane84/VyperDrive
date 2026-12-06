@@ -564,7 +564,7 @@ def run_core(rom_path: str | None = None,
 
     desired_spec = sdl2.SDL_AudioSpec(freq=sample_rate,
                                       aformat=sdl2.AUDIO_S16LSB,
-                                      channels=2,samples=1024)
+                                      channels=2,samples=512)
     obtained_spec = sdl2.SDL_AudioSpec(0, 0, 0, 0)
     
     audio_dev = sdl2.SDL_OpenAudioDevice(None, 0, desired_spec, obtained_spec, 0)
@@ -575,12 +575,13 @@ def run_core(rom_path: str | None = None,
         rate = obtained_spec.freq if obtained_spec.freq > 0 else sample_rate
         bytes_per_sec = rate * 2 * 2
         
-        return int(bytes_per_sec * (3.0 / max(30.0, target_fps)))
+        return int(bytes_per_sec * (5.0 / max(30.0, target_fps)))
 
     max_queued_bytes = calc_audio_limits(fps)
 
-    net_host = NetplayHost(bind_ip="0.0.0.0", port=27015, sample_rate=sample_rate)
-    net_host.start()
+    # turn this off for now. needs work
+    #net_host = NetplayHost(bind_ip="0.0.0.0", port=27015, sample_rate=sample_rate)
+    #net_host.start()
 
 
     tex_w, tex_h = 320, 224
@@ -608,7 +609,7 @@ def run_core(rom_path: str | None = None,
         )
 
     def boot_rom(target_rom: Path) -> None:
-        nonlocal core, sample_rate, max_queued_bytes, tex_w, tex_h, tex_fmt, texture, scanline_tex, audio_dev, obtained_spec
+        nonlocal core, fps, sample_rate, max_queued_bytes, tex_w, tex_h, tex_fmt, texture, scanline_tex, audio_dev, obtained_spec
         if core is None:
             print("[CORE] No libretro core loaded. Select one under Core -> Load Core (.so).")
             return
@@ -620,7 +621,7 @@ def run_core(rom_path: str | None = None,
         # BlastEm's libretro wrapper has broken retro_unload_game/retro_deinit cleanup (jumps to 0x0).
         # Replacing the process cleanly on ROM swap gives BlastEm a fresh JIT state in ~100ms.
         if core.game_loaded and "blastem" in str(core_path).lower():
-            net_host.stop()
+            #net_host.stop()
             overlay.shutdown()
             sdl2.SDL_Quit()
             os.execv(
@@ -644,12 +645,12 @@ def run_core(rom_path: str | None = None,
 
         fps = av_info.timing.fps if av_info.timing.fps > 0 else 59.92274
         sample_rate = int(av_info.timing.sample_rate) if av_info.timing.sample_rate > 0 else 48000
-        net_host.sample_rate = sample_rate
+        #net_host.sample_rate = sample_rate
 
         if audio_dev > 0 and obtained_spec.freq != sample_rate:
             sdl2.SDL_CloseAudioDevice(audio_dev)
             new_spec = sdl2.SDL_AudioSpec(
-                freq=sample_rate, aformat=sdl2.AUDIO_S16LSB, channels=2, samples=1024
+                freq=sample_rate, aformat=sdl2.AUDIO_S16LSB, channels=2, samples=512
             )
             audio_dev = sdl2.SDL_OpenAudioDevice(None, 0, new_spec, obtained_spec, 0)
             if audio_dev > 0:
@@ -730,7 +731,7 @@ def run_core(rom_path: str | None = None,
 
         current_rom = None
         rewind_buffer.clear()
-        overlay.paused = False
+        overlay.paused = True
 
         if audio_dev > 0:
             sdl2.SDL_ClearQueuedAudio(audio_dev)
@@ -824,7 +825,7 @@ def run_core(rom_path: str | None = None,
         on_save_state=handle_save_state,
         on_load_state=handle_load_state,
         on_core_option_changed=lambda k, v: core.set_core_option(k, v) if core is not None else None,
-        net_host=net_host,
+        #net_host=net_host,
     )
     if core is not None:
         if core.valid_extensions:
@@ -1056,25 +1057,28 @@ def run_core(rom_path: str | None = None,
                             core.step_frame()
                 else:
                     apply_retro_bits(core, p1_retro_bits, port=0)
-                    apply_retro_bits(core, net_host.get_p2_input() or 0, port=1)
+                    
+                    # no need since nethost is disabled atm
+                    #apply_retro_bits(core, net_host.get_p2_input() or 0, port=1)
+                    
                     core.step_frame()
 
                     # Stream framebuffer + PCM audio to connected Guest Client
-                    if net_host.client_addr is not None and core.frame_buffer:
-                        pcm_bytes = bytes(core.audio_buffer) if core.audio_buffer else b""
-                        net_host.push_raw_frame(
-                            core.frame_buffer,
-                            core.frame_width,
-                            core.frame_height,
-                            core.frame_pitch,
-                            core.pixel_format == RETRO_PIXEL_FORMAT_XRGB8888,
-                            pcm_bytes,
-                        )
+                    #if net_host.client_addr is not None and core.frame_buffer:
+                        #pcm_bytes = bytes(core.audio_buffer) if core.audio_buffer else b""
+                        #net_host.push_raw_frame(
+                            #core.frame_buffer,
+                            #core.frame_width,
+                            #core.frame_height,
+                            #core.frame_pitch,
+                            #core.pixel_format == RETRO_PIXEL_FORMAT_XRGB8888,
+                            #pcm_bytes,
+                        #)
 
-                    if net_host.client_addr is None and frame % 30 == 0:
-                        snap = core.serialize_state(compress_level=1)
-                        if snap:
-                            rewind_buffer.append(snap)
+                    #if net_host.client_addr is None and frame % 30 == 0:
+                        #snap = core.serialize_state(compress_level=1)
+                        #if snap:
+                            #rewind_buffer.append(snap)
                 if core.hw_render_enabled:
                     sdl2.SDL_GL_MakeCurrent(window, gl_ctx)
 
@@ -1182,7 +1186,7 @@ def run_core(rom_path: str | None = None,
                     core.save_sram(current_rom.with_suffix(".srm"))
 
     finally:
-        net_host.stop()
+        #net_host.stop()
         if current_rom is not None and core.game_loaded:
             core.save_sram(current_rom.with_suffix(".srm"))
 

@@ -74,6 +74,17 @@ RETRO_DEVICE_ID_JOYPAD_X = 9
 RETRO_DEVICE_ID_JOYPAD_L = 10
 RETRO_DEVICE_ID_JOYPAD_R = 11
 
+RETRO_DEVICE_ID_JOYPAD_L2 = 12
+RETRO_DEVICE_ID_JOYPAD_R2 = 13
+RETRO_DEVICE_ID_JOYPAD_L3 = 14
+RETRO_DEVICE_ID_JOYPAD_R3 = 15
+
+RETRO_DEVICE_INDEX_ANALOG_LEFT = 0
+RETRO_DEVICE_INDEX_ANALOG_RIGHT = 1
+RETRO_DEVICE_ID_ANALOG_X = 0
+RETRO_DEVICE_ID_ANALOG_Y = 1
+
+
 # Memory regions
 RETRO_MEMORY_SAVE_RAM = 0
 RETRO_MEMORY_RTC = 1
@@ -246,6 +257,7 @@ class LibretroCore:
 
         # Input & Core state
         self.buttons: dict[tuple[int, int], int] = {}
+        self.analogs: dict[tuple[int, int, int], int] = {}
         self.input_descriptors: dict[tuple[int, int], str] = {}
         self.game_loaded = False
         self.shutdown_requested = False
@@ -330,6 +342,13 @@ class LibretroCore:
         self.lib.retro_load_game.argtypes = [ctypes.POINTER(RetroGameInfo)]
         self.lib.retro_load_game.restype = ctypes.c_bool
         self.lib.retro_unload_game.restype = None
+
+        self.lib.retro_load_game.argtypes = [ctypes.POINTER(RetroGameInfo)]
+        self.lib.retro_load_game.restype = ctypes.c_bool
+        self.lib.retro_unload_game.restype = None
+
+        self.lib.retro_set_controller_port_device.argtypes = [ctypes.c_uint, ctypes.c_uint]
+        self.lib.retro_set_controller_port_device.restype = None
 
         self.lib.retro_serialize_size.restype = ctypes.c_size_t
         self.lib.retro_serialize.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
@@ -570,6 +589,8 @@ class LibretroCore:
     def _on_input_state(self, port: int, device: int, index: int, button_id: int) -> int:
         if device == RETRO_DEVICE_JOYPAD:
             return self.buttons.get((port, button_id), 0)
+        if device == RETRO_DEVICE_ANALOG:
+            return self.analogs.get((port, index, button_id), 0)
         return 0
 
     # --- Public Lifecycle & Runtime API ---
@@ -613,6 +634,7 @@ class LibretroCore:
 
         self.game_loaded = True
         self.shutdown_requested = False
+        self.set_controller_port_device(0, RETRO_DEVICE_JOYPAD)
         av_info = RetroSystemAVInfo()
         self.lib.retro_get_system_av_info(ctypes.byref(av_info))
         self.frame_width = av_info.geometry.base_width
@@ -641,6 +663,14 @@ class LibretroCore:
 
     def set_button(self, port: int, button_id: int, pressed: bool) -> None:
         self.buttons[(port, button_id)] = 1 if pressed else 0
+
+    def set_analog(self, port: int, index: int, axis_id: int, value: int) -> None:
+        # Libretro expects signed 16-bit [-32767, 32767]
+        self.analogs[(port, index, axis_id)] = max(-32767, min(32767, int(value)))
+
+    def set_controller_port_device(self, port: int, device: int) -> None:
+        if hasattr(self.lib, "retro_set_controller_port_device"):
+            self.lib.retro_set_controller_port_device(port, device)
 
     def step_frame(self) -> None:
         if not self.game_loaded:

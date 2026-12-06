@@ -39,8 +39,12 @@ from .libretro_core import (
     RETRO_DEVICE_ID_JOYPAD_B,
     RETRO_DEVICE_ID_JOYPAD_DOWN,
     RETRO_DEVICE_ID_JOYPAD_L,
+    RETRO_DEVICE_ID_JOYPAD_L2,
+    RETRO_DEVICE_ID_JOYPAD_L3,
     RETRO_DEVICE_ID_JOYPAD_LEFT,
     RETRO_DEVICE_ID_JOYPAD_R,
+    RETRO_DEVICE_ID_JOYPAD_R2,
+    RETRO_DEVICE_ID_JOYPAD_R3,
     RETRO_DEVICE_ID_JOYPAD_RIGHT,
     RETRO_DEVICE_ID_JOYPAD_SELECT,
     RETRO_DEVICE_ID_JOYPAD_START,
@@ -48,6 +52,9 @@ from .libretro_core import (
     RETRO_DEVICE_ID_JOYPAD_X,
     RETRO_DEVICE_ID_JOYPAD_Y,
 )
+
+PAD_AXIS_L2 = -100
+PAD_AXIS_R2 = -101
 
 # ImDrawVert memory layout (20 bytes): float x, float y, float u, float v, uint32 col
 _IMGUI_VERT_DTYPE = np.dtype(
@@ -99,6 +106,10 @@ DEFAULT_RETROPAD_ORDER: list[int] = [
     RETRO_DEVICE_ID_JOYPAD_X,
     RETRO_DEVICE_ID_JOYPAD_L,
     RETRO_DEVICE_ID_JOYPAD_R,
+    RETRO_DEVICE_ID_JOYPAD_L2,
+    RETRO_DEVICE_ID_JOYPAD_R2,
+    RETRO_DEVICE_ID_JOYPAD_L3,
+    RETRO_DEVICE_ID_JOYPAD_R3,
     RETRO_DEVICE_ID_JOYPAD_SELECT,
     RETRO_DEVICE_ID_JOYPAD_START,
 ]
@@ -119,6 +130,9 @@ _PAD_BTN_NAMES: dict[int, str] = {
     sdl2.SDL_CONTROLLER_BUTTON_DPAD_DOWN: "D-Pad Down",
     sdl2.SDL_CONTROLLER_BUTTON_DPAD_LEFT: "D-Pad Left",
     sdl2.SDL_CONTROLLER_BUTTON_DPAD_RIGHT: "D-Pad Right",
+    PAD_AXIS_L2: "L2 Trigger",
+    PAD_AXIS_R2: "R2 Trigger",
+
 }
 
 
@@ -206,6 +220,10 @@ class ControlBindings:
             RETRO_DEVICE_ID_JOYPAD_X: sdl2.SDL_CONTROLLER_BUTTON_Y,        # Triangle -> RetroPad X / Neo Geo D / Genesis Y
             RETRO_DEVICE_ID_JOYPAD_L: sdl2.SDL_CONTROLLER_BUTTON_LEFTSHOULDER,
             RETRO_DEVICE_ID_JOYPAD_R: sdl2.SDL_CONTROLLER_BUTTON_RIGHTSHOULDER,
+            RETRO_DEVICE_ID_JOYPAD_L2: PAD_AXIS_L2,
+            RETRO_DEVICE_ID_JOYPAD_R2: PAD_AXIS_R2,
+            RETRO_DEVICE_ID_JOYPAD_L3: sdl2.SDL_CONTROLLER_BUTTON_LEFTSTICK,
+            RETRO_DEVICE_ID_JOYPAD_R3: sdl2.SDL_CONTROLLER_BUTTON_RIGHTSTICK,
             RETRO_DEVICE_ID_JOYPAD_SELECT: sdl2.SDL_CONTROLLER_BUTTON_BACK,  # Share -> Select / Coin
             RETRO_DEVICE_ID_JOYPAD_START: sdl2.SDL_CONTROLLER_BUTTON_START,  # Options -> Start
         }
@@ -223,6 +241,10 @@ class ControlBindings:
             RETRO_DEVICE_ID_JOYPAD_L: sdl2.SDLK_a,
             RETRO_DEVICE_ID_JOYPAD_X: sdl2.SDLK_s,
             RETRO_DEVICE_ID_JOYPAD_R: sdl2.SDLK_d,
+            RETRO_DEVICE_ID_JOYPAD_L2: sdl2.SDLK_q,
+            RETRO_DEVICE_ID_JOYPAD_R2: sdl2.SDLK_e,
+            RETRO_DEVICE_ID_JOYPAD_L3: sdl2.SDLK_1,
+            RETRO_DEVICE_ID_JOYPAD_R3: sdl2.SDLK_2,
             RETRO_DEVICE_ID_JOYPAD_SELECT: sdl2.SDLK_RSHIFT,
             RETRO_DEVICE_ID_JOYPAD_START: sdl2.SDLK_RETURN,
         }
@@ -757,15 +779,27 @@ class VyperOverlay:
                 self.listening_for = None
                 return True
 
-            if mode == "pad" and event.type == sdl2.SDL_CONTROLLERBUTTONDOWN:
-                btn = int(event.cbutton.button)
-                for r_id, b in list(self.bindings.pad_for_retro.items()):
-                    if b == btn and r_id != retro_id:
-                        del self.bindings.pad_for_retro[r_id]
-                self.bindings.pad_for_retro[retro_id] = btn
-                self.bindings.save(self._bindings_path_for(self.core_name))
-                self.listening_for = None
-                return True
+            if mode == "pad":
+                btn: int | None = None
+                if event.type == sdl2.SDL_CONTROLLERBUTTONDOWN:
+                    btn = int(event.cbutton.button)
+                elif (
+                    event.type == sdl2.SDL_CONTROLLERAXISMOTION
+                    and event.caxis.value > 16000
+                ):
+                    if event.caxis.axis == sdl2.SDL_CONTROLLER_AXIS_TRIGGERLEFT:
+                        btn = PAD_AXIS_L2
+                    elif event.caxis.axis == sdl2.SDL_CONTROLLER_AXIS_TRIGGERRIGHT:
+                        btn = PAD_AXIS_R2
+
+                if btn is not None:
+                    for r_id, b in list(self.bindings.pad_for_retro.items()):
+                        if b == btn and r_id != retro_id:
+                            del self.bindings.pad_for_retro[r_id]
+                    self.bindings.pad_for_retro[retro_id] = btn
+                    self.bindings.save(self._bindings_path_for(self.core_name))
+                    self.listening_for = None
+                    return True
 
             if mode == "key" and event.type == sdl2.SDL_KEYDOWN:
                 sym = int(event.key.keysym.sym)
@@ -840,7 +874,7 @@ class VyperOverlay:
                 imgui.separator()
                 if imgui.menu_item("Hard Reset", "", False, True)[0]:
                     self.on_reset()
-                    self.visible = False
+                    self.visible = True
                 if imgui.menu_item("Power Off", "", False, current_rom_name != "No ROM Loaded")[0]:
                     if self.on_power_off is not None:
                         self.on_power_off()
