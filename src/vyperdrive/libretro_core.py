@@ -39,6 +39,7 @@ RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE = 17
 RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME = 18
 RETRO_ENVIRONMENT_GET_LOG_INTERFACE = 27
 RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY = 31
+RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO = 32
 RETRO_ENVIRONMENT_SET_CONTROLLER_INFO = 35
 RETRO_ENVIRONMENT_SET_GEOMETRY = 37
 RETRO_ENVIRONMENT_GET_CORE_OPTIONS_VERSION = 52
@@ -252,6 +253,7 @@ class LibretroCore:
         self.frame_width = 320
         self.frame_height = 224
         self.frame_pitch = 640
+        self.aspect_ratio : float = 0.0
         self.frame_buffer: bytes | None = None
         self.audio_buffer = bytearray()
 
@@ -476,6 +478,15 @@ class LibretroCore:
             geom = RetroGameGeometry.from_address(data)
             self.frame_width = geom.base_width
             self.frame_height = geom.base_height
+            if geom.aspect_ratio > 0.0:
+                self.aspect_ratio = float(geom.aspect_ratio)
+            return True
+        elif cmd == RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO:
+            av = RetroSystemAVInfo.from_address(data)
+            self.frame_width = av.geometry.base_width
+            self.frame_height = av.geometry.base_height
+            if av.geometry.aspect_ratio > 0.0:
+                self.aspect_ratio = float(av.geometry.aspect_ratio)
             return True
         elif cmd == RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS:
             self.input_descriptors.clear()
@@ -621,6 +632,7 @@ class LibretroCore:
         self.lib.retro_get_system_av_info(ctypes.byref(av_info))
         self.frame_width = av_info.geometry.base_width
         self.frame_height = av_info.geometry.base_height
+        self.aspect_ratio = float(av_info.geometry.aspect_ratio)
         return av_info
 
     def unload_rom(self) -> None:

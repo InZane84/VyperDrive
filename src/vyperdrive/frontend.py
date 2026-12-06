@@ -608,6 +608,12 @@ def run_core(rom_path: str | None = None,
             }
         )
 
+    def apply_logical_aspect(aspect: float, height: int) -> None:
+        base_h = height // 2 if height > 240 else height
+        target_aspect = aspect if aspect > 0.0 else (4.0 / 3.0)
+        logical_w = max(1, int(round(base_h * target_aspect)))
+        sdl2.SDL_RenderSetLogicalSize(renderer, logical_w, base_h)
+
     def boot_rom(target_rom: Path) -> None:
         nonlocal core, fps, sample_rate, max_queued_bytes, tex_w, tex_h, tex_fmt, texture, scanline_tex, audio_dev, obtained_spec
         if core is None:
@@ -677,8 +683,14 @@ def run_core(rom_path: str | None = None,
             opacity=overlay.video.scanline_alpha,
         )
 
-        logical_h = tex_h // 2 if tex_h > 240 else tex_h
-        sdl2.SDL_RenderSetLogicalSize(renderer, tex_w, logical_h)
+        # ntsc filter applies super wide aspect ratio
+        # logical_h = tex_h // 2 if tex_h > 240 else tex_h
+        # sdl2.SDL_RenderSetLogicalSize(renderer, tex_w, logical_h)
+        # ===========================================================
+        # the fix:
+        apply_logical_aspect(av_info.geometry.aspect_ratio, tex_h)
+        
+        
         sync_overlay_hw()
         core_label = getattr(core, "core_name", Path(core_path).stem)
         overlay.set_core_input_descriptors(core_label, core.input_descriptors, port=0)
@@ -1128,8 +1140,10 @@ def run_core(rom_path: str | None = None,
                     scanline_tex = build_scanline_texture(
                         renderer, tex_h, opacity=cur_scanline_alpha
                     )
-                    logical_h = tex_h // 2 if tex_h > 240 else tex_h
-                    sdl2.SDL_RenderSetLogicalSize(renderer, tex_w, logical_h)
+                    #logical_h = tex_h // 2 if tex_h > 240 else tex_h
+                    #sdl2.SDL_RenderSetLogicalSize(renderer, tex_w, logical_h)
+                    aspect = getattr(core, "aspect_ration", 0.0)
+                    apply_logical_aspect(aspect, tex_h)
 
                 if core.frame_buffer:
                     sdl2.SDL_UpdateTexture(texture, None, core.frame_buffer, core.frame_pitch)
