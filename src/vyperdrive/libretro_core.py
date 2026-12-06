@@ -192,7 +192,7 @@ CB_HW_GET_PROC_ADDRESS = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_char_p)
 class RetroHWRenderCallback(ctypes.Structure):
     _fields_ = [
         ("context_type", ctypes.c_int),
-        ("context_reset", CB_HW_CONTEXT_RESET),
+        ("context_reset", ctypes.c_void_p),
         ("get_current_framebuffer", CB_HW_GET_CURRENT_FRAMEBUFFER),
         ("get_proc_address", CB_HW_GET_PROC_ADDRESS),
         ("depth", ctypes.c_bool),
@@ -201,7 +201,7 @@ class RetroHWRenderCallback(ctypes.Structure):
         ("version_major", ctypes.c_uint),
         ("version_minor", ctypes.c_uint),
         ("cache_context", ctypes.c_bool),
-        ("context_destroy", CB_HW_CONTEXT_RESET),
+        ("context_destroy", ctypes.c_void_p),
         ("debug_context", ctypes.c_bool),
     ]
 
@@ -215,6 +215,13 @@ class LibretroCore:
         save_dir: str = "./saves",
         core_options: dict[str, str] | None = None,
     ):
+        self.core_options: dict[str, str] = dict(core_options) if core_options else {}
+        self.default_options: dict[str, str] = {}
+        self.option_choices: dict[str, list[str]] = {}
+        self.option_labels: dict[str, str] = {}
+        self._options_dirty = bool(self.core_options)
+        self._var_val_bufs: dict[str, bytes] = {}
+        
         self.core_path = str(Path(core_path).resolve())
         self.system_dir = str(Path(system_dir).resolve())
         self.save_dir = str(Path(save_dir).resolve())
@@ -474,8 +481,11 @@ class LibretroCore:
                     else ""
                 )
                 if "; " in desc:
-                    choices = desc.split("; ", 1)[1].split("|")
+                    label , choices_str = desc.split("; ", 1)
+                    choices = choices_str.split("|")
                     if choices:
+                        self.option_labels[key] = label.strip() or key
+                        self.option_choices[key] = choices
                         self.default_options[key] = choices[0]
                         self.core_options.setdefault(key, choices[0])
                 idx += 1
@@ -518,14 +528,16 @@ class LibretroCore:
             self.hw_depth = bool(hw.depth)
             self.hw_stencil = bool(hw.stencil)
             self.hw_bottom_left_origin = bool(hw.bottom_left_origin)
-            self._hw_context_reset_cb = hw.context_reset
-            self._hw_context_destroy_cb = hw.context_destroy
 
-            ptr_sz = ctypes.sizeof(ctypes.c_void_p)
-            # Offsets in RetroHWRenderCallback: get_current_framebuffer is 2nd pointer, get_proc_address is 3rd
-            ctypes.memmove(data + ptr_sz * 2, ctypes.byref(self._cb_hw_get_fbo_ptr), ptr_sz)
-            ctypes.memmove(data + ptr_sz * 3, ctypes.byref(self._cb_hw_get_proc_ptr), ptr_sz)
-            return True
+            self._hw_context_reset_cb = (
+                CB_HW_CONTEXT_RESET(hw.context_reset) if hw.context_reset else None
+            )
+            self._hw_context_destroy_cb = (
+                CB_HW_CONTEXT_RESET(hw.context_destroy) if hw.context_destroy else None
+            )
+
+            hw.get_current_framebuffer = self._cb_hw_get_fbo
+            hw.get_proc_address = self._cb_hw_get_proc
 
         return False
 

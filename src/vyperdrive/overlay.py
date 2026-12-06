@@ -517,7 +517,11 @@ class VyperOverlay:
         self.video = VideoSettings()
 
         self.on_core_option_changed = on_core_option_changed
+        self.dynamic_core_options: dict[str, str] = {}
+        self.dynamic_option_choices: dict[str, list[str]] = {}
+        self.dynamic_option_labels: dict[str, str] = {}
         self.core_opts = CoreSettings.load()
+        self._core_opt_filter: str = ""
 
         # Floating inspector window visibility (remain open even when top bar closes)
         self.show_cpu_vdp: bool = False
@@ -576,6 +580,17 @@ class VyperOverlay:
         if normalized:
             self.valid_extensions = normalized
             self.refresh_rom_list()
+
+    def set_core_options_schema(
+     self,
+     values: dict[str, str],
+     choices: dict[str, list[str]],
+     labels: dict[str, str] | None = None,
+ ) -> None:
+     """Populates the Core menu with native libretro options exposed by the active core."""
+     self.dynamic_core_options = dict(values)
+     self.dynamic_option_choices = {k: list(v) for k, v in choices.items()}
+     self.dynamic_option_labels = dict(labels) if labels else {}
 
     def get_control_mapping_rows(self) -> list[tuple[int, str, str, str, str]]:
         """Returns (retro_id, Core Action, RetroPad Name, Keyboard Label, Controller Label)."""
@@ -883,6 +898,39 @@ class VyperOverlay:
                                     self.on_load_core(c_path)
                             imgui.end_child()
                     imgui.end_menu()
+
+                if self.dynamic_option_choices and self.on_core_option_changed is not None:
+                    imgui.text_colored((0.55, 0.85, 1.0, 1.0), f"{self.core_name} Options:")
+                    imgui.set_next_item_width(340.0)
+                    _, self._core_opt_filter = imgui.input_text_with_hint(
+                        "##CoreOptFilter", "Filter options (e.g. screensize, resolution)...", self._core_opt_filter
+                    )
+                    filt = self._core_opt_filter.strip().lower()
+
+                if imgui.begin_child("CoreOptsScroll", imgui.ImVec2(430.0, 280.0), imgui.ChildFlags_.borders):
+                    for key, choices in self.dynamic_option_choices.items():
+                        label = self.dynamic_option_labels.get(key, key)
+                        if filt and filt not in key.lower() and filt not in label.lower():
+                            continue
+                        cur_val = self.dynamic_core_options.get(key, choices[0])
+                        imgui.text(label)
+                        if imgui.is_item_hovered():
+                            imgui.set_tooltip(key)
+                        imgui.set_next_item_width(220.0)
+                        if imgui.begin_combo(f"##opt_{key}", cur_val):
+                            for choice in choices:
+                                is_sel = choice == cur_val
+                                clicked, _ = imgui.selectable(choice, is_sel)
+                                if clicked:
+                                    self.dynamic_core_options[key] = choice
+                                    self.on_core_option_changed(key, choice)
+                                if is_sel:
+                                    imgui.set_item_default_focus()
+                            imgui.end_combo()
+                        imgui.separator()
+                    imgui.end_child()
+                
+                
 
                 imgui.separator()
 

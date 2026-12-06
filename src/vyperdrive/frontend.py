@@ -629,11 +629,13 @@ def run_core(rom_path: str | None = None,
             )
 
         av_info = core.load_rom(target_rom)
+        overlay.set_core_options_schema(core.core_options, core.option_choices, core.option_labels)
+
 
         if core.hw_render_enabled:
             sdl2.SDL_GL_MakeCurrent(window, core_gl_ctx)
-            max_w = max(av_info.geometry.base_width, 320)
-            max_h = max(av_info.geometry.base_height, 240)
+            max_w = max(av_info.geometry.max_width, av_info.geometry.base_width, 640)
+            max_h = max(av_info.geometry.max_height, av_info.geometry.base_height, 480)
             core.hw_fbo_id = gl_fbo.allocate(max_w, max_h, depth=core.hw_depth, stencil=core.hw_stencil)
             core.trigger_hw_context_reset()
             sdl2.SDL_GL_MakeCurrent(window,gl_ctx)
@@ -810,6 +812,7 @@ def run_core(rom_path: str | None = None,
         if core.valid_extensions:
             overlay.set_valid_extensions(core.valid_extensions)
         overlay.set_core_input_descriptors(core.core_name, core.input_descriptors, port=0)
+        overlay.set_core_options_schema(core.core_options, core.option_choices, core.option_labels)
         for k, v in overlay.core_opts.to_libretro_dict().items():
             core.set_core_option(k, v)
 
@@ -936,6 +939,7 @@ def run_core(rom_path: str | None = None,
                  core.set_core_option(k, v)
 
              overlay.set_core_input_descriptors(core.core_name, core.input_descriptors, port=0)
+             overlay.set_core_options_schema(core.core_options, core.option_choices, core.option_labels)
              if core.valid_extensions:
                  overlay.set_valid_extensions(core.valid_extensions)
 
@@ -1027,12 +1031,7 @@ def run_core(rom_path: str | None = None,
 
             if not is_paused:
                 if core.hw_render_enabled:
-                    sdl2.SDL_GL_MakeCurrent(window, core_gl_ctx)
-                    if (core.frame_width, core.frame_height) != (gl_fbo.width, gl_fbo.height) and core.frame_width > 0:
-                        core.hw_fbo_id = gl_fbo.allocate(
-                            core.frame_width, core.frame_height, depth=core.hw_depth, stencil=core.hw_stencil
-                        )
-                
+                    sdl2.SDL_GL_MakeCurrent(window, core_gl_ctx)                
                 if is_rewinding:
                     if rewind_buffer and frame % 2 == 0:
                         if core.deserialize_state(rewind_buffer.pop()):
