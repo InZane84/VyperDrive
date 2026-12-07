@@ -1226,8 +1226,12 @@ def run_core(rom_path: str | None = None,
                             #rewind_buffer.append(snap)
                     
                     # uncommenting the above broke REWIND
-                    if frame % 4 == 0:
-                        rewind_buffer.append(core.serialize_state(compress_level=1))
+
+                    # don't save 3d hw core snapshots which drops the fps - will fix later!
+                    if frame % 4 == 0 and core.lib.retro_serialize_size() <= 1_048_576:
+                        snap = core.serialize_state(compress_level=1)
+                        if snap:
+                            rewind_buffer.append(snap)
 
                 if core.hw_render_enabled:
                     sdl2.SDL_GL_MakeCurrent(window, gl_ctx)
