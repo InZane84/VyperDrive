@@ -689,7 +689,11 @@ def run_core(rom_path: str | None = None,
             sdl2.SDL_RenderFlush(renderer)
             overlay.ui.invalidate_textures()
 
-        core.load_sram(sram_path_for(target_rom))
+        srm_file = sram_path_for(target_rom)
+        if srm_file.exists():
+            core.load_sram(srm_file)
+            if any(k in str(core_path).lower() for k in ("pcsx", "mednafen_psx", "mupen", "parallel")):
+                core.reset()
 
         fps = av_info.timing.fps if av_info.timing.fps > 0 else 59.92274
         sample_rate = int(av_info.timing.sample_rate) if av_info.timing.sample_rate > 0 else 48000
