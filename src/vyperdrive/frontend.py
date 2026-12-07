@@ -651,7 +651,7 @@ def run_core(rom_path: str | None = None,
         return state_root / f"{rom.stem}.ss{slot}"
 
     def boot_rom(target_rom: Path) -> None:
-        nonlocal core, fps, sample_rate, max_queued_bytes, tex_w, tex_h, tex_fmt, texture, scanline_tex, audio_dev, obtained_spec
+        nonlocal core, core_gl_ctx, fps, sample_rate, max_queued_bytes, tex_w, tex_h, tex_fmt, texture, scanline_tex, audio_dev, obtained_spec
         if core is None:
             print("[CORE] No libretro core loaded. Select one under Core -> Load Core (.so).")
             return
@@ -676,11 +676,17 @@ def run_core(rom_path: str | None = None,
             core.hw_render_enabled
             or any(k in str(core_path).lower() for k in ("mupen", "parallel", "flycast", "pcsx2"))
         ):
-            if core.hw_render_enabled:
+            was_hw = core.hw_render_enabled
+            if was_hw:
                 sdl2.SDL_GL_MakeCurrent(window, core_gl_ctx)
+                gl_fbo.destroy()
                 core.trigger_hw_context_destroy()
             core.unload_rom()
             sdl2.SDL_GL_MakeCurrent(window, gl_ctx)
+            if was_hw and core_gl_ctx:
+                sdl2.SDL_GL_DeleteContext(core_gl_ctx)
+                core_gl_ctx = sdl2.SDL_GL_CreateContext(window)
+                sdl2.SDL_GL_MakeCurrent(window, gl_ctx)
             sdl2.SDL_RenderFlush(renderer)
             core.close()
 
@@ -690,6 +696,7 @@ def run_core(rom_path: str | None = None,
                 core.set_core_option(k, v)
             for k, v in overlay.dynamic_core_options.items():
                 core.set_core_option(k, v)
+
 
         saved_opt_path = overlay._core_options_path_for(core.core_name)
         if saved_opt_path.exists():

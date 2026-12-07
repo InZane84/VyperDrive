@@ -998,25 +998,7 @@ class VyperOverlay:
                             imgui.end_combo()
                         imgui.separator()
                     imgui.end_child()
-                
-                
-
-                imgui.separator()
-
-
-                changed, self.core_opts.no_sprite_limit = imgui.menu_item(
-                "Remove Sprite Limit (No Flicker)", "", self.core_opts.no_sprite_limit, True
-                )
-                if changed:
-                    self.core_opts.save()
-                    if self.on_core_option_changed:
-                        self.on_core_option_changed(
-                            "genesis_plus_gx_no_sprite_limit",
-                            "enabled" if self.core_opts.no_sprite_limit else "disabled",
-                        )
-
-                imgui.separator()
-
+               
 
 
                 # these need to be auto-populated from the loaded CORE!

@@ -739,3 +739,15 @@ class LibretroCore:
         if getattr(self, "_initialized", False):
             self.lib.retro_deinit()
             self._initialized = False
+        if getattr(self, "lib", None) is not None:
+            handle = self.lib._handle
+            self.lib = None
+            try:
+                libdl = ctypes.CDLL(None)
+                libdl.dlclose.argtypes = [ctypes.c_void_p]
+                libdl.dlclose.restype = ctypes.c_int
+                while libdl.dlclose(handle) == 0:
+                    pass
+            except Exception:
+                pass
+
