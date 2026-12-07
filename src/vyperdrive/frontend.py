@@ -633,6 +633,14 @@ def run_core(rom_path: str | None = None,
         save_root.mkdir(parents=True, exist_ok=True)
         return save_root / f"{rom.stem}.srm"
 
+    def state_path_for(rom: Path, slot: int) -> Path:
+        base_states = Path.home() / ".local" / "share" / "vyperdrive" / "states"
+        raw_name = getattr(core, "core_name", "") if core is not None else "default"
+        core_slug = "".join(c.lower() if c.isalnum() else "_" for c in raw_name).strip("_") or "default"
+        state_root = base_states / core_slug
+        state_root.mkdir(parents=True, exist_ok=True)
+        return state_root / f"{rom.stem}.ss{slot}"
+
     def boot_rom(target_rom: Path) -> None:
         nonlocal core, fps, sample_rate, max_queued_bytes, tex_w, tex_h, tex_fmt, texture, scanline_tex, audio_dev, obtained_spec
         if core is None:
@@ -692,7 +700,7 @@ def run_core(rom_path: str | None = None,
         srm_file = sram_path_for(target_rom)
         if srm_file.exists():
             core.load_sram(srm_file)
-            if any(k in str(core_path).lower() for k in ("pcsx", "mednafen_psx", "mupen", "parallel")):
+            if any(k in str(core_path).lower() for k in ("mupen", "parallel")):
                 core.reset()
 
         fps = av_info.timing.fps if av_info.timing.fps > 0 else 59.92274
@@ -856,7 +864,7 @@ def run_core(rom_path: str | None = None,
         
         blob = core.serialize_state(compress_level=3)
         if blob:
-            state_path = current_rom.with_suffix(f".ss{s}")
+            state_path = state_path_for(current_rom, s)
             state_path.write_bytes(blob)
             print(f"[STATE] Saved -> {state_path.name} ({len(blob)} bytes)")
 
@@ -869,7 +877,7 @@ def run_core(rom_path: str | None = None,
             return False
         
         s = overlay.state_slot if slot is None else slot
-        state_path = current_rom.with_suffix(f".ss{s}")
+        state_path = state_path_for(current_rom, s)
         if not state_path.exists():
             print(f"[STATE] No save state found: {state_path.name}")
             return False

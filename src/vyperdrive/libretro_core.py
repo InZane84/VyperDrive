@@ -719,7 +719,7 @@ class LibretroCore:
         if ptr and size > 0:
             raw = ctypes.string_at(ptr, size)
             if not any(b not in (0x00, 0xFF) for b in raw):
-                srm_path.write_bytes(raw)
+                return
             if srm_path.exists() and srm_path.read_bytes() == raw:
                 return
             srm_path.write_bytes(raw)
