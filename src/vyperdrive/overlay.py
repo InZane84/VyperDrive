@@ -53,6 +53,8 @@ from .libretro_core import (
     RETRO_DEVICE_ID_JOYPAD_Y,
 )
 
+from .artwork import ArtworkManager
+
 PAD_AXIS_L2 = -100
 PAD_AXIS_R2 = -101
 
@@ -297,6 +299,8 @@ class SDL2ImGuiRenderer:
         io.set_ini_filename("")
         imgui.style_colors_dark()
         self._textures: dict[int, ctypes.c_void_p] = {}
+        self._img_textures: dict[str, int] = {}
+        self._next_img_id: int = -1
 
     def _get_raw_mouse_pos(self) -> tuple[float, float]:
         """Reads true OS window mouse coordinates unaffected by SDL_RenderSetLogicalSize."""
@@ -466,10 +470,60 @@ class SDL2ImGuiRenderer:
         if orig_w.value > 0 and orig_h.value > 0:
             sdl2.SDL_RenderSetLogicalSize(self.renderer, orig_w.value, orig_h.value)
 
+    def load_image_texture(self, img_path: Path) -> tuple[int, int, int] | None:
+        """Loads an image file into an SDL_Texture registered for imgui.image(). Returns (tex_id, w, h)."""
+        key = str(img_path)
+        if key in self._img_textures:
+            tid = self._img_textures[key]
+            sdl_tex = self._textures.get(tid)
+            if sdl_tex:
+                w, h = ctypes.c_int(0), ctypes.c_int(0)
+                sdl2.SDL_QueryTexture(sdl_tex, None, None, ctypes.byref(w), ctypes.byref(h))
+                return tid, w.value, h.value
+            return None
+
+        if not img_path.exists():
+            return None
+
+        try:
+            from sdl2 import sdlimage
+
+            raw_surf = sdlimage.IMG_Load(key.encode("utf-8"))
+            if not raw_surf:
+                return None
+            rgba_surf = sdl2.SDL_ConvertSurfaceFormat(raw_surf, sdl2.SDL_PIXELFORMAT_ABGR8888, 0)
+            sdl2.SDL_FreeSurface(raw_surf)
+            if not rgba_surf:
+                return None
+            try:
+                w, h = int(rgba_surf.contents.w), int(rgba_surf.contents.h)
+                sdl2.SDL_SetHint(sdl2.SDL_HINT_RENDER_SCALE_QUALITY, b"linear")
+                sdl_tex = sdl2.SDL_CreateTextureFromSurface(self.renderer, rgba_surf)
+                if not sdl_tex:
+                    return None
+                sdl2.SDL_SetTextureBlendMode(sdl_tex, sdl2.SDL_BLENDMODE_BLEND)
+                tid = self._next_img_id
+                self._next_img_id -= 1
+                self._textures[tid] = sdl_tex
+                self._img_textures[key] = tid
+                return tid, w, h
+            finally:
+                sdl2.SDL_FreeSurface(rgba_surf)
+        except Exception:
+            return None
+
+    def clear_image_cache(self) -> None:
+        for tid in self._img_textures.values():
+            tex = self._textures.pop(tid, None)
+            if tex:
+                sdl2.SDL_DestroyTexture(tex)
+        self._img_textures.clear()
+
     def invalidate_textures(self) -> None:
         for tex in self._textures.values():
             sdl2.SDL_DestroyTexture(tex)
         self._textures.clear()
+        self._img_textures.clear()
         imgui.set_current_context(self.ctx)
         for tex in imgui.get_platform_io().textures:
             tex.set_tex_id(0)
@@ -547,6 +601,15 @@ class VyperOverlay:
 
 
         self.video = VideoSettings()
+
+        self.artwork = ArtworkManager()
+        self._hovered_rom: Path | None = None
+        self._art_category_idx: int = 0
+        self._art_categories = [
+            ("Box Art", "Named_Boxarts"),
+            ("Title", "Named_Titles"),
+            ("Snap", "Named_Snaps"),
+        ]
 
         self.on_core_option_changed = on_core_option_changed
         self.dynamic_core_options: dict[str, str] = {}
@@ -1048,6 +1111,7 @@ class VyperOverlay:
 
                 imgui.end_menu()
 
+            
 
             # --- ROMs Dropdown ---
             if imgui.begin_menu("ROMs"):
@@ -1092,6 +1156,32 @@ class VyperOverlay:
                             if clicked:
                                 self.on_load_rom(rom_path)
                         imgui.end_child()
+                    imgui.same_line()
+                    if imgui.begin_child("RomArtPreview", imgui.ImVec2(240.0, 280.0), imgui.ChildFlags_.borders):
+                        cat_label, cat_dir = self._art_categories[self._art_category_idx]
+                        if imgui.button(f"View: {cat_label}"):
+                            self._art_category_idx = (self._art_category_idx + 1) % len(self._art_categories)
+
+                        preview_rom = self._hovered_rom or (
+                            next((r for r in self.rom_files if r.name == current_rom_name), None)
+                        )
+                        if preview_rom is not None:
+                            imgui.text_wrapped(preview_rom.stem)
+                            imgui.separator()
+                            art_path = self.artwork.get_artwork_path(self.core_name, preview_rom, category=cat_dir)
+                            tex_info = self.ui.load_image_texture(art_path) if art_path else None
+                            if tex_info is not None:
+                                tid, tw, th = tex_info
+                                avail = imgui.get_content_region_avail()
+                                scale = min(avail.x / max(1, tw), avail.y / max(1, th))
+                                disp_w, disp_h = max(1.0, tw * scale), max(1.0, th * scale)
+                                imgui.set_cursor_pos_x(imgui.get_cursor_pos_x() + (avail.x - disp_w) * 0.5)
+                                imgui.image(imgui.ImTextureRef(tid), imgui.ImVec2(disp_w, disp_h))
+                            else:
+                                imgui.text_disabled("Fetching / No art found...")
+                        else:
+                            imgui.text_disabled("Hover a ROM to preview box art")
+                    imgui.end_child()
                 imgui.end_menu()
 
             # --- Save States Dropdown ---
