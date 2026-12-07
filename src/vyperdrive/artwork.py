@@ -6,6 +6,35 @@ import threading
 import urllib.parse
 import urllib.request
 from pathlib import Path
+import os
+import socket
+import socks
+
+proxy_url = os.environ.get("ALL_PROXY") or os.environ.get("all_proxy")
+if proxy_url and proxy_url.startswith("socks5"):
+    try:
+        import socks
+        parsed = urllib.parse.urlparse(proxy_url)
+        socks.set_default_proxy(
+            socks.SOCKS5,
+            parsed.hostname or "127.0.0.1",
+            parsed.port or 1080,
+            rdns=(parsed.scheme == "socks5h"),
+            username=parsed.username,
+            password=parsed.password,
+        )
+        socket.socket = socks.socksocket
+        # Bypass local DNS so socks5h:// resolves hostnames remotely via the proxy
+        if parsed.scheme == "socks5h":
+            def _socks_getaddrinfo(host, port, *args, **kwargs):
+                return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (host, port))]
+            socket.getaddrinfo = _socks_getaddrinfo
+
+        urllib.request.install_opener(
+            urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        )
+    except ImportError:
+        pass
 
 DEFAULT_THUMBNAIL_BASE_URL = "https://github.com/libretro-thumbnails"
 
@@ -95,11 +124,16 @@ class ArtworkManager:
         self._lock = threading.Lock()
 
     def _build_url(self, sys_name: str, category: str, exact_stem: str) -> str:
-        encoded_file = urllib.parse.quote(f"{exact_stem}.png")
-        if "github.com/libretro-thumbnails" in self.base_url:
+        encoded_file = urllib.parse.quote(f"{exact_stem}.png", safe="()")
+        if "https://github.com" in self.base_url:
             repo = system_to_github_repo(sys_name)
-            return f"{self.base_url}/{repo}/raw/master/{category}/{encoded_file}"
-        return f"{self.base_url}/{urllib.parse.quote(sys_name)}/{category}/{encoded_file}"
+            host = "raw." + "githubusercontent.com"
+            url = f"https://{host}/libretro-thumbnails/{repo}/HEAD/{category}/{encoded_file}"
+        else:
+            url = f"{self.base_url}/{urllib.parse.quote(sys_name, safe='()')}/{category}/{encoded_file}"
+        print(f"[Artwork] Built URL: {url}")
+        return url
+
 
     def get_artwork_path(
         self,
@@ -133,19 +167,35 @@ class ArtworkManager:
         ).start()
         return None
 
-    def _try_fetch_png(self, url: str, dest: Path) -> bool:
+    def _try_fetch_png(self, url: str, dest: Path, _depth: int = 0) -> bool:
+        if _depth > 3:
+            return False
         try:
             req = urllib.request.Request(url, headers={"User-Agent": "VyperDrive/0.5"})
             with urllib.request.urlopen(req, timeout=8.0) as resp:
                 if resp.status == 200:
                     data = resp.read()
+                    if not data.startswith(b"\x89PNG\r\n\x1a\n"):
+                        # Handle Git symlinks (e.g. b"Ghouls'n Ghosts (Japan, USA) (En).png")
+                        if len(data) < 300 and b"\n" not in data:
+                            target = data.decode("utf-8", errors="ignore").strip()
+                            if target.endswith(".png"):
+                                base_dir = url.rsplit("/", 1)[0]
+                                encoded_target = urllib.parse.quote(target, safe="()/")
+                                next_url = f"{base_dir}/{encoded_target}"
+                                print(f"[Artwork] Following symlink -> {target}")
+                                return self._try_fetch_png(next_url, dest, _depth + 1)
+                        print(f"[Artwork] Invalid PNG payload ({len(data)} bytes) from {url}")
+                        return False
+
                     dest.parent.mkdir(parents=True, exist_ok=True)
                     tmp = dest.with_suffix(".tmp")
                     tmp.write_bytes(data)
                     tmp.replace(dest)
+                    print(f"[Artwork] Saved: {dest.name} ({len(data)} bytes)")
                     return True
-        except Exception:
-            pass
+        except Exception as exc:
+            print(f"[Artwork] Failed {url} -> {exc}")
         return False
 
     def _ensure_tree_index(self, sys_name: str) -> dict[str, dict[str, str]]:
