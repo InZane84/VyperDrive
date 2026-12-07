@@ -225,8 +225,8 @@ class LibretroCore:
     def __init__(
         self,
         core_path: str,
-        system_dir: str = "./system",
-        save_dir: str = "./saves",
+        system_dir: str | Path | None = None,
+        save_dir: str | Path | None = None,
         core_options: dict[str, str] | None = None,
     ):
         #self.core_options: dict[str, str] = dict(core_options) if core_options else {}
@@ -236,9 +236,13 @@ class LibretroCore:
         #self._options_dirty = bool(self.core_options)
         #self._var_val_bufs: dict[str, bytes] = {}
         
+        base_data_dir = Path.home() / ".local" / "share" / "vyperdrive"
+        resolved_sys = Path(system_dir) if system_dir is not None else (base_data_dir / "system")
+        resolved_save = Path(save_dir) if save_dir is not None else (base_data_dir / "saves")
+
         self.core_path = str(Path(core_path).resolve())
-        self.system_dir = str(Path(system_dir).resolve())
-        self.save_dir = str(Path(save_dir).resolve())
+        self.system_dir = str(resolved_sys.expanduser().resolve())
+        self.save_dir = str(resolved_save.expanduser().resolve())
         os.makedirs(self.system_dir, exist_ok=True)
         os.makedirs(self.save_dir, exist_ok=True)
 

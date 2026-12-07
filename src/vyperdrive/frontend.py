@@ -625,13 +625,21 @@ def run_core(rom_path: str | None = None,
         logical_w = max(1, int(round(base_h * target_aspect)))
         sdl2.SDL_RenderSetLogicalSize(renderer, logical_w, base_h)
 
+    def sram_path_for(rom: Path) -> Path:
+        base_save = Path(core.save_dir) if core is not None else (Path.home() / ".local" / "share" / "vyperdrive" / "saves")
+        raw_name = getattr(core, "core_name", "") if core is not None else "default"
+        core_slug = "".join(c.lower() if c.isalnum() else "_" for c in raw_name).strip("_") or "default"
+        save_root = base_save / core_slug
+        save_root.mkdir(parents=True, exist_ok=True)
+        return save_root / f"{rom.stem}.srm"
+
     def boot_rom(target_rom: Path) -> None:
         nonlocal core, fps, sample_rate, max_queued_bytes, tex_w, tex_h, tex_fmt, texture, scanline_tex, audio_dev, obtained_spec
         if core is None:
             print("[CORE] No libretro core loaded. Select one under Core -> Load Core (.so).")
             return
         if current_rom is not None and core.game_loaded:
-            core.save_sram(current_rom.with_suffix(".srm"))
+            core.save_sram(sram_path_for(current_rom))
 
         rewind_buffer.clear()
 
@@ -681,7 +689,7 @@ def run_core(rom_path: str | None = None,
             sdl2.SDL_RenderFlush(renderer)
             overlay.ui.invalidate_textures()
 
-        core.load_sram(target_rom.with_suffix(".srm"))
+        core.load_sram(sram_path_for(target_rom))
 
         fps = av_info.timing.fps if av_info.timing.fps > 0 else 59.92274
         sample_rate = int(av_info.timing.sample_rate) if av_info.timing.sample_rate > 0 else 48000
@@ -746,7 +754,7 @@ def run_core(rom_path: str | None = None,
         if current_rom is None or not core.game_loaded:
             return
         
-        core.save_sram(current_rom.with_suffix(".srm"))
+        core.save_sram(sram_path_for(current_rom))
         rewind_buffer.clear()
         core.reset()
 
@@ -758,7 +766,7 @@ def run_core(rom_path: str | None = None,
             return
         
         if current_rom is not None and core.game_loaded:
-            core.save_sram(current_rom.with_suffix(".srm"))
+            core.save_sram(sram_path_for(current_rom))
 
         # 1. Destroy HW GL resources on core_gl_ctx BEFORE unloading the ROM
         if core.hw_render_enabled:
@@ -1271,12 +1279,12 @@ def run_core(rom_path: str | None = None,
                 last_fps = 60.0 / max(1e-6, now - window_start)
                 window_start = now
                 if current_rom is not None and core.game_loaded and frame % 300 == 0:
-                    core.save_sram(current_rom.with_suffix(".srm"))
+                    core.save_sram(sram_path_for(current_rom))
 
     finally:
         #net_host.stop()
         if current_rom is not None and core.game_loaded:
-            core.save_sram(current_rom.with_suffix(".srm"))
+            core.save_sram(sram_path_for(current_rom))
 
         if core is not None and core.hw_render_enabled and core_gl_ctx:
             sdl2.SDL_GL_MakeCurrent(window, core_gl_ctx)
