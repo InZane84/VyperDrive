@@ -595,6 +595,10 @@ class VyperOverlay:
         slug = "".join(c.lower() if c.isalnum() else "_" for c in core_name).strip("_") or "default"
         return Path.home() / ".config" / "vyperdrive" / f"controls_{slug}.json"
 
+    def _core_options_path_for(self, core_name: str) -> Path:
+        slug = "".join(c.lower() if c.isalnum() else "_" for c in core_name).strip("_") or "default"
+        return Path.home() / ".config" / "vyperdrive" / f"core_options_{slug}.json"
+
     def set_core_input_descriptors(
         self, core_name: str, descriptors: dict[tuple[int, int], str], port: int = 0
     ) -> None:
@@ -616,15 +620,28 @@ class VyperOverlay:
         self.refresh_rom_list()
 
     def set_core_options_schema(
-     self,
-     values: dict[str, str],
-     choices: dict[str, list[str]],
-     labels: dict[str, str] | None = None,
- ) -> None:
-     """Populates the Core menu with native libretro options exposed by the active core."""
-     self.dynamic_core_options = dict(values)
-     self.dynamic_option_choices = {k: list(v) for k, v in choices.items()}
-     self.dynamic_option_labels = dict(labels) if labels else {}
+        self,
+        values: dict[str, str],
+        choices: dict[str, list[str]],
+        labels: dict[str, str] | None = None,
+    ) -> None:
+        """Populates the Core menu with native libretro options exposed by the active core."""
+        self.dynamic_core_options = dict(values)
+        self.dynamic_option_choices = {k: list(v) for k, v in choices.items()}
+        self.dynamic_option_labels = dict(labels) if labels else {}
+
+        opt_path = self._core_options_path_for(self.core_name)
+        if opt_path.exists():
+            try:
+                saved = json.loads(opt_path.read_text())
+                for k, v in saved.items():
+                    if k in self.dynamic_option_choices and v in self.dynamic_option_choices[k]:
+                        self.dynamic_core_options[k] = v
+                        if self.on_core_option_changed is not None:
+                            self.on_core_option_changed(k, v)
+            except Exception:
+                pass
+    
 
     def get_control_mapping_rows(self) -> list[tuple[int, str, str, str, str]]:
         """Returns (retro_id, Core Action, RetroPad Name, Keyboard Label, Controller Label)."""
@@ -970,6 +987,12 @@ class VyperOverlay:
                                 if clicked:
                                     self.dynamic_core_options[key] = choice
                                     self.on_core_option_changed(key, choice)
+                                    try:
+                                        opt_path = self._core_options_path_for(self.core_name)
+                                        opt_path.parent.mkdir(parents=True, exist_ok=True)
+                                        opt_path.write_text(json.dumps(self.dynamic_core_options, indent=2))
+                                    except Exception:
+                                        pass
                                 if is_sel:
                                     imgui.set_item_default_focus()
                             imgui.end_combo()

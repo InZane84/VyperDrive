@@ -21,6 +21,7 @@
 import os
 import sys
 import ctypes
+import json
 import time
 from collections import deque
 from pathlib import Path
@@ -685,7 +686,16 @@ def run_core(rom_path: str | None = None,
             for k, v in overlay.dynamic_core_options.items():
                 core.set_core_option(k, v)
 
+        saved_opt_path = overlay._core_options_path_for(core.core_name)
+        if saved_opt_path.exists():
+            try:
+                for k, v in json.loads(saved_opt_path.read_text()).items():
+                    core.set_core_option(k, v)
+            except Exception:
+                pass
+
         av_info = core.load_rom(target_rom)
+        overlay.core_name = core.core_name
         overlay.set_core_options_schema(core.core_options, core.option_choices, core.option_labels)
 
 
@@ -906,8 +916,8 @@ def run_core(rom_path: str | None = None,
         #net_host=net_host,
     )
     if core is not None:
-        if core.valid_extensions:
-            overlay.set_valid_extensions(core.valid_extensions)
+        overlay.core_name = core.core_name
+        overlay.set_valid_extensions(core.valid_extensions)
         overlay.set_core_input_descriptors(core.core_name, core.input_descriptors, port=0)
         overlay.set_core_options_schema(core.core_options, core.option_choices, core.option_labels)
         for k, v in overlay.core_opts.to_libretro_dict().items():
