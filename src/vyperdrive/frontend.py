@@ -1184,6 +1184,11 @@ def run_core(rom_path: str | None = None,
                         #snap = core.serialize_state(compress_level=1)
                         #if snap:
                             #rewind_buffer.append(snap)
+                    
+                    # uncommenting the above broke REWIND
+                    if frame % 4 == 0:
+                        rewind_buffer.append(core.serialize_state(compress_level=1))
+
                 if core.hw_render_enabled:
                     sdl2.SDL_GL_MakeCurrent(window, gl_ctx)
 
