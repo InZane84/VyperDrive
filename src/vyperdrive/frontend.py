@@ -48,6 +48,11 @@ from .libretro_core import (
     RETRO_DEVICE_ID_JOYPAD_Y,
     RETRO_DEVICE_ID_JOYPAD_L,
     RETRO_DEVICE_ID_JOYPAD_R,
+    RETRO_DEVICE_ID_JOYPAD_L2,
+    RETRO_DEVICE_ID_JOYPAD_L3,
+    RETRO_DEVICE_ID_JOYPAD_R2,
+    RETRO_DEVICE_ID_JOYPAD_R3,
+    RETRO_DEVICE_INDEX_ANALOG_BUTTON,
     RETRO_DEVICE_ID_JOYPAD_START,
     RETRO_DEVICE_ID_JOYPAD_SELECT,
     RETRO_HW_CONTEXT_OPENGL_CORE,
@@ -1111,6 +1116,12 @@ def run_core(rom_path: str | None = None,
                         controller = None
                         pad_bits = 0
                         stick_bits = 0
+                        if core is not None:
+                            for idx in (RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_INDEX_ANALOG_RIGHT):
+                                for ax in (RETRO_DEVICE_ID_ANALOG_X, RETRO_DEVICE_ID_ANALOG_Y):
+                                    core.set_analog(0, idx, ax, 0)
+                            core.set_analog(0, RETRO_DEVICE_INDEX_ANALOG_BUTTON, RETRO_DEVICE_ID_JOYPAD_L2, 0)
+                            core.set_analog(0, RETRO_DEVICE_INDEX_ANALOG_BUTTON, RETRO_DEVICE_ID_JOYPAD_R2, 0)
                         print("Controller disconnected")
 
                 elif event.type == sdl2.SDL_CONTROLLERBUTTONDOWN:
@@ -1127,6 +1138,24 @@ def run_core(rom_path: str | None = None,
                     axis = event.caxis.axis
                     val = int(event.caxis.value)
                     norm_val = 0 if abs(val) < DEADZONE else max(-32767, min(32767, val))
+
+                    if axis in (sdl2.SDL_CONTROLLER_AXIS_TRIGGERLEFT, sdl2.SDL_CONTROLLER_AXIS_TRIGGERRIGHT):
+                        trig_val = max(0, min(32767, val))
+                        pressed = trig_val > 8000
+                        virt_btn = -100 if axis == sdl2.SDL_CONTROLLER_AXIS_TRIGGERLEFT else -101
+                        retro_id = pad_btn_map.get(
+                            virt_btn,
+                            RETRO_DEVICE_ID_JOYPAD_L2
+                            if axis == sdl2.SDL_CONTROLLER_AXIS_TRIGGERLEFT
+                            else RETRO_DEVICE_ID_JOYPAD_R2,
+                        )
+                        if pressed:
+                            pad_bits |= 1 << retro_id
+                        else:
+                            pad_bits &= ~(1 << retro_id)
+
+                        if core is not None:
+                            core.set_analog(0, RETRO_DEVICE_INDEX_ANALOG_BUTTON, retro_id, trig_val)
 
                     if core is not None:
                         if axis == sdl2.SDL_CONTROLLER_AXIS_LEFTX:

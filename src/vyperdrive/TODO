@@ -45,14 +45,6 @@ DO NOT PROVIDE LINKS TO GPL CORES OR IMPLEMENT A CORE DOWNLOADER
 WITH A LIST OF CORES!!!!!!!
 ==================================================================================
 
-
-let the use supply/open the core of their own choosing....
-
-tweak the scanline effect. kinda crappy 
-
-add core downloader menu on the host overlay
-
-
 remove debug menu for now. clicking on stuff in it might crash the app
 add an about menu option with typical stuff
 
@@ -73,11 +65,6 @@ except ImportError:
     def compress_bytes(data: bytes) -> bytes:
         return zlib.compress(data, level=1)
 '''
-
-
-
-
-also support adding roms in the overlay with extensions mapped to the loaded core!
 
 ** make sure we're getting and setting the right audio sample rate from the core
 something about neo-geo audio freq is different..might be hardcoding it
@@ -107,6 +94,6 @@ if a title has 'box/cartridge/disc' art at a pre-determined path....
 show it in a window on the right when the mouse selects/hoves on it in 
 the overlay ROMs menu.....
 
-
+tweak the scanline effect. kinda crappy 
 
 fix emulator getting PAUSED when switching cores and loading ROMs
