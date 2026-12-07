@@ -90,21 +90,29 @@ T
 *** REMEMBER ***
 YOU ARE NOT ON MAIN! 
 YOU ARE ON feat/opengl-hw-renderer branch!!
-
-fix this!
+*** ======================= ***
 
 is there a way to associate cores with their supported ROMs(filetypes)
 
-why is stuff getting saved to vyperdrive>saves>xxxxxx ???!!?!?!?!?!?
 
-creating a save-state with a n64 core/rom loaded steps on the window gl ctx
+*** creating a save-state with a n64 core/rom loaded steps on the window gl ctx ***
+...why is the REWIND feature broken
 
+
+
+
+
+ *** ++++++++++++++++++++++++++++++++++++++++++++++++++++++ ***
 setting core settings in the overlay menu do not persist!
-
 fix Z button in n64 games not showing up
-
 L2/R2 not detected and/or working
+*** +++++++++++++++++++++++++++++++++++++++++++++++++++++++++ ***
+
+
+
 
 if a title has 'box/cartridge/disc' art at a pre-determined path....
 show it in a window on the right when the mouse selects/hoves on it in 
 the overlay ROMs menu.....
+
+fix emulator getting PAUSED when switching cores and loading ROMs

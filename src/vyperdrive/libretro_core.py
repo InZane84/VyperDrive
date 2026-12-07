@@ -597,9 +597,8 @@ class LibretroCore:
             return self.analogs.get((port, index, button_id), 0)
         return 0
 
-    # --- Public Lifecycle & Runtime API ---
 
-    def load_rom(self, rom_path: str | None = None) -> RetroSystemAVInfo:
+    def load_rom(self, rom_path: str | os.PathLike[str] |None = None) -> RetroSystemAVInfo:
         if self.game_loaded:
             self.unload_rom()
 

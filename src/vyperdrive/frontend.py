@@ -59,6 +59,9 @@ from .libretro_core import (
 from .overlay import VyperOverlay
 from .netplay_host import NetplayHost
 
+DEFAULT_WINDOW_WIDTH = 1500
+DEFAULT_WINDOW_HEIGHT = 1170 
+
 # Keyboard -> Libretro Joypad mapping (configured for 6-Button Sega Genesis Pad)
 KEY_TO_RETROPAD: dict[int, int] = {
     sdl2.SDLK_UP: RETRO_DEVICE_ID_JOYPAD_UP,
@@ -561,8 +564,8 @@ def run_core(rom_path: str | None = None,
         b"VyperDrive - version 0.5",
         sdl2.SDL_WINDOWPOS_CENTERED,
         sdl2.SDL_WINDOWPOS_CENTERED,
-        960,
-        672,
+        DEFAULT_WINDOW_WIDTH,
+        DEFAULT_WINDOW_HEIGHT,
         sdl2.SDL_WINDOW_SHOWN | sdl2.SDL_WINDOW_RESIZABLE | sdl2.SDL_WINDOW_OPENGL,
     )
     renderer = sdl2.SDL_CreateRenderer(window, -1, sdl2.SDL_RENDERER_ACCELERATED)
@@ -749,7 +752,9 @@ def run_core(rom_path: str | None = None,
         
         
         sync_overlay_hw()
-        core_label = getattr(core, "core_name", Path(core_path).stem)
+        core_label = getattr(core, "core_name", None) or (
+            Path(core_path).stem if core_path else "unknown"
+        )
         overlay.set_core_input_descriptors(core_label, core.input_descriptors, port=0)
         print(f"[{core_label}] Booted {target_rom.name} ({tex_w}x{tex_h} @ {fps:.2f} FPS, {sample_rate} Hz)")
         mapping_lines = format_controller_mappings(overlay, core_label)
@@ -868,27 +873,23 @@ def run_core(rom_path: str | None = None,
             state_path.write_bytes(blob)
             print(f"[STATE] Saved -> {state_path.name} ({len(blob)} bytes)")
 
-    def handle_load_state(slot: int | None = None) -> bool:
+    def handle_load_state(slot: int | None = None) -> None:
 
-        if core is None or not core.game_loaded:
+        if core is None or not core.game_loaded or current_rom is None:
             return
         
-        if not core.game_loaded or current_rom is None:
-            return False
-        
         s = overlay.state_slot if slot is None else slot
+        
         state_path = state_path_for(current_rom, s)
         if not state_path.exists():
             print(f"[STATE] No save state found: {state_path.name}")
-            return False
+            return
         
         ok = core.deserialize_state(state_path.read_bytes())
         if ok:
             rewind_buffer.clear()
             print(f"[STATE] Loaded <- {state_path.name}")
         
-        return ok
-
     overlay = VyperOverlay(
         window=window,
         renderer=renderer,
