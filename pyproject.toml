@@ -41,4 +41,5 @@ build-backend = "uv_build"
 dev = [
     "ipython>=9.19.1",
     "nuitka>=4.4.1",
+    "pysocks>=1.7.1",
 ]
