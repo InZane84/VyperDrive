@@ -94,6 +94,14 @@ if a title has 'box/cartridge/disc' art at a pre-determined path....
 show it in a window on the right when the mouse selects/hoves on it in 
 the overlay ROMs menu.....
 
-tweak the scanline effect. kinda crappy 
+*** tweak the scanline effect. kinda crappy  ***
+this is the solution:
+resolution-aware scanlines that look far richer than a flat alpha overlay
+...have to support shaders first though
 
 fix emulator getting PAUSED when switching cores and loading ROMs
+
+why does enabling Linear Texture Filtering in gba/ds games
+change the resolution
+
+why is melonDS saving/loading outside of it's own save directory
