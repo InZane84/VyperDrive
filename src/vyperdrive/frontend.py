@@ -362,8 +362,12 @@ class SDLGLFramebuffer:
     GL_DEPTH_STENCIL_ATTACHMENT = 0x821A
     GL_FRAMEBUFFER_COMPLETE = 0x8CD5
     GL_TEXTURE_2D = 0x0DE1
+    GL_TEXTURE0 = 0x84C0
     GL_TEXTURE_MIN_FILTER = 0x2801
     GL_TEXTURE_MAG_FILTER = 0x2800
+    GL_TEXTURE_WRAP_S = 0x2802
+    GL_TEXTURE_WRAP_T = 0x2803
+    GL_CLAMP_TO_EDGE = 0x812F
     GL_NEAREST = 0x2600
     GL_LINEAR = 0x2601
     GL_RGBA = 0x1908
@@ -372,6 +376,36 @@ class SDLGLFramebuffer:
     GL_DEPTH_COMPONENT24 = 0x81A6
     GL_DEPTH24_STENCIL8 = 0x88F0
     GL_COLOR_BUFFER_BIT = 0x00004000
+    GL_VERTEX_SHADER = 0x8B31
+    GL_FRAGMENT_SHADER = 0x8B30
+    GL_CREATE_PROGRAM = 0x8B82
+    GL_TRIANGLE_STRIP = 0x0005
+
+    _VERT_SRC = b"""#version 330 core
+    out vec2 v_uv;
+    uniform vec2 u_uv_scale;
+    uniform bool u_bottom_left;
+    void main() {
+        vec2 pos = vec2((gl_VertexID & 1) * 2 - 1, (gl_VertexID >> 1) * 2 - 1);
+        vec2 uv = pos * 0.5 + 0.5;
+        if (!u_bottom_left) uv.y = 1.0 - uv.y;
+        v_uv = uv * u_uv_scale;
+        gl_Position = vec4(pos, 0.0, 1.0);
+    }
+    """
+
+    _FRAG_SRC = b"""#version 330 core
+    in vec2 v_uv;
+    out vec4 FragColor;
+    uniform sampler2D u_tex;
+    uniform float u_gamma;
+    uniform float u_brightness;
+    void main() {
+        vec4 color = texture(u_tex, v_uv);
+        color.rgb = pow(max(color.rgb, vec3(0.0)), vec3(u_gamma)) + vec3(u_brightness);
+        FragColor = vec4(clamp(color.rgb, 0.0, 1.0), 1.0);
+    }
+    """
 
     def __init__(self) -> None:
         self.fbo: int = 0
@@ -380,6 +414,8 @@ class SDLGLFramebuffer:
         self.width: int = 0
         self.height: int = 0
         self._loaded = False
+        self._prog: int = 0
+        self._vao: int = 0
 
     def _proc(self, name: bytes, restype, *argtypes):
         addr = sdl2.SDL_GL_GetProcAddress(name)
@@ -398,6 +434,7 @@ class SDLGLFramebuffer:
         self.glGenTextures = self._proc(b"glGenTextures", None, ctypes.c_int, ctypes.POINTER(ctypes.c_uint))
         self.glDeleteTextures = self._proc(b"glDeleteTextures", None, ctypes.c_int, ctypes.POINTER(ctypes.c_uint))
         self.glBindTexture = self._proc(b"glBindTexture", None, ctypes.c_uint, ctypes.c_uint)
+        self.glActiveTexture = self._proc(b"glActiveTexture", None, ctypes.c_uint)
         self.glTexImage2D = self._proc(b"glTexImage2D", None, ctypes.c_uint, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_uint, ctypes.c_uint, ctypes.c_void_p)
         self.glTexParameteri = self._proc(b"glTexParameteri", None, ctypes.c_uint, ctypes.c_uint, ctypes.c_int)
         self.glGenRenderbuffers = self._proc(b"glGenRenderbuffers", None, ctypes.c_int, ctypes.POINTER(ctypes.c_uint))
@@ -413,9 +450,56 @@ class SDLGLFramebuffer:
         self.glClearColor = self._proc(b"glClearColor", None, ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.c_float)
         self.glClear = self._proc(b"glClear", None, ctypes.c_uint)
         self.glDisable = self._proc(b"glDisable", None, ctypes.c_uint)
-        self._loaded = True
+
+        self.glCreateShader = self._proc(b"glCreateShader", ctypes.c_uint, ctypes.c_uint)
+        self.glShaderSource = self._proc(b"glShaderSource", None, ctypes.c_uint, ctypes.c_int, ctypes.POINTER(ctypes.c_char_p), ctypes.POINTER(ctypes.c_int))
+        self.glCompileShader = self._proc(b"glCompileShader", None, ctypes.c_uint)
+        self.glDeleteShader = self._proc(b"glDeleteShader", None, ctypes.c_uint)
+        self.glCreateProgram = self._proc(b"glCreateProgram", ctypes.c_uint)
+        self.glAttachShader = self._proc(b"glAttachShader", None, ctypes.c_uint, ctypes.c_uint)
+        self.glLinkProgram = self._proc(b"glLinkProgram", None, ctypes.c_uint)
+        self.glUseProgram = self._proc(b"glUseProgram", None, ctypes.c_uint)
+        self.glDeleteProgram = self._proc(b"glDeleteProgram", None, ctypes.c_uint)
+        self.glGetUniformLocation = self._proc(b"glGetUniformLocation", ctypes.c_int, ctypes.c_uint, ctypes.c_char_p)
+        self.glUniform1i = self._proc(b"glUniform1i", None, ctypes.c_int, ctypes.c_int)
+        self.glUniform1f = self._proc(b"glUniform1f", None, ctypes.c_int, ctypes.c_float)
+        self.glUniform2f = self._proc(b"glUniform2f", None, ctypes.c_int, ctypes.c_float, ctypes.c_float)
+        self.glGenVertexArrays = self._proc(b"glGenVertexArrays", None, ctypes.c_int, ctypes.POINTER(ctypes.c_uint))
+        self.glBindVertexArray = self._proc(b"glBindVertexArray", None, ctypes.c_uint)
+        self.glDeleteVertexArrays = self._proc(b"glDeleteVertexArrays", None, ctypes.c_int, ctypes.POINTER(ctypes.c_uint))
+        self.glDrawArrays = self._proc(b"glDrawArrays", None, ctypes.c_uint, ctypes.c_int, ctypes.c_int)
 
         self._loaded = True
+
+    def _ensure_shader(self) -> None:
+        if self._prog:
+            return
+        vs = self.glCreateShader(self.GL_VERTEX_SHADER)
+        vs_src = ctypes.c_char_p(self._VERT_SRC)
+        self.glShaderSource(vs, 1, ctypes.byref(vs_src), None)
+        self.glCompileShader(vs)
+
+        fs = self.glCreateShader(self.GL_FRAGMENT_SHADER)
+        fs_src = ctypes.c_char_p(self._FRAG_SRC)
+        self.glShaderSource(fs, 1, ctypes.byref(fs_src), None)
+        self.glCompileShader(fs)
+
+        self._prog = self.glCreateProgram()
+        self.glAttachShader(self._prog, vs)
+        self.glAttachShader(self._prog, fs)
+        self.glLinkProgram(self._prog)
+        self.glDeleteShader(vs)
+        self.glDeleteShader(fs)
+
+        self._u_tex = self.glGetUniformLocation(self._prog, b"u_tex")
+        self._u_uv_scale = self.glGetUniformLocation(self._prog, b"u_uv_scale")
+        self._u_bottom_left = self.glGetUniformLocation(self._prog, b"u_bottom_left")
+        self._u_gamma = self.glGetUniformLocation(self._prog, b"u_gamma")
+        self._u_brightness = self.glGetUniformLocation(self._prog, b"u_brightness")
+
+        vao_id = ctypes.c_uint(0)
+        self.glGenVertexArrays(1, ctypes.byref(vao_id))
+        self._vao = int(vao_id.value)
 
     def allocate(self, width: int, height: int, depth: bool = True, stencil: bool = False) -> int:
         self._ensure_procs()
@@ -469,29 +553,75 @@ class SDLGLFramebuffer:
         src_h: int,
         bottom_left: bool = True,
         linear: bool = False,
+        gamma: float = 1.0,
+        brightness: float = 0.0,
     ) -> None:
         if not self.fbo:
             return
         self.glDisable(0x0C11)  # GL_SCISSOR_TEST — prevent SDL2/ImGui clip rect from masking the blit!
+        self.glDisable(0x0B71)  # GL_DEPTH_TEST
+        self.glDisable(0x0B90)  # GL_STENCIL_TEST
+        self.glDisable(0x0B44)  # GL_CULL_FACE
+        self.glDisable(0x0BE2)  # GL_BLEND
+        
         self.glBindFramebuffer(self.GL_DRAW_FRAMEBUFFER, 0)
         self.glViewport(0, 0, win_w, win_h)
         self.glClearColor(0.0, 0.0, 0.0, 1.0)
         self.glClear(self.GL_COLOR_BUFFER_BIT)
 
-        self.glBindFramebuffer(self.GL_READ_FRAMEBUFFER, self.fbo)
-        src_y0 = 0 if bottom_left else src_h
-        src_y1 = src_h if bottom_left else 0
-        filt = self.GL_LINEAR if linear else self.GL_NEAREST
-        self.glBlitFramebuffer(
-            0, src_y0, src_w, src_y1,
-            0, 0, win_w, win_h,
-            self.GL_COLOR_BUFFER_BIT, filt,
-        )
+        # Fast path when gamma/brightness are at neutral defaults
+        if abs(gamma - 1.0) < 1e-3 and abs(brightness) < 1e-3:
+            self.glBindFramebuffer(self.GL_READ_FRAMEBUFFER, self.fbo)
+            src_y0 = 0 if bottom_left else src_h
+            src_y1 = src_h if bottom_left else 0
+            filt = self.GL_LINEAR if linear else self.GL_NEAREST
+            self.glBlitFramebuffer(
+                0, src_y0, src_w, src_y1,
+                0, 0, win_w, win_h,
+                self.GL_COLOR_BUFFER_BIT, filt,
+            )
+            self.glBindFramebuffer(self.GL_FRAMEBUFFER, 0)
+            return
+
+        self._ensure_shader()
         self.glBindFramebuffer(self.GL_FRAMEBUFFER, 0)
+        self.glUseProgram(self._prog)
+        self.glActiveTexture(self.GL_TEXTURE0)
+        self.glBindTexture(self.GL_TEXTURE_2D, self.color_tex)
+
+        filt = self.GL_LINEAR if linear else self.GL_NEAREST
+        self.glTexParameteri(self.GL_TEXTURE_2D, self.GL_TEXTURE_MIN_FILTER, filt)
+        self.glTexParameteri(self.GL_TEXTURE_2D, self.GL_TEXTURE_MAG_FILTER, filt)
+        self.glTexParameteri(self.GL_TEXTURE_2D, self.GL_TEXTURE_WRAP_S, self.GL_CLAMP_TO_EDGE)
+        self.glTexParameteri(self.GL_TEXTURE_2D, self.GL_TEXTURE_WRAP_T, self.GL_CLAMP_TO_EDGE)
+
+        self.glUniform1i(self._u_tex, 0)
+        self.glUniform2f(
+            self._u_uv_scale,
+            min(1.0, src_w / max(1, self.width)),
+            min(1.0, src_h / max(1, self.height)),
+        )
+        self.glUniform1i(self._u_bottom_left, 1 if bottom_left else 0)
+        self.glUniform1f(self._u_gamma, float(gamma))
+        self.glUniform1f(self._u_brightness, float(brightness))
+
+        self.glBindVertexArray(self._vao)
+        self.glDrawArrays(self.GL_TRIANGLE_STRIP, 0, 4)
+        self.glBindVertexArray(0)
+        self.glUseProgram(0)
+
 
     def destroy(self) -> None:
+        
         if not self._loaded:
             return
+        if self._vao:
+            vao_id = ctypes.c_uint(self._vao)
+            self.glDeleteVertexArrays(1, ctypes.byref(vao_id))
+            self._vao = 0
+        if self._prog:
+            self.glDeleteProgram(self._prog)
+            self._prog = 0
         if self.rbo:
             rbo_id = ctypes.c_uint(self.rbo)
             self.glDeleteRenderbuffers(1, ctypes.byref(rbo_id))
@@ -1317,6 +1447,8 @@ def run_core(rom_path: str | None = None,
                     core.frame_height,
                     bottom_left=core.hw_bottom_left_origin,
                     linear=overlay.video.linear_filter,
+                    gamma=overlay.video.gamma,
+                    brightness=overlay.video.brightness,
                 )
                 sdl2.SDL_GL_MakeCurrent(window, gl_ctx)
                 sdl2.SDL_RenderFlush(renderer)

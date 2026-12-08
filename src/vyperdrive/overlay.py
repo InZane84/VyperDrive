@@ -158,6 +158,8 @@ class VideoSettings:
     scanlines: bool = False
     scanline_alpha: int = 96
     linear_filter: bool = False
+    gamma: float = 1.0
+    brightness: float = 0.0
 
 @dataclass
 class CoreSettings:
@@ -1311,6 +1313,18 @@ class VyperOverlay:
                 _, self.video.linear_filter = imgui.menu_item(
                     "Linear Texture Filter", "", self.video.linear_filter, True
                 )
+                imgui.separator()
+                imgui.set_next_item_width(150.0)
+                _, self.video.gamma = imgui.slider_float(
+                    "Gamma", self.video.gamma, 0.40, 1.60, "%.2f"
+                )
+                imgui.set_next_item_width(150.0)
+                _, self.video.brightness = imgui.slider_float(
+                    "Brightness", self.video.brightness, -0.25, 0.25, "%.2f"
+                )
+                if imgui.button("Reset Gamma/Brightness"):
+                    self.video.gamma = 1.0
+                    self.video.brightness = 0.0
                 imgui.end_menu()
 
             # --- Network (VyperSync EOS P2P) Dropdown ---
