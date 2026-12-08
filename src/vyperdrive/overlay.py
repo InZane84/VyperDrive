@@ -1169,8 +1169,9 @@ class VyperOverlay:
                         imgui.end_child()
                     imgui.same_line()
                     if imgui.begin_child("RomArtPreview", imgui.ImVec2(500.0, 500.0), imgui.ChildFlags_.borders):
-                        cat_label, cat_dir = self._art_categories[self._art_category_idx]
-                        if imgui.button(f"View: {cat_label}"):
+                        _, cat_dir = self._art_categories[self._art_category_idx]
+                        next_label, _ = self._art_categories[(self._art_category_idx + 1) % len(self._art_categories)]
+                        if imgui.button(f"View: {next_label}"):
                             self._art_category_idx = (self._art_category_idx + 1) % len(self._art_categories)
 
                         preview_rom = self._hovered_rom or (
@@ -1179,19 +1180,29 @@ class VyperOverlay:
                         if preview_rom is not None:
                             imgui.text_wrapped(preview_rom.stem)
                             imgui.separator()
+                            btn_h = imgui.get_frame_height() + 6.0
+                            footer_reserve = btn_h + imgui.get_style().item_spacing.y * 2.0
                             art_path = self.artwork.get_artwork_path(self.core_name, preview_rom, category=cat_dir)
                             tex_info = self.ui.load_image_texture(art_path) if art_path else None
                             if tex_info is not None:
                                 tid, tw, th = tex_info
                                 avail = imgui.get_content_region_avail()
-                                scale = min(avail.x / max(1, tw), avail.y / max(1, th))
+                                img_avail_h = max(32.0, avail.y - footer_reserve)
+                                scale = min(avail.x / max(1, tw), img_avail_h / max(1, th))
                                 disp_w, disp_h = max(1.0, tw * scale), max(1.0, th * scale)
                                 imgui.set_cursor_pos_x(imgui.get_cursor_pos_x() + (avail.x - disp_w) * 0.5)
                                 imgui.image(imgui.ImTextureRef(tid), imgui.ImVec2(disp_w, disp_h))
                             else:
                                 imgui.text_disabled("Fetching / No art found...")
+                            # Pin the Launch button at the bottom of the preview pane
+                            avail_after = imgui.get_content_region_avail()
+                            if avail_after.y > btn_h:
+                                imgui.set_cursor_pos_y(imgui.get_cursor_pos_y() + avail_after.y - btn_h)
+                            if imgui.button("Launch Selected", imgui.ImVec2(-1.0, btn_h)):
+                                self.on_load_rom(preview_rom)
+                                imgui.close_current_popup()
                         else:
-                            imgui.text_disabled("Hover a ROM to preview box art")
+                            imgui.text_disabled("Load a CORE first then click on ROM title to preview...")
                     imgui.end_child()
                 imgui.end_menu()
 
