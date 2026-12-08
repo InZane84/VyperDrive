@@ -714,8 +714,8 @@ def run_core(rom_path: str | None = None,
         if core.hw_render_enabled:
             sdl2.SDL_GL_MakeCurrent(window, core_gl_ctx)
             gl_fbo.destroy()
-            max_w = max(av_info.geometry.max_width, av_info.geometry.base_width, 640)
-            max_h = max(av_info.geometry.max_height, av_info.geometry.base_height, 480)
+            max_w = max(av_info.geometry.max_width, av_info.geometry.base_width, 1920)
+            max_h = max(av_info.geometry.max_height, av_info.geometry.base_height, 1440)
             core.hw_fbo_id = gl_fbo.allocate(max_w, max_h, depth=core.hw_depth, stencil=core.hw_stencil)
             core.trigger_hw_context_reset()
             sdl2.SDL_GL_MakeCurrent(window,gl_ctx)
@@ -1241,6 +1241,14 @@ def run_core(rom_path: str | None = None,
                             rewind_buffer.append(snap)
 
                 if core.hw_render_enabled:
+                    if core.frame_width > gl_fbo.width or core.frame_height > gl_fbo.height:
+                        core.hw_fbo_id = gl_fbo.allocate(
+                            core.frame_width,
+                            core.frame_height,
+                            depth=core.hw_depth,
+                            stencil=core.hw_stencil,
+                        )
+                        core.trigger_hw_context_reset()
                     sdl2.SDL_GL_MakeCurrent(window, gl_ctx)
 
             if overlay.video.scanline_alpha != cur_scanline_alpha:
