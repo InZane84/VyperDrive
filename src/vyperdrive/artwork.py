@@ -95,6 +95,7 @@ def system_to_github_repo(sys_name: str) -> str:
 
 def sanitize_libretro_name(stem: str) -> str:
     """Replaces characters forbidden by libretro-thumbnails with underscores."""
+    stem = re.sub(r"\s*\(Track\s*\d+\)", "", stem, flags=re.IGNORECASE).strip()
     for ch in '&*/:`<>?\\|':
         stem = stem.replace(ch, "_")
     return stem

@@ -1139,7 +1139,7 @@ class VyperOverlay:
                 if not self.sub_dirs and not self.rom_files:
                     imgui.text(f"No folders or {', '.join(sorted(self.valid_extensions))} ROMs here.")
                 else:
-                    if imgui.begin_child("RomMenuScroll", imgui.ImVec2(380.0, 280.0), imgui.ChildFlags_.borders):
+                    if imgui.begin_child("RomMenuScroll", imgui.ImVec2(500.0, 500.0), imgui.ChildFlags_.borders):
                         for d in self.sub_dirs:
                             clicked, _ = imgui.selectable(
                                 f"[DIR] {d.name}/",
@@ -1151,13 +1151,24 @@ class VyperOverlay:
                                 self.refresh_rom_list()
                                 break
                         for rom_path in self.rom_files:
-                            is_current = rom_path.name == current_rom_name
-                            clicked, _ = imgui.selectable(rom_path.name, is_current)
+                            is_selected = (
+                                self._hovered_rom == rom_path
+                                or (self._hovered_rom is None and rom_path.name == current_rom_name)
+                            )
+                            clicked, _ = imgui.selectable(
+                                rom_path.name,
+                                is_selected,
+                                imgui.SelectableFlags_.allow_double_click
+                                | imgui.SelectableFlags_.no_auto_close_popups,
+                            )
                             if clicked:
+                                self._hovered_rom = rom_path
+                            if imgui.is_item_hovered() and imgui.is_mouse_double_clicked(0):
                                 self.on_load_rom(rom_path)
+                                imgui.close_current_popup()
                         imgui.end_child()
                     imgui.same_line()
-                    if imgui.begin_child("RomArtPreview", imgui.ImVec2(240.0, 280.0), imgui.ChildFlags_.borders):
+                    if imgui.begin_child("RomArtPreview", imgui.ImVec2(500.0, 500.0), imgui.ChildFlags_.borders):
                         cat_label, cat_dir = self._art_categories[self._art_category_idx]
                         if imgui.button(f"View: {cat_label}"):
                             self._art_category_idx = (self._art_category_idx + 1) % len(self._art_categories)
