@@ -55,6 +55,8 @@ CORE_TO_LIBRETRO_SYSTEM: dict[str, str] = {
     "gambatte": "Nintendo - Game Boy",
     "flycast": "Sega - Dreamcast",
     "fbneo": "FBNeo - Arcade Games",
+    "melonds": "Nintendo - Nintendo DS",
+    "desmume": "Nintendo - Nintendo DS",
 }
 
 ART_CATEGORIES = ("Named_Boxarts", "Named_Titles", "Named_Snaps")
@@ -67,6 +69,8 @@ def resolve_system_name(core_name: str, rom_path: Path | None = None) -> str:
             return sys_name
     if rom_path is not None:
         ext = rom_path.suffix.lower()
+        if ext in (".nds", ".dsi"):
+            return "Nintendo - Nintendo DS"
         if ext in (".z64", ".n64", ".v64"):
             return "Nintendo - Nintendo 64"
         if ext in (".md", ".gen", ".smd"):
@@ -85,7 +89,7 @@ def resolve_system_name(core_name: str, rom_path: Path | None = None) -> str:
             return "Sega - Dreamcast"
         if ext in (".cue", ".chd", ".pbp"):
             return "Sony - PlayStation"
-    return "Nintendo - Nintendo 64"
+    return None
 
 
 def system_to_github_repo(sys_name: str) -> str:
@@ -119,6 +123,7 @@ class ArtworkManager:
         self.base_url = base_url.rstrip("/")
         self._in_flight: set[str] = set()
         self._missing: set[str] = set()
+        self._unknown_logged: set[tuple[str, str]] = set()
         # sys_name -> {category: {normalized_base_title: exact_repo_stem}}
         self._tree_index: dict[str, dict[str, dict[str, str]]] = {}
         self._tree_fetched: set[str] = set()

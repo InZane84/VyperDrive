@@ -184,7 +184,7 @@ def build_vyperdrive_boot_logo(width: int = 320,
     total_w = len(text) * char_w + (len(text) - 1) * spacing
 
     start_x = (width - total_w) // 2
-    bottom_margin = max(28, height // 10)
+    bottom_margin = max(150, height // 10)
     start_y = max(10, height - char_h - bottom_margin)
 
     mask = np.zeros((height, width), dtype=bool)
@@ -267,8 +267,8 @@ class VyperDoomFire:
     def step(self) -> np.ndarray:
         src = self.heat[1:, :]
         r = self.rng.random(src.shape)
-        decay = (r < 0.29).astype(np.int16) + (r < 0.04).astype(np.int16)
-        wind = self.rng.integers(-2, +2, size=src.shape, dtype=np.int16)
+        decay = (r < 0.30).astype(np.int16) + (r < 0.04).astype(np.int16)
+        wind = self.rng.integers(-1, +3, size=src.shape, dtype=np.int16)
 
         cols = np.arange(self.fw, dtype=np.int16)[None, :]
         src_cols = np.clip(cols + wind, 0, self.fw - 1)
