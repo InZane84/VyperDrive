@@ -208,8 +208,8 @@ class RetroHWRenderCallback(ctypes.Structure):
     _fields_ = [
         ("context_type", ctypes.c_int),
         ("context_reset", ctypes.c_void_p),
-        ("get_current_framebuffer", CB_HW_GET_CURRENT_FRAMEBUFFER),
-        ("get_proc_address", CB_HW_GET_PROC_ADDRESS),
+        ("get_current_framebuffer", ctypes.c_void_p),
+        ("get_proc_address", ctypes.c_void_p),
         ("depth", ctypes.c_bool),
         ("stencil", ctypes.c_bool),
         ("bottom_left_origin", ctypes.c_bool),
@@ -467,7 +467,8 @@ class LibretroCore:
             return True
 
         elif cmd == RETRO_ENVIRONMENT_GET_LOG_INTERFACE:
-         if "mupen" not in self.core_name.lower() and "parallel" not in self.core_name.lower():
+         #name = self.core_name.lower()
+         if "mupen" not in self.core_name.lower() and "parallel" not in self.core_name.lower() and "flycast" not in self.core_name.lower():
              return False
          ctypes.c_void_p.from_address(data).value = ctypes.cast(
              self._cb_log, ctypes.c_void_p
@@ -561,8 +562,8 @@ class LibretroCore:
             self._hw_context_destroy_cb = (
                 CB_HW_CONTEXT_RESET(hw.context_destroy) if hw.context_destroy else None
             )
-            hw.get_current_framebuffer = self._cb_hw_get_fbo
-            hw.get_proc_address = self._cb_hw_get_proc
+            hw.get_current_framebuffer = self._cb_hw_get_fbo_ptr.value
+            hw.get_proc_address = self._cb_hw_get_proc_ptr.value
             return True
         return False
 
