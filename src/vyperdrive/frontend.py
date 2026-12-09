@@ -960,13 +960,18 @@ def run_core(rom_path: str | None = None,
                 print(line)
 
     def handle_reset() -> None:
+        if core is None or not core.game_loaded or current_rom is None:
+            return
 
-        if core is None or not core.game_loaded:
-            return
-        
-        if current_rom is None or not core.game_loaded:
-            return
-        
+        if any(k in str(core_path).lower() for k in ("azahar", "citra", "blastem")):
+            core.save_sram(sram_path_for(current_rom))
+            overlay.shutdown()
+            sdl2.SDL_Quit()
+            os.execv(
+                sys.executable,
+                [sys.executable, "-m", "vyperdrive.frontend", str(current_rom), str(core_path)],
+            )
+
         core.save_sram(sram_path_for(current_rom))
         rewind_buffer.clear()
         core.reset()
@@ -981,9 +986,18 @@ def run_core(rom_path: str | None = None,
         if current_rom is not None and core.game_loaded:
             core.save_sram(sram_path_for(current_rom))
 
+        if any(k in str(core_path).lower() for k in ("azahar", "citra", "blastem")):
+            overlay.shutdown()
+            sdl2.SDL_Quit()
+            os.execv(
+                sys.executable,
+                [sys.executable, "-m", "vyperdrive.frontend", "", str(core_path)],
+            )
+
         # 1. Destroy HW GL resources on core_gl_ctx BEFORE unloading the ROM
         if core.hw_render_enabled:
             sdl2.SDL_GL_MakeCurrent(window, core_gl_ctx)
+            gl_fbo.destroy()
             core.trigger_hw_context_destroy()
         
         core.unload_rom()
