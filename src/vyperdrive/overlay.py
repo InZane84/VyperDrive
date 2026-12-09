@@ -20,6 +20,8 @@
 
 from __future__ import annotations
 
+import subprocess
+import sys
 import time
 import ctypes
 import json
@@ -1070,6 +1072,10 @@ class VyperOverlay:
                             imgui.end_combo()
                         imgui.separator()
                     imgui.end_child()
+                    imgui.separator()
+                    if imgui.button("Core Downloader...", imgui.ImVec2(-1.0, 0.0)):
+                        subprocess.Popen([sys.executable, "-m", "vyperdrive.core_downloader"])
+                        imgui.close_current_popup()
                
 
 
