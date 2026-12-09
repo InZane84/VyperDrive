@@ -88,6 +88,21 @@ RETRO_DEVICE_INDEX_ANALOG_BUTTON = 2
 RETRO_DEVICE_ID_ANALOG_X = 0
 RETRO_DEVICE_ID_ANALOG_Y = 1
 
+RETRO_DEVICE_ID_MOUSE_X = 0
+RETRO_DEVICE_ID_MOUSE_Y = 1
+RETRO_DEVICE_ID_MOUSE_LEFT = 2
+RETRO_DEVICE_ID_MOUSE_RIGHT = 3
+RETRO_DEVICE_ID_MOUSE_WHEELUP = 4
+RETRO_DEVICE_ID_MOUSE_WHEELDOWN = 5
+RETRO_DEVICE_ID_MOUSE_MIDDLE = 6
+RETRO_DEVICE_ID_MOUSE_HORIZ_WHEELUP = 7
+RETRO_DEVICE_ID_MOUSE_HORIZ_WHEELDOWN = 8
+RETRO_DEVICE_ID_MOUSE_BUTTON_4 = 9
+RETRO_DEVICE_ID_MOUSE_BUTTON_5 = 10
+RETRO_DEVICE_ID_POINTER_X = 0
+RETRO_DEVICE_ID_POINTER_Y = 1
+RETRO_DEVICE_ID_POINTER_PRESSED = 2
+
 
 # Memory regions
 RETRO_MEMORY_SAVE_RAM = 0
@@ -267,7 +282,14 @@ class LibretroCore:
         # Input & Core state
         self.buttons: dict[tuple[int, int], int] = {}
         self.analogs: dict[tuple[int, int, int], int] = {}
+        self.mouse_rel_x: dict[int, int] = {}
+        self.mouse_rel_y: dict[int, int] = {}
+        self.mouse_buttons: dict[tuple[int, int], int] = {}
         self.input_descriptors: dict[tuple[int, int], str] = {}
+        self.pointer_x: dict[int, int] = {}
+        self.pointer_y: dict[int, int] = {}
+        self.pointer_pressed: dict[int, int] = {}
+
         self.game_loaded = False
         self.shutdown_requested = False
         self.supports_no_game = False
@@ -597,6 +619,20 @@ class LibretroCore:
             return self.buttons.get((port, button_id), 0)
         if device == RETRO_DEVICE_ANALOG:
             return self.analogs.get((port, index, button_id), 0)
+        if device == RETRO_DEVICE_MOUSE:
+            if button_id == RETRO_DEVICE_ID_MOUSE_X:
+                return max(-32768, min(32767, self.mouse_rel_x.get(port, 0)))
+            if button_id == RETRO_DEVICE_ID_MOUSE_Y:
+                return max(-32768, min(32767, self.mouse_rel_y.get(port, 0)))
+            return self.mouse_buttons.get((port, button_id), 0)
+        if device == RETRO_DEVICE_POINTER:
+            if button_id == RETRO_DEVICE_ID_POINTER_X:
+                return self.pointer_x.get(port, 0)
+            if button_id == RETRO_DEVICE_ID_POINTER_Y:
+                return self.pointer_y.get(port, 0)
+            if button_id == RETRO_DEVICE_ID_POINTER_PRESSED:
+                return self.pointer_pressed.get(port, 0)
+            return 0
         return 0
 
 
@@ -655,6 +691,12 @@ class LibretroCore:
             self.game_loaded = False
             self.frame_buffer = None
             self.audio_buffer.clear()
+            self.mouse_rel_x.clear()
+            self.mouse_rel_y.clear()
+            self.mouse_buttons.clear()
+            self.pointer_x.clear()
+            self.pointer_y.clear()
+            self.pointer_pressed.clear()
             self._rom_data = None
             self._rom_buf = None
             self.hw_render_enabled = False
@@ -678,11 +720,25 @@ class LibretroCore:
         if hasattr(self.lib, "retro_set_controller_port_device"):
             self.lib.retro_set_controller_port_device(port, device)
 
+    def add_mouse_motion(self, port: int, dx: int, dy: int) -> None:
+        self.mouse_rel_x[port] = self.mouse_rel_x.get(port, 0) + int(dx)
+        self.mouse_rel_y[port] = self.mouse_rel_y.get(port, 0) + int(dy)
+
+    def set_mouse_button(self, port: int, button_id: int, pressed: bool) -> None:
+        self.mouse_buttons[(port, button_id)] = 1 if pressed else 0
+
+    def set_pointer(self, port: int, norm_x: int, norm_y: int, pressed: bool) -> None:
+        self.pointer_x[port] = max(-32767, min(32767, int(norm_x)))
+        self.pointer_y[port] = max(-32767, min(32767, int(norm_y)))
+        self.pointer_pressed[port] = 1 if pressed else 0
+
     def step_frame(self) -> None:
         if not self.game_loaded:
             return
         self.audio_buffer.clear()
         self.lib.retro_run()
+        self.mouse_rel_x.clear()
+        self.mouse_rel_y.clear()
 
     def serialize_state(self, compress_level: int = 1) -> bytes | None:
         if not self.game_loaded:

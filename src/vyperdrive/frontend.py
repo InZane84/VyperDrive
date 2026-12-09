@@ -60,6 +60,12 @@ from .libretro_core import (
     RETRO_DEVICE_INDEX_ANALOG_RIGHT,
     RETRO_DEVICE_ID_ANALOG_X,
     RETRO_DEVICE_ID_ANALOG_Y,
+    RETRO_DEVICE_ID_MOUSE_LEFT,
+    RETRO_DEVICE_ID_MOUSE_RIGHT,
+    RETRO_DEVICE_ID_MOUSE_MIDDLE,
+    RETRO_DEVICE_ID_POINTER_X,
+    RETRO_DEVICE_ID_POINTER_Y,
+    RETRO_DEVICE_ID_POINTER_PRESSED,
 )
 
 from .overlay import VyperOverlay
@@ -123,6 +129,14 @@ def apply_retro_bits(core: LibretroCore, retro_bits: int, port: int = 0) -> None
     """Pushes a 16-bit active-high RetroPad bitmask to the core."""
     for button_id in range(16):
         core.set_button(port, button_id, pressed=bool(retro_bits & (1 << button_id)))
+
+def scale_stylus_axis(raw_val: int, dz: int = 4500, exponent: float = 2.2) -> int:
+    mag = abs(raw_val)
+    if mag <= dz:
+        return 0
+    norm = min(1.0, (mag - dz) / (32767.0 - dz))
+    curved = (norm ** exponent) * 32767.0
+    return int(curved if raw_val > 0 else -curved)
 
 RETROPAD_NAMES: dict[int, str] = {
     0: "B",
@@ -764,6 +778,25 @@ def run_core(rom_path: str | None = None,
         logical_w = max(1, int(round(base_h * target_aspect)))
         sdl2.SDL_RenderSetLogicalSize(renderer, logical_w, base_h)
 
+    def update_core_pointer(win_x: int, win_y: int, pressed: bool) -> None:
+        if core is None or not core.game_loaded:
+            return
+        if core.hw_render_enabled:
+            w, h = ctypes.c_int(0), ctypes.c_int(0)
+            sdl2.SDL_GetWindowSize(window, ctypes.byref(w), ctypes.byref(h))
+            vx, vy, vw, vh = 0.0, 0.0, float(max(1, w.value)), float(max(1, h.value))
+        else:
+            rect = sdl2.SDL_Rect()
+            sdl2.SDL_RenderGetViewport(renderer, ctypes.byref(rect))
+            sx, sy = ctypes.c_float(1.0), ctypes.c_float(1.0)
+            sdl2.SDL_RenderGetScale(renderer, ctypes.byref(sx), ctypes.byref(sy))
+            vx, vy = rect.x * sx.value, rect.y * sy.value
+            vw, vh = max(1.0, rect.w * sx.value), max(1.0, rect.h * sy.value)
+
+        nx = int(((win_x - vx) / vw) * 65534.0 - 32767.0)
+        ny = int(((win_y - vy) / vh) * 65534.0 - 32767.0)
+        core.set_pointer(0, nx, ny, pressed)
+
     def sram_path_for(rom: Path) -> Path:
         base_save = Path(core.save_dir) if core is not None else (Path.home() / ".local" / "share" / "vyperdrive" / "saves")
         raw_name = getattr(core, "core_name", "") if core is not None else "default"
@@ -1205,6 +1238,26 @@ def run_core(rom_path: str | None = None,
                 sync_overlay_hw()
                 print(f"[CORE] Loaded {core.core_name} ({target_core.name})")
 
+            touch_mode = (
+                (v.lower() for k, v in core.core_options.items() if "touch_mode" in k.lower()),
+                "touch",
+            ) if core is not None else "touch"
+
+            want_rel_mouse = (
+                core is not None
+                and core.game_loaded
+                and not overlay.paused
+                and not overlay.visible
+                and "melonds" in core.core_name.lower()
+                and touch_mode == "mouse"
+            )
+            sdl2.SDL_SetRelativeMouseMode(sdl2.SDL_TRUE if want_rel_mouse else sdl2.SDL_FALSE)
+            sdl2.SDL_ShowCursor(sdl2.SDL_DISABLE if want_rel_mouse else sdl2.SDL_ENABLE)
+            if not want_rel_mouse and core is not None:
+                core.mouse_buttons.clear()
+                if overlay.paused or overlay.visible:
+                    core.pointer_pressed.clear()
+
             while sdl2.SDL_PollEvent(ctypes.byref(event)) != 0:
                 if event.type == sdl2.SDL_QUIT:
                     running = False
@@ -1295,14 +1348,16 @@ def run_core(rom_path: str | None = None,
                             core.set_analog(0, RETRO_DEVICE_INDEX_ANALOG_BUTTON, retro_id, trig_val)
 
                     if core is not None:
+                        is_ds_core = "melonds" in core.core_name.lower()
+                        r_val = scale_stylus_axis(val) if is_ds_core else norm_val
                         if axis == sdl2.SDL_CONTROLLER_AXIS_LEFTX:
                             core.set_analog(0, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_X, norm_val)
                         elif axis == sdl2.SDL_CONTROLLER_AXIS_LEFTY:
                             core.set_analog(0, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_Y, norm_val)
                         elif axis == sdl2.SDL_CONTROLLER_AXIS_RIGHTX:
-                            core.set_analog(0, RETRO_DEVICE_INDEX_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_X, norm_val)
+                            core.set_analog(0, RETRO_DEVICE_INDEX_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_X, r_val)
                         elif axis == sdl2.SDL_CONTROLLER_AXIS_RIGHTY:
-                            core.set_analog(0, RETRO_DEVICE_INDEX_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_Y, norm_val)
+                            core.set_analog(0, RETRO_DEVICE_INDEX_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_Y, r_val)
 
                     # Only mirror left stick to digital D-pad on 2D cores (keeps N64/3D analog sticks independent)
                     is_3d_core = core is not None and any(
@@ -1324,6 +1379,27 @@ def run_core(rom_path: str | None = None,
                                 stick_bits |= 1 << RETRO_DEVICE_ID_JOYPAD_UP
                             elif val > DEADZONE:
                                 stick_bits |= 1 << RETRO_DEVICE_ID_JOYPAD_DOWN
+
+                elif event.type == sdl2.SDL_MOUSEMOTION:
+                    if core is not None and core.game_loaded and not overlay.paused:
+                        core.add_mouse_motion(0, event.motion.xrel, event.motion.yrel)
+                        mx, my = ctypes.c_int(0), ctypes.c_int(0)
+                        btn_mask = sdl2.SDL_GetMouseState(ctypes.byref(mx), ctypes.byref(my))
+                        update_core_pointer(mx.value, my.value, bool(btn_mask & sdl2.SDL_BUTTON_LMASK))
+
+                elif event.type in (sdl2.SDL_MOUSEBUTTONDOWN, sdl2.SDL_MOUSEBUTTONUP):
+                    pressed = event.type == sdl2.SDL_MOUSEBUTTONDOWN
+                    if core is not None:
+                        btn = event.button.button
+                        if btn == sdl2.SDL_BUTTON_LEFT:
+                            core.set_mouse_button(0, RETRO_DEVICE_ID_MOUSE_LEFT, pressed)
+                            mx, my = ctypes.c_int(0), ctypes.c_int(0)
+                            sdl2.SDL_GetMouseState(ctypes.byref(mx), ctypes.byref(my))
+                            update_core_pointer(mx.value, my.value, pressed)
+                        elif btn == sdl2.SDL_BUTTON_RIGHT:
+                            core.set_mouse_button(0, RETRO_DEVICE_ID_MOUSE_RIGHT, pressed)
+                        elif btn == sdl2.SDL_BUTTON_MIDDLE:
+                            core.set_mouse_button(0, RETRO_DEVICE_ID_MOUSE_MIDDLE, pressed)
 
             p1_retro_bits = kb_bits | pad_bits | stick_bits
             is_idle = core is None or not core.game_loaded
@@ -1429,7 +1505,7 @@ def run_core(rom_path: str | None = None,
                     )
                     #logical_h = tex_h // 2 if tex_h > 240 else tex_h
                     #sdl2.SDL_RenderSetLogicalSize(renderer, tex_w, logical_h)
-                    aspect = getattr(core, "aspect_ration", 0.0)
+                    aspect = getattr(core, "aspect_ratio", 0.0)
                     apply_logical_aspect(aspect, tex_h)
 
                 if core.frame_buffer:
