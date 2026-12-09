@@ -711,7 +711,7 @@ def run_core(rom_path: str | None = None,
     )
 
     window = sdl2.SDL_CreateWindow(
-        b"VyperDrive - version 0.5",
+        b"VyperDrive - version 0.5.1",
         sdl2.SDL_WINDOWPOS_CENTERED,
         sdl2.SDL_WINDOWPOS_CENTERED,
         DEFAULT_WINDOW_WIDTH,
@@ -837,7 +837,18 @@ def run_core(rom_path: str | None = None,
         # cleanly cylce core & gl context when hot-swapping n64/hw-redered cores..
         if core.game_loaded and (
             core.hw_render_enabled
-            or any(k in str(core_path).lower() for k in ("mupen", "parallel", "flycast", "pcsx2"))
+            or any(k in str(core_path).lower() for k in ("mupen",
+                                                         "parallel",
+                                                         "flycast",
+                                                         "pcsx2",
+                                                         "pcsx",
+                                                         "melonds",
+                                                         "psx",
+                                                         "swanstation",
+                                                         "citra",
+                                                         "azahar",
+                                                         "dolphin",
+                                                         "lrps2"))
         ):
             was_hw = core.hw_render_enabled
             if was_hw:
@@ -1362,7 +1373,18 @@ def run_core(rom_path: str | None = None,
                     # Only mirror left stick to digital D-pad on 2D cores (keeps N64/3D analog sticks independent)
                     is_3d_core = core is not None and any(
                         k in core.core_name.lower()
-                        for k in ("mupen", "parallel", "flycast", "pcsx", "mednafen_psx", "ppsspp", "dolphin")
+                        for k in ("mupen",
+                                  "parallel",
+                                  "flycast",
+                                  "pcsx",
+                                  "mednafen_psx",
+                                  "ppsspp",
+                                  "dolphin",
+                                  "lrps2",
+                                  "swanstation",
+                                  "azahar",
+                                  "citra",
+                                  "melonds")
                     )
                     if not is_3d_core:
                         lr_mask = (1 << RETRO_DEVICE_ID_JOYPAD_LEFT) | (1 << RETRO_DEVICE_ID_JOYPAD_RIGHT)
@@ -1440,11 +1462,16 @@ def run_core(rom_path: str | None = None,
                     
                     # uncommenting the above broke REWIND
 
-                    # don't save 3d hw core snapshots which drops the fps - will fix later!
-                    if frame % 4 == 0 and core.lib.retro_serialize_size() <= 1_048_576:
+                    # don't save 3d hw core snapshots which tanks the fps (unplayable on azahar)
+                    if (
+                        not core.hw_render_enabled
+                        and frame % 4 == 0
+                        and 0 < core.lib.retro_serialize_size() <= 1_048_576
+                    ):
                         snap = core.serialize_state(compress_level=1)
                         if snap:
                             rewind_buffer.append(snap)
+                    # ===========================================================================
 
                 if core.hw_render_enabled:
                     if core.frame_width > gl_fbo.width or core.frame_height > gl_fbo.height:

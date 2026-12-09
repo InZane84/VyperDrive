@@ -580,10 +580,17 @@ class VyperOverlay:
         self.on_load_rom = on_load_rom
 
         self.valid_extensions: set[str] = {
-            ".md", ".bin", ".gen", ".smd", ".sms", ".sg",
-            ".zip", ".7z", ".neo", ".smc", ".sfc", ".nes",
-            ".fds", ".gb", ".gbc", ".gba", ".cue", ".chd",
-            ".iso", ".pbp",
+            # Sega (Genesis / MD, Master System, Game Gear, 32X, Saturn, Dreamcast)
+            ".md", ".bin", ".gen", ".smd", ".sms", ".sg", ".gg", ".32x", ".cdi", ".gdi",
+            # Nintendo (NES/FDS, SNES, N64, GB/GBC/GBA, DS, 3DS, GameCube/Wii)
+            ".nes", ".fds", ".smc", ".sfc", ".z64", ".n64", ".v64",
+            ".gb", ".gbc", ".gba", ".nds", ".dsi",
+            ".3ds", ".3dsx", ".cci", ".cxi", ".app", ".bcxi", ".bcci", ".bcia",
+            ".rvz", ".gcm", ".gcz", ".wbfs", ".wad", ".dol", ".elf",
+            # Sony (PS1, PS2, PSP) & Disc Images
+            ".cue", ".chd", ".iso", ".pbp", ".m3u", ".cso",
+            # Arcade / Archives
+            ".zip", ".7z", ".neo",
 }
 
         self.on_quit = on_quit
