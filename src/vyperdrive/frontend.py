@@ -959,6 +959,8 @@ def run_core(rom_path: str | None = None,
             for line in mapping_lines:
                 print(line)
 
+    # TODO: make sure the call on line 973 is compatible
+    #       when pkg'd for release!
     def handle_reset() -> None:
         if core is None or not core.game_loaded or current_rom is None:
             return
@@ -976,7 +978,8 @@ def run_core(rom_path: str | None = None,
         rewind_buffer.clear()
         core.reset()
 
-    # TODO: cleanly shut down the loaded core
+    # TODO: make sure the call on line 997 is compatible
+    #       when pkg'd for release!
     def handle_power_off() -> None:
         nonlocal current_rom, tex_w, tex_h, tex_fmt, texture, scanline_tex, fire_tex
         
