@@ -443,6 +443,7 @@ class SDLGLFramebuffer:
 
         self._lr_passes: list[dict] = []
         self._lr_vbo: int = 0
+        self._lr_vbo_tl: int = 0
         self._lr_vao: int = 0
         self._lr_frame_count: int = 0
 
@@ -506,11 +507,20 @@ class SDLGLFramebuffer:
         self.glUniformMatrix4fv = self._proc(b"glUniformMatrix4fv", None, ctypes.c_int, ctypes.c_int, ctypes.c_ubyte, ctypes.POINTER(ctypes.c_float))
         self.glGetAttribLocation = self._proc(b"glGetAttribLocation", ctypes.c_int, ctypes.c_uint, ctypes.c_char_p)
         self.glEnableVertexAttribArray = self._proc(b"glEnableVertexAttribArray", None, ctypes.c_uint)
+        self.glDisableVertexAttribArray = self._proc(b"glDisableVertexAttribArray", None, ctypes.c_uint)
         self.glVertexAttribPointer = self._proc(b"glVertexAttribPointer", None, ctypes.c_uint, ctypes.c_int, ctypes.c_uint, ctypes.c_ubyte, ctypes.c_int, ctypes.c_void_p)
         self.glGenBuffers = self._proc(b"glGenBuffers", None, ctypes.c_int, ctypes.POINTER(ctypes.c_uint))
         self.glBindBuffer = self._proc(b"glBindBuffer", None, ctypes.c_uint, ctypes.c_uint)
         self.glBufferData = self._proc(b"glBufferData", None, ctypes.c_uint, ctypes.c_ssize_t, ctypes.c_void_p, ctypes.c_uint)
         self.glDeleteBuffers = self._proc(b"glDeleteBuffers", None, ctypes.c_int, ctypes.POINTER(ctypes.c_uint))
+
+        self.glMatrixMode = self._proc(b"glMatrixMode", None, ctypes.c_uint)
+        self.glLoadMatrixf = self._proc(b"glLoadMatrixf", None, ctypes.POINTER(ctypes.c_float))
+
+        self.glEnableClientState = self._proc(b"glEnableClientState", None, ctypes.c_uint)
+        self.glDisableClientState = self._proc(b"glDisableClientState", None, ctypes.c_uint)
+        self.glVertexPointer = self._proc(b"glVertexPointer", None, ctypes.c_int, ctypes.c_uint, ctypes.c_int, ctypes.c_void_p)
+        self.glTexCoordPointer = self._proc(b"glTexCoordPointer", None, ctypes.c_int, ctypes.c_uint, ctypes.c_int, ctypes.c_void_p)
 
         self._loaded = True
 
@@ -638,23 +648,33 @@ class SDLGLFramebuffer:
     def _ensure_lr_quad(self) -> None:
         if self._lr_vao:
             return
-        # Interleaved: pos (x, y, z, w), texcoord (u, v) for 4 triangle-strip vertices
-        verts = (ctypes.c_float * 24)(
+        verts_bl = (ctypes.c_float * 24)(
             -1.0, -1.0, 0.0, 1.0,  0.0, 0.0,
              1.0, -1.0, 0.0, 1.0,  1.0, 0.0,
             -1.0,  1.0, 0.0, 1.0,  0.0, 1.0,
              1.0,  1.0, 0.0, 1.0,  1.0, 1.0,
+        )
+        verts_tl = (ctypes.c_float * 24)(
+            -1.0, -1.0, 0.0, 1.0,  0.0, 1.0,
+             1.0, -1.0, 0.0, 1.0,  1.0, 1.0,
+            -1.0,  1.0, 0.0, 1.0,  0.0, 0.0,
+             1.0,  1.0, 0.0, 1.0,  1.0, 0.0,
         )
         vao = ctypes.c_uint(0)
         self.glGenVertexArrays(1, ctypes.byref(vao))
         self._lr_vao = int(vao.value)
         self.glBindVertexArray(self._lr_vao)
 
-        vbo = ctypes.c_uint(0)
-        self.glGenBuffers(1, ctypes.byref(vbo))
-        self._lr_vbo = int(vbo.value)
+        vbos = (ctypes.c_uint * 2)()
+        self.glGenBuffers(2, vbos)
+        self._lr_vbo = int(vbos[0])
+        self._lr_vbo_tl = int(vbos[1])
+
         self.glBindBuffer(self.GL_ARRAY_BUFFER, self._lr_vbo)
-        self.glBufferData(self.GL_ARRAY_BUFFER, ctypes.sizeof(verts), verts, self.GL_STATIC_DRAW)
+        self.glBufferData(self.GL_ARRAY_BUFFER, ctypes.sizeof(verts_bl), verts_bl, self.GL_STATIC_DRAW)
+
+        self.glBindBuffer(self.GL_ARRAY_BUFFER, self._lr_vbo_tl)
+        self.glBufferData(self.GL_ARRAY_BUFFER, ctypes.sizeof(verts_tl), verts_tl, self.GL_STATIC_DRAW)
         self.glBindVertexArray(0)
 
     def load_libretro_shader(self, shader_path: Path | None) -> None:
@@ -673,6 +693,7 @@ class SDLGLFramebuffer:
                 "filter_linear": False,
                 "scale_type": "viewport",
                 "scale": 1.0,
+                "is_standalone": True,
             }]
 
         try:
@@ -720,8 +741,8 @@ class SDLGLFramebuffer:
             0.0, 0.0, 0.0, 1.0,
         )
 
-        self.glBindVertexArray(self._lr_vao)
-        self.glBindBuffer(self.GL_ARRAY_BUFFER, self._lr_vbo)
+        #self.glBindVertexArray(self._lr_vao)
+        #self.glBindBuffer(self.GL_ARRAY_BUFFER, self._lr_vbo)
 
         for idx, p in enumerate(self._lr_passes):
             is_last = (idx == num - 1)
@@ -774,16 +795,29 @@ class SDLGLFramebuffer:
             prog = p["prog"]
             self.glUseProgram(prog)
 
-            # Bind VertexCoord & TexCoord attributes
+            loc_v = self.glGetAttribLocation(prog, b"VertexCoord")
+            loc_t = self.glGetAttribLocation(prog, b"TexCoord")
+            self.glBindVertexArray(self._lr_vao if (loc_v >= 0 or loc_t >= 0) else 0)
+
+            use_vbo = self._lr_vbo_tl if (idx == 0 and not bottom_left) else self._lr_vbo
+            self.glBindBuffer(self.GL_ARRAY_BUFFER, use_vbo)
+
+            # Bind VertexCoord & TexCoord (or legacy gl_Vertex / gl_MultiTexCoord0)
             loc_v = self.glGetAttribLocation(prog, b"VertexCoord")
             if loc_v >= 0:
                 self.glEnableVertexAttribArray(loc_v)
                 self.glVertexAttribPointer(loc_v, 4, self.GL_FLOAT, 0, 24, ctypes.c_void_p(0))
+            else:
+                self.glEnableClientState(0x8074)  # GL_VERTEX_ARRAY
+                self.glVertexPointer(4, self.GL_FLOAT, 24, ctypes.c_void_p(0))
 
             loc_t = self.glGetAttribLocation(prog, b"TexCoord")
             if loc_t >= 0:
                 self.glEnableVertexAttribArray(loc_t)
                 self.glVertexAttribPointer(loc_t, 2, self.GL_FLOAT, 0, 24, ctypes.c_void_p(16))
+            else:
+                self.glEnableClientState(0x8078)  # GL_TEXTURE_COORD_ARRAY
+                self.glTexCoordPointer(2, self.GL_FLOAT, 24, ctypes.c_void_p(16))
 
             # Bind input texture
             self.glActiveTexture(self.GL_TEXTURE0)
@@ -798,26 +832,21 @@ class SDLGLFramebuffer:
             if u_tex >= 0:
                 self.glUniform1i(u_tex, 0)
 
-            # Flip Y on pass 0 if source texture has top-left origin (e.g., Vulkan interop)
-            if idx == 0 and not bottom_left:
-                flip_mvp = (ctypes.c_float * 16)(
-                    1.0,  0.0, 0.0, 0.0,
-                    0.0, -1.0, 0.0, 0.0,
-                    0.0,  0.0, 1.0, 0.0,
-                    0.0,  0.0, 0.0, 1.0,
-                )
-                u_mvp = self.glGetUniformLocation(prog, b"MVPMatrix")
-                if u_mvp >= 0:
-                    self.glUniformMatrix4fv(u_mvp, 1, 0, flip_mvp)
-            else:
-                u_mvp = self.glGetUniformLocation(prog, b"MVPMatrix")
-                if u_mvp >= 0:
-                    self.glUniformMatrix4fv(u_mvp, 1, 0, mvp)
+            # Always use identity MVPMatrix (UV orientation is handled by use_vbo)
+            u_mvp = self.glGetUniformLocation(prog, b"MVPMatrix")
+            if u_mvp >= 0:
+                self.glUniformMatrix4fv(u_mvp, 1, 0, mvp)
+            self.glMatrixMode(0x1701)  # GL_PROJECTION
+            self.glLoadMatrixf(mvp)
+            self.glMatrixMode(0x1700)  # GL_MODELVIEW
+            self.glLoadMatrixf(mvp)
 
+            in_size = (float(out_w), float(out_h)) if p.get("is_standalone") else (float(cur_w), float(cur_h))
+            tex_size = (float(out_w), float(out_h)) if p.get("is_standalone") else (float(cur_tex_w), float(cur_tex_h))
             # Standard Libretro resolution & frame uniforms
             for name, vals in (
-                (b"InputSize", (float(cur_w), float(cur_h))),
-                (b"TextureSize", (float(cur_tex_w), float(cur_tex_h))),
+                (b"InputSize", in_size),
+                (b"TextureSize", tex_size),
                 (b"OutputSize", (float(out_w), float(out_h))),
                 (b"OrigInputSize", (float(src_w), float(src_h))),
                 (b"OrigTextureSize", (float(tex_w), float(tex_h))),
@@ -841,6 +870,14 @@ class SDLGLFramebuffer:
 
             self.glDrawArrays(self.GL_TRIANGLE_STRIP, 0, 4)
 
+            if loc_v >= 0:
+                self.glDisableVertexAttribArray(loc_v)
+            else:
+                self.glDisableClientState(0x8074)
+            if loc_t >= 0:
+                self.glDisableVertexAttribArray(loc_t)
+            else:
+                self.glDisableClientState(0x8078)
             if not is_last:
                 cur_tex = p["tex"]
                 cur_w, cur_h = out_w, out_h
@@ -1080,6 +1117,10 @@ class SDLGLFramebuffer:
             vbo_id = ctypes.c_uint(self._lr_vbo)
             self.glDeleteBuffers(1, ctypes.byref(vbo_id))
             self._lr_vbo = 0
+        if self._lr_vbo_tl:
+            vbo_id = ctypes.c_uint(self._lr_vbo_tl)
+            self.glDeleteBuffers(1, ctypes.byref(vbo_id))
+            self._lr_vbo_tl = 0
         if self._lr_vao:
             vao_id = ctypes.c_uint(self._lr_vao)
             self.glDeleteVertexArrays(1, ctypes.byref(vao_id))

@@ -96,3 +96,5 @@ fix emulator getting PAUSED when switching cores and loading ROMs
 gamma/brightness controls don't work with azahar?
 
 Frontend has no VFS interface, using the core's own file access. ? pcee2
+
+*** Display shaders without loading a core/game!!!! ***
