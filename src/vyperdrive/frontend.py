@@ -609,11 +609,25 @@ class SDLGLFramebuffer:
 
         body = "\n".join(cleaned_lines)
 
+        # Normalize legacy GLSL 1.20 built-ins to modern Libretro attributes/uniforms
+        if "gl_Vertex" in body or "gl_ModelViewProjectionMatrix" in body:
+            legacy_decls = ""
+            if "VertexCoord" not in body:
+                legacy_decls += "#ifdef VERTEX\nattribute vec4 VertexCoord;\n#endif\n"
+            if "TexCoord" not in body and "gl_MultiTexCoord0" in body:
+                legacy_decls += "#ifdef VERTEX\nattribute vec4 TexCoord;\n#endif\n"
+            if "MVPMatrix" not in body and "gl_ModelViewProjectionMatrix" in body:
+                legacy_decls += "#ifdef VERTEX\nuniform mat4 MVPMatrix;\n#endif\n"
+            body = (
+                legacy_decls
+                + body.replace("gl_Vertex", "VertexCoord")
+                .replace("gl_MultiTexCoord0", "TexCoord")
+                .replace("gl_ModelViewProjectionMatrix", "MVPMatrix")
+            )
+
         # Compatibility shim so Libretro GLSL 1.20/1.30 shaders compile under GL 3.30
         compat_header = (
             "#version 330 compatibility\n"
-            #"#define COMPAT_PRECISION\n"
-            #"#define COMPAT_TEXTURE texture2D\n"
             "#define PARAMETER_UNIFORM\n"
         )
         vs_src = (compat_header + "#define VERTEX\n" + body).encode("utf-8")
@@ -841,19 +855,31 @@ class SDLGLFramebuffer:
             self.glMatrixMode(0x1700)  # GL_MODELVIEW
             self.glLoadMatrixf(mvp)
 
-            in_size = (float(out_w), float(out_h)) if p.get("is_standalone") else (float(cur_w), float(cur_h))
-            tex_size = (float(out_w), float(out_h)) if p.get("is_standalone") else (float(cur_tex_w), float(cur_tex_h))
+            in_w = min(float(cur_w), float(out_w)) if is_last else float(cur_w)
+            in_h = min(float(cur_h), float(out_h)) if is_last else float(cur_h)
+            in_size = (float(out_w), float(out_h)) if p.get("is_standalone") else (in_w, in_h)
+
+            if p.get("is_standalone"):
+                tex_size = (float(out_w), float(out_h))
+            elif is_last and (cur_w > out_w or cur_h > out_h):
+                tex_size = (in_w, in_h)
+            else:
+                tex_size = (float(cur_tex_w), float(cur_tex_h))
+
+            orig_in = (float(out_w), float(out_h)) if p.get("is_standalone") else (in_w if is_last else float(src_w), in_h if is_last else float(src_h))
+            orig_tex = (float(out_w), float(out_h)) if p.get("is_standalone") else tex_size
             # Standard Libretro resolution & frame uniforms
             for name, vals in (
                 (b"InputSize", in_size),
                 (b"TextureSize", tex_size),
                 (b"OutputSize", (float(out_w), float(out_h))),
-                (b"OrigInputSize", (float(src_w), float(src_h))),
-                (b"OrigTextureSize", (float(tex_w), float(tex_h))),
+                (b"OrigInputSize", orig_in),
+                (b"OrigTextureSize", orig_tex),
             ):
                 loc = self.glGetUniformLocation(prog, name)
                 if loc >= 0:
                     self.glUniform2f(loc, *vals)
+
 
             u_fc = self.glGetUniformLocation(prog, b"FrameCount")
             if u_fc >= 0:
