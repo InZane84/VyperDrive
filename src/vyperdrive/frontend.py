@@ -66,10 +66,13 @@ from .libretro_core import (
     RETRO_DEVICE_ID_POINTER_X,
     RETRO_DEVICE_ID_POINTER_Y,
     RETRO_DEVICE_ID_POINTER_PRESSED,
+    RETRO_HW_CONTEXT_OPENGL_CORE,
+    RETRO_HW_CONTEXT_VULKAN,
 )
 
 from .overlay import VyperOverlay
 from .netplay_host import NetplayHost
+from .vulkan_hw import VulkanHWContext
 
 DEFAULT_WINDOW_WIDTH = 1500
 DEFAULT_WINDOW_HEIGHT = 1170 
@@ -625,6 +628,52 @@ class SDLGLFramebuffer:
         self.glUseProgram(0)
 
 
+    def blit_external_texture(
+        self,
+        ext_tex: int,
+        tex_w: int,
+        tex_h: int,
+        win_w: int,
+        win_h: int,
+        bottom_left: bool = False,
+        linear: bool = False,
+        gamma: float = 1.0,
+        brightness: float = 0.0,
+    ) -> None:
+        if not ext_tex:
+            return
+        self._ensure_procs()
+        self._ensure_shader()
+        self.glDisable(0x0C11)
+        self.glDisable(0x0B71)
+        self.glDisable(0x0B90)
+        self.glDisable(0x0B44)
+        self.glDisable(0x0BE2)
+
+        self.glBindFramebuffer(self.GL_FRAMEBUFFER, 0)
+        self.glViewport(0, 0, win_w, win_h)
+        self.glClearColor(0.0, 0.0, 0.0, 1.0)
+        self.glClear(self.GL_COLOR_BUFFER_BIT)
+
+        self.glUseProgram(self._prog)
+        self.glActiveTexture(self.GL_TEXTURE0)
+        self.glBindTexture(self.GL_TEXTURE_2D, ext_tex)
+
+        filt = self.GL_LINEAR if linear else self.GL_NEAREST
+        self.glTexParameteri(self.GL_TEXTURE_2D, self.GL_TEXTURE_MIN_FILTER, filt)
+        self.glTexParameteri(self.GL_TEXTURE_2D, self.GL_TEXTURE_MAG_FILTER, filt)
+
+        self.glUniform1i(self._u_tex, 0)
+        self.glUniform2f(self._u_uv_scale, 1.0, 1.0)
+        self.glUniform1i(self._u_bottom_left, 1 if bottom_left else 0)
+        self.glUniform1f(self._u_gamma, float(gamma))
+        self.glUniform1f(self._u_brightness, float(brightness))
+
+        self.glBindVertexArray(self._vao)
+        self.glDrawArrays(self.GL_TRIANGLE_STRIP, 0, 4)
+        self.glBindVertexArray(0)
+        self.glUseProgram(0)
+
     def destroy(self) -> None:
         
         if not self._loaded:
@@ -856,6 +905,9 @@ def run_core(rom_path: str | None = None,
                 sdl2.SDL_GL_MakeCurrent(window, core_gl_ctx)
                 gl_fbo.destroy()
                 core.trigger_hw_context_destroy()
+                if core.vk_context is not None:
+                    core.vk_context.destroy()
+                    core.vk_context = None
             core.unload_rom()
             sdl2.SDL_GL_MakeCurrent(window, gl_ctx)
             if was_hw and core_gl_ctx:
@@ -881,19 +933,26 @@ def run_core(rom_path: str | None = None,
             except Exception:
                 pass
 
+        sdl2.SDL_GL_MakeCurrent(window, core_gl_ctx)
         av_info = core.load_rom(target_rom)
+        sdl2.SDL_GL_MakeCurrent(window, gl_ctx)
         overlay.core_name = core.core_name
         overlay.set_core_options_schema(core.core_options, core.option_choices, core.option_labels)
 
 
         if core.hw_render_enabled:
             sdl2.SDL_GL_MakeCurrent(window, core_gl_ctx)
-            gl_fbo.destroy()
-            max_w = max(av_info.geometry.max_width, av_info.geometry.base_width, 1920)
-            max_h = max(av_info.geometry.max_height, av_info.geometry.base_height, 1440)
-            core.hw_fbo_id = gl_fbo.allocate(max_w, max_h, depth=core.hw_depth, stencil=core.hw_stencil)
-            core.trigger_hw_context_reset()
-            sdl2.SDL_GL_MakeCurrent(window,gl_ctx)
+            if core.hw_context_type == RETRO_HW_CONTEXT_VULKAN:
+                if core.vk_context is None:
+                    core.vk_context = VulkanHWContext(core.vk_negotiation)
+                core.trigger_hw_context_reset()
+            else:
+                gl_fbo.destroy()
+                max_w = max(av_info.geometry.max_width, av_info.geometry.base_width, 1920)
+                max_h = max(av_info.geometry.max_height, av_info.geometry.base_height, 1440)
+                core.hw_fbo_id = gl_fbo.allocate(max_w, max_h, depth=core.hw_depth, stencil=core.hw_stencil)
+                core.trigger_hw_context_reset()
+            sdl2.SDL_GL_MakeCurrent(window, gl_ctx)
             sdl2.SDL_RenderFlush(renderer)
             overlay.ui.invalidate_textures()
 
@@ -1003,6 +1062,9 @@ def run_core(rom_path: str | None = None,
             sdl2.SDL_GL_MakeCurrent(window, core_gl_ctx)
             gl_fbo.destroy()
             core.trigger_hw_context_destroy()
+            if core.vk_context is not None:
+                core.vk_context.destroy()
+                core.vk_context = None
         
         core.unload_rom()
 
@@ -1497,7 +1559,7 @@ def run_core(rom_path: str | None = None,
                     # ===========================================================================
 
                 if core.hw_render_enabled:
-                    if core.frame_width > gl_fbo.width or core.frame_height > gl_fbo.height:
+                    if core.vk_context is None and (core.frame_width > gl_fbo.width or core.frame_height > gl_fbo.height):
                         core.hw_fbo_id = gl_fbo.allocate(
                             core.frame_width,
                             core.frame_height,
@@ -1566,16 +1628,30 @@ def run_core(rom_path: str | None = None,
                 sdl2.SDL_GL_MakeCurrent(window, core_gl_ctx)
                 win_w, win_h = ctypes.c_int(0), ctypes.c_int(0)
                 sdl2.SDL_GetWindowSize(window, ctypes.byref(win_w), ctypes.byref(win_h))
-                gl_fbo.blit_to_window(
-                    win_w.value,
-                    win_h.value,
-                    core.frame_width,
-                    core.frame_height,
-                    bottom_left=core.hw_bottom_left_origin,
-                    linear=overlay.video.linear_filter,
-                    gamma=overlay.video.gamma,
-                    brightness=overlay.video.brightness,
-                )
+                if core.vk_context is not None:
+                    ext_tex = core.vk_context.submit_and_blit_to_gl_tex(core.frame_width, core.frame_height)
+                    gl_fbo.blit_external_texture(
+                        ext_tex,
+                        core.frame_width,
+                        core.frame_height,
+                        win_w.value,
+                        win_h.value,
+                        bottom_left=core.hw_bottom_left_origin,
+                        linear=overlay.video.linear_filter,
+                        gamma=overlay.video.gamma,
+                        brightness=overlay.video.brightness,
+                    )
+                else:
+                    gl_fbo.blit_to_window(
+                        win_w.value,
+                        win_h.value,
+                        core.frame_width,
+                        core.frame_height,
+                        bottom_left=core.hw_bottom_left_origin,
+                        linear=overlay.video.linear_filter,
+                        gamma=overlay.video.gamma,
+                        brightness=overlay.video.brightness,
+                    )
                 sdl2.SDL_GL_MakeCurrent(window, gl_ctx)
                 sdl2.SDL_RenderFlush(renderer)
             else:
@@ -1644,9 +1720,10 @@ def run_core(rom_path: str | None = None,
 
     finally:
         #net_host.stop()
-        if current_rom is not None and core.game_loaded:
+        if current_rom is not None and core is not None and core.game_loaded:
             core.save_sram(sram_path_for(current_rom))
 
+        vk_ctx_to_destroy = core.vk_context if core is not None else None
         if core is not None and core.hw_render_enabled and core_gl_ctx:
             sdl2.SDL_GL_MakeCurrent(window, core_gl_ctx)
             core.trigger_hw_context_destroy()
@@ -1664,12 +1741,19 @@ def run_core(rom_path: str | None = None,
             sdl2.SDL_GL_MakeCurrent(window, core_gl_ctx)
             gl_fbo.destroy()
             sdl2.SDL_GL_MakeCurrent(window, gl_ctx)
-            sdl2.SDL_GL_DeleteContext(core_gl_ctx)
         sdl2.SDL_DestroyRenderer(renderer)
-        sdl2.SDL_DestroyWindow(window)
-        sdl2.SDL_Quit()
+        used_vulkan = core is not None and core.hw_context_type == RETRO_HW_CONTEXT_VULKAN
         if core is not None:
             core.close()
+        if vk_ctx_to_destroy is not None:
+            if core_gl_ctx:
+                sdl2.SDL_GL_MakeCurrent(window, core_gl_ctx)
+            vk_ctx_to_destroy.destroy()
+        if core_gl_ctx:
+            sdl2.SDL_GL_DeleteContext(core_gl_ctx)
+        sdl2.SDL_DestroyWindow(window)
+        if not used_vulkan:
+            sdl2.SDL_Quit()
 
 
 def main() -> None:

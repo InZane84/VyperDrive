@@ -43,6 +43,9 @@ RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY = 31
 RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO = 32
 RETRO_ENVIRONMENT_SET_CONTROLLER_INFO = 35
 RETRO_ENVIRONMENT_SET_GEOMETRY = 37
+RETRO_ENVIRONMENT_EXPERIMENTAL = 0x10000
+RETRO_ENVIRONMENT_GET_HW_RENDER_INTERFACE = 41 | RETRO_ENVIRONMENT_EXPERIMENTAL
+RETRO_ENVIRONMENT_SET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE = 43 | RETRO_ENVIRONMENT_EXPERIMENTAL
 RETRO_ENVIRONMENT_GET_CORE_OPTIONS_VERSION = 52
 RETRO_ENVIRONMENT_SET_CORE_OPTIONS = 53
 RETRO_ENVIRONMENT_GET_PREFERRED_HW_RENDER = 56
@@ -50,6 +53,11 @@ RETRO_ENVIRONMENT_SET_AUDIO_BUFFER_STATUS_CALLBACK = 62
 RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2 = 67
 
 
+RETRO_HW_CONTEXT_VULKAN = 6
+RETRO_HW_RENDER_INTERFACE_VULKAN = 0
+RETRO_HW_RENDER_INTERFACE_VULKAN_VERSION = 1
+RETRO_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_VULKAN = 0
+RETRO_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_VULKAN_VERSION = 1
 
 # Pixel formats
 RETRO_PIXEL_FORMAT_0RGB1555 = 0
@@ -260,6 +268,100 @@ class RetroHWRenderCallback(ctypes.Structure):
         ("debug_context", ctypes.c_bool),
     ]
 
+class RetroVulkanImage(ctypes.Structure):
+    _fields_ = [
+        ("image_view", ctypes.c_uint64),
+        ("image_layout", ctypes.c_int),
+        ("_pad0", ctypes.c_uint32),
+        # VkImageViewCreateInfo embedded by value (80 bytes on 64-bit):
+        ("ci_sType", ctypes.c_int),
+        ("_pad1", ctypes.c_uint32),
+        ("ci_pNext", ctypes.c_void_p),
+        ("ci_flags", ctypes.c_uint32),
+        ("_pad2", ctypes.c_uint32),
+        ("image", ctypes.c_uint64),
+        ("viewType", ctypes.c_int),
+        ("format", ctypes.c_int),
+        ("components", ctypes.c_uint32 * 4),
+        ("subresourceRange", ctypes.c_uint32 * 5),
+    ]
+
+
+CB_VK_SET_IMAGE = ctypes.CFUNCTYPE(
+    None,
+    ctypes.c_void_p,
+    ctypes.POINTER(RetroVulkanImage),
+    ctypes.c_uint32,
+    ctypes.POINTER(ctypes.c_uint64),
+    ctypes.c_uint32,
+)
+CB_VK_GET_SYNC_INDEX = ctypes.CFUNCTYPE(ctypes.c_uint32, ctypes.c_void_p)
+CB_VK_GET_SYNC_INDEX_MASK = ctypes.CFUNCTYPE(ctypes.c_uint32, ctypes.c_void_p)
+CB_VK_SET_COMMAND_BUFFERS = ctypes.CFUNCTYPE(
+    None, ctypes.c_void_p, ctypes.c_uint32, ctypes.POINTER(ctypes.c_void_p)
+)
+CB_VK_WAIT_SYNC_INDEX = ctypes.CFUNCTYPE(None, ctypes.c_void_p)
+CB_VK_LOCK_QUEUE = ctypes.CFUNCTYPE(None, ctypes.c_void_p)
+CB_VK_UNLOCK_QUEUE = ctypes.CFUNCTYPE(None, ctypes.c_void_p)
+CB_VK_SET_SIGNAL_SEMAPHORE = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_uint64)
+
+
+class RetroHWRenderInterfaceVulkan(ctypes.Structure):
+    _fields_ = [
+        ("interface_type", ctypes.c_int),
+        ("interface_version", ctypes.c_uint),
+        ("handle", ctypes.c_void_p),
+        ("instance", ctypes.c_void_p),
+        ("gpu", ctypes.c_void_p),
+        ("device", ctypes.c_void_p),
+        ("get_device_proc_addr", ctypes.c_void_p),
+        ("get_instance_proc_addr", ctypes.c_void_p),
+        ("queue", ctypes.c_void_p),
+        ("queue_index", ctypes.c_uint),
+        ("set_image", CB_VK_SET_IMAGE),
+        ("get_sync_index", CB_VK_GET_SYNC_INDEX),
+        ("get_sync_index_mask", CB_VK_GET_SYNC_INDEX_MASK),
+        ("set_command_buffers", CB_VK_SET_COMMAND_BUFFERS),
+        ("wait_sync_index", CB_VK_WAIT_SYNC_INDEX),
+        ("lock_queue", CB_VK_LOCK_QUEUE),
+        ("unlock_queue", CB_VK_UNLOCK_QUEUE),
+        ("set_signal_semaphore", CB_VK_SET_SIGNAL_SEMAPHORE),
+    ]
+
+
+class RetroHWRenderContextNegotiationInterface(ctypes.Structure):
+    _fields_ = [
+        ("interface_type", ctypes.c_int),
+        ("interface_version", ctypes.c_uint),
+    ]
+
+
+CB_VK_GET_APPLICATION_INFO = ctypes.CFUNCTYPE(ctypes.c_void_p)
+CB_VK_CREATE_DEVICE = ctypes.CFUNCTYPE(
+    ctypes.c_bool,
+    ctypes.c_void_p,  # retro_vulkan_context *context
+    ctypes.c_void_p,  # VkInstance instance
+    ctypes.c_void_p,  # VkPhysicalDevice gpu
+    ctypes.c_void_p,  # VkSurfaceKHR surface
+    ctypes.c_void_p,  # PFN_vkGetInstanceProcAddr get_instance_proc_addr
+    ctypes.POINTER(ctypes.c_char_p),  # required_device_extensions
+    ctypes.c_uint,    # num_required_device_extensions
+    ctypes.POINTER(ctypes.c_char_p),  # required_device_layers
+    ctypes.c_uint,    # num_required_device_layers
+    ctypes.c_void_p,  # const VkPhysicalDeviceFeatures *required_features
+)
+CB_VK_DESTROY_DEVICE = ctypes.CFUNCTYPE(None)
+
+
+class RetroHWRenderContextNegotiationInterfaceVulkan(ctypes.Structure):
+    _fields_ = [
+        ("interface_type", ctypes.c_int),
+        ("interface_version", ctypes.c_uint),
+        ("get_application_info", CB_VK_GET_APPLICATION_INFO),
+        ("create_device", CB_VK_CREATE_DEVICE),
+        ("destroy_device", CB_VK_DESTROY_DEVICE),
+    ]
+
 class LibretroCore:
     """Generic ctypes frontend host for libretro cores."""
 
@@ -335,6 +437,8 @@ class LibretroCore:
         self.hw_proc_resolver = None
         self._hw_context_reset_cb = None
         self._hw_context_destroy_cb = None
+        self.vk_context = None
+        self.vk_negotiation: RetroHWRenderContextNegotiationInterfaceVulkan | None = None
         self._cb_hw_get_fbo = CB_HW_GET_CURRENT_FRAMEBUFFER(lambda: self.hw_fbo_id)
         self._cb_hw_get_proc = CB_HW_GET_PROC_ADDRESS(self._on_hw_get_proc_address)
         self._cb_hw_get_fbo_ptr = ctypes.cast(self._cb_hw_get_fbo, ctypes.c_void_p)
@@ -464,15 +568,15 @@ class LibretroCore:
         elif level == RETRO_LOG_INFO:
             logger.info("%s%s", prefix, text)
         elif level == RETRO_LOG_WARN:
-            logger.warning("%s%s", prefix, text)
+            print(f"[WARN] {prefix}{text}", flush=True)
         else:
-            logger.error("%s%s", prefix, text)
+            print(f"[ERR] {prefix}{text}", flush=True)
 
     def _on_environment(self, cmd: int, data: int) -> bool:
         
         if cmd == RETRO_ENVIRONMENT_SHUTDOWN:
+            print(f"[ENV] {self.core_name} requested SHUTDOWN", flush=True)
             self.shutdown_requested = True
-            return True
         if cmd == RETRO_ENVIRONMENT_GET_VARIABLE:
             if not data:
                 return True  # Core is probing whether GET_VARIABLE is supported
@@ -492,6 +596,10 @@ class LibretroCore:
             return True
         if not data:
             return False
+
+        #if cmd not in (RETRO_ENVIRONMENT_GET_VARIABLE, RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE):
+        #    print(f"[ENV] cmd={cmd} (base={cmd & 0xFFFF}, flags=0x{cmd & ~0xFFFF:X})")
+
         if cmd == RETRO_ENVIRONMENT_SET_ROTATION:
             self.rotation = ctypes.c_uint.from_address(data).value
             return True
@@ -516,13 +624,13 @@ class LibretroCore:
             return True
 
         elif cmd == RETRO_ENVIRONMENT_GET_LOG_INTERFACE:
-         #name = self.core_name.lower()
-         if "mupen" not in self.core_name.lower() and "parallel" not in self.core_name.lower() and "flycast" not in self.core_name.lower():
-             return False
-         ctypes.c_void_p.from_address(data).value = ctypes.cast(
-             self._cb_log, ctypes.c_void_p
-         ).value
-         return True
+            if not any(
+                k in self.core_name.lower()
+                for k in ("mupen", "parallel", "flycast", "pcee")
+            ):
+                return False
+            ctypes.c_void_p.from_address(data).value = ctypes.cast(self._cb_log, ctypes.c_void_p).value
+            return True
 
         elif cmd == RETRO_ENVIRONMENT_SET_MESSAGE:
             msg = RetroMessage.from_address(data)
@@ -595,8 +703,18 @@ class LibretroCore:
             return True
 
         elif cmd == RETRO_ENVIRONMENT_GET_PREFERRED_HW_RENDER:
-            ctypes.c_uint.from_address(data).value = RETRO_HW_CONTEXT_OPENGL_CORE
+            prefer = (
+            RETRO_HW_CONTEXT_VULKAN
+            if any(
+                k in self.core_name.lower()
+                for k in ("pcee", "pcsx2", "lrps2", "parallel", "dolphin", "ppsspp")
+            )
+            else RETRO_HW_CONTEXT_OPENGL_CORE
+            )
+
+            ctypes.c_uint.from_address(data).value = prefer
             return True
+        
         # set that hw renderer
         elif cmd == RETRO_ENVIRONMENT_SET_HW_RENDER:
             hw = RetroHWRenderCallback.from_address(data)
@@ -605,6 +723,7 @@ class LibretroCore:
                 RETRO_HW_CONTEXT_OPENGL_CORE,
                 RETRO_HW_CONTEXT_OPENGLES2,
                 RETRO_HW_CONTEXT_OPENGLES3,
+                RETRO_HW_CONTEXT_VULKAN,
             ):
                 return False
             self.hw_render_enabled = True
@@ -623,6 +742,35 @@ class LibretroCore:
             hw.get_current_framebuffer = self._cb_hw_get_fbo_ptr.value
             hw.get_proc_address = self._cb_hw_get_proc_ptr.value
             return True
+
+        elif cmd == RETRO_ENVIRONMENT_SET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE:
+            neg = RetroHWRenderContextNegotiationInterface.from_address(data)
+            if neg.interface_type == RETRO_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_VULKAN:
+                vneg = RetroHWRenderContextNegotiationInterfaceVulkan.from_address(data)
+                self.vk_negotiation = RetroHWRenderContextNegotiationInterfaceVulkan(
+                    interface_type=vneg.interface_type,
+                    interface_version=vneg.interface_version,
+                    get_application_info=vneg.get_application_info,
+                    create_device=vneg.create_device,
+                    destroy_device=vneg.destroy_device,
+                )
+                return True
+            return False
+
+        elif cmd == RETRO_ENVIRONMENT_GET_HW_RENDER_INTERFACE:
+            try:
+                if self.vk_context is None:
+                    from vyperdrive.vulkan_hw import VulkanHWContext
+                    self.vk_context = VulkanHWContext(self.vk_negotiation)
+                ctypes.c_void_p.from_address(data).value = ctypes.addressof(
+                    self.vk_context.interface
+                )
+                return True
+            except Exception:
+                import traceback
+                traceback.print_exc()
+                return False
+
         return False
 
     def _on_video_refresh(self, data, width: int, height: int, pitch: int) -> None:
@@ -745,6 +893,7 @@ class LibretroCore:
             self._hw_context_reset_cb = None
             self._hw_context_destroy_cb = None
             self._audio_buffer_status_cb = None
+            self.vk_negotiation = None
             
 
     def reset(self) -> None:
@@ -848,13 +997,15 @@ class LibretroCore:
             self._initialized = False
         if getattr(self, "lib", None) is not None:
             handle = self.lib._handle
+            core_lower = self.core_name.lower()
             self.lib = None
-            try:
-                libdl = ctypes.CDLL(None)
-                libdl.dlclose.argtypes = [ctypes.c_void_p]
-                libdl.dlclose.restype = ctypes.c_int
-                while libdl.dlclose(handle) == 0:
+            if not any(k in core_lower for k in ("pcee", "pcsx2", "azahar", "citra")):
+                try:
+                    libdl = ctypes.CDLL(None)
+                    libdl.dlclose.argtypes = [ctypes.c_void_p]
+                    libdl.dlclose.restype = ctypes.c_int
+                    while libdl.dlclose(handle) == 0:
+                        pass
+                except Exception:
                     pass
-            except Exception:
-                pass
 
