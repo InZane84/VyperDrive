@@ -674,16 +674,16 @@ class SDLGLFramebuffer:
         if self._lr_vao:
             return
         verts_bl = (ctypes.c_float * 24)(
-            -1.0, -1.0, 0.0, 1.0,  0.0, 0.0,
-             1.0, -1.0, 0.0, 1.0,  1.0, 0.0,
-            -1.0,  1.0, 0.0, 1.0,  0.0, 1.0,
-             1.0,  1.0, 0.0, 1.0,  1.0, 1.0,
+            0.0, 0.0, 0.0, 1.0,  0.0, 0.0,
+            1.0, 0.0, 0.0, 1.0,  1.0, 0.0,
+            0.0, 1.0, 0.0, 1.0,  0.0, 1.0,
+            1.0, 1.0, 0.0, 1.0,  1.0, 1.0,
         )
         verts_tl = (ctypes.c_float * 24)(
-            -1.0, -1.0, 0.0, 1.0,  0.0, 1.0,
-             1.0, -1.0, 0.0, 1.0,  1.0, 1.0,
-            -1.0,  1.0, 0.0, 1.0,  0.0, 0.0,
-             1.0,  1.0, 0.0, 1.0,  1.0, 0.0,
+            0.0, 0.0, 0.0, 1.0,  0.0, 1.0,
+            1.0, 0.0, 0.0, 1.0,  1.0, 1.0,
+            0.0, 1.0, 0.0, 1.0,  0.0, 0.0,
+            1.0, 1.0, 0.0, 1.0,  1.0, 0.0,
         )
         vao = ctypes.c_uint(0)
         self.glGenVertexArrays(1, ctypes.byref(vao))
@@ -758,12 +758,12 @@ class SDLGLFramebuffer:
         cur_tex_w, cur_tex_h = tex_w, tex_h
         num = len(self._lr_passes)
 
-        # Standard column-major identity MVP matrix
+        # Column-major orthographic matrix mapping [0, 1] -> [-1, 1]
         mvp = (ctypes.c_float * 16)(
-            1.0, 0.0, 0.0, 0.0,
-            0.0, 1.0, 0.0, 0.0,
-            0.0, 0.0, 1.0, 0.0,
-            0.0, 0.0, 0.0, 1.0,
+             2.0,  0.0, 0.0, 0.0,
+             0.0,  2.0, 0.0, 0.0,
+             0.0,  0.0, 1.0, 0.0,
+            -1.0, -1.0, 0.0, 1.0,
         )
 
         #self.glBindVertexArray(self._lr_vao)
