@@ -387,6 +387,7 @@ class SDLGLFramebuffer:
     GL_CLAMP_TO_EDGE = 0x812F
     GL_NEAREST = 0x2600
     GL_LINEAR = 0x2601
+    GL_RGB = 0x1907
     GL_RGBA = 0x1908
     GL_RGBA8 = 0x8058
     GL_UNSIGNED_BYTE = 0x1401
@@ -446,6 +447,10 @@ class SDLGLFramebuffer:
         self._lr_vbo_tl: int = 0
         self._lr_vao: int = 0
         self._lr_frame_count: int = 0
+
+        self._sw_tex: int = 0
+        self._sw_w: int = 0
+        self._sw_h: int = 0
 
     def _proc(self, name: bytes, restype, *argtypes):
         addr = sdl2.SDL_GL_GetProcAddress(name)
@@ -521,6 +526,12 @@ class SDLGLFramebuffer:
         self.glDisableClientState = self._proc(b"glDisableClientState", None, ctypes.c_uint)
         self.glVertexPointer = self._proc(b"glVertexPointer", None, ctypes.c_int, ctypes.c_uint, ctypes.c_int, ctypes.c_void_p)
         self.glTexCoordPointer = self._proc(b"glTexCoordPointer", None, ctypes.c_int, ctypes.c_uint, ctypes.c_int, ctypes.c_void_p)
+        self.glTexSubImage2D = self._proc(
+            b"glTexSubImage2D", None,
+            ctypes.c_uint, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+            ctypes.c_int, ctypes.c_int, ctypes.c_uint, ctypes.c_uint, ctypes.c_void_p
+        )
+        self.glPixelStorei = self._proc(b"glPixelStorei", None, ctypes.c_uint, ctypes.c_int)
 
         self._loaded = True
 
@@ -1108,6 +1119,37 @@ class SDLGLFramebuffer:
         self.glDrawArrays(self.GL_TRIANGLE_STRIP, 0, 4)
         self.glBindVertexArray(0)
         self.glUseProgram(0)
+
+    def upload_rgb24_frame(self, rgb_ptr: ctypes.c_void_p, width: int, height: int) -> int:
+        """Uploads a tightly-packed RGB24 buffer into an OpenGL texture and returns its texture ID."""
+        self._ensure_procs()
+        self.glPixelStorei(0x0CF5, 1)  # GL_UNPACK_ALIGNMENT = 1
+        if self._sw_tex == 0 or self._sw_w != width or self._sw_h != height:
+            if self._sw_tex:
+                tid = ctypes.c_uint(self._sw_tex)
+                self.glDeleteTextures(1, ctypes.byref(tid))
+            tid = ctypes.c_uint(0)
+            self.glGenTextures(1, ctypes.byref(tid))
+            self._sw_tex = int(tid.value)
+            self._sw_w = width
+            self._sw_h = height
+            self.glBindTexture(self.GL_TEXTURE_2D, self._sw_tex)
+            self.glTexParameteri(self.GL_TEXTURE_2D, self.GL_TEXTURE_MIN_FILTER, self.GL_NEAREST)
+            self.glTexParameteri(self.GL_TEXTURE_2D, self.GL_TEXTURE_MAG_FILTER, self.GL_NEAREST)
+            self.glTexParameteri(self.GL_TEXTURE_2D, self.GL_TEXTURE_WRAP_S, self.GL_CLAMP_TO_EDGE)
+            self.glTexParameteri(self.GL_TEXTURE_2D, self.GL_TEXTURE_WRAP_T, self.GL_CLAMP_TO_EDGE)
+            self.glTexImage2D(
+                self.GL_TEXTURE_2D, 0, self.GL_RGB, width, height,
+                0, self.GL_RGB, self.GL_UNSIGNED_BYTE, rgb_ptr
+            )
+        else:
+            self.glBindTexture(self.GL_TEXTURE_2D, self._sw_tex)
+            self.glTexSubImage2D(
+                self.GL_TEXTURE_2D, 0, 0, 0, width, height,
+                self.GL_RGB, self.GL_UNSIGNED_BYTE, rgb_ptr
+            )
+        self.glBindTexture(self.GL_TEXTURE_2D, 0)
+        return self._sw_tex
 
     def destroy(self) -> None:
             
@@ -1725,6 +1767,11 @@ def run_core(rom_path: str | None = None,
     fg_rgba_base[:, :, 3] = np.where(logo_fire_mask, 0, 255)
     fg_rgba_work = fg_rgba_base.copy()
 
+    splash_composite_rgb = logo_base.copy()
+    fire_row_idx = (np.arange(tex_h) * doom_fire.fh) // tex_h
+    fire_col_idx = (np.arange(tex_w) * doom_fire.fw) // tex_w
+    fire_lookup = np.ix_(fire_row_idx, fire_col_idx)
+
 
     if current_rom is not None:
         boot_rom(current_rom)
@@ -2045,26 +2092,40 @@ def run_core(rom_path: str | None = None,
                 sdl2.SDL_DestroyTexture(scanline_tex)
                 scanline_tex = build_scanline_texture(renderer, tex_h, opacity=cur_scanline_alpha)
 
+            use_idle_gl = is_idle and (
+                bool(gl_fbo._lr_passes)
+                or abs(overlay.video.gamma - 1.0) >= 1e-3
+                or abs(overlay.video.brightness) >= 1e-3
+            )
+
+
             if is_idle:
                 # 1. Step tiny fire grid on CPU & upload small texture to GPU
                 fire_small = doom_fire.step()
-                sdl2.SDL_UpdateTexture(
-                    fire_tex, None, fire_small.ctypes.data_as(ctypes.c_void_p), doom_fire.fw * 3
-                )
-
-                # 2. Update foreground sheen only during active sweep frames
                 cycle = frame % (165 + 125)
                 if cycle < 165:
-                    shimmer_rgb = render_boot_logo_frame(logo_base, logo_mask, logo_diag_grid, frame)
-                    fg_rgba_work[:, :, :3] = shimmer_rgb
+                    active_logo_rgb = render_boot_logo_frame(logo_base, logo_mask, logo_diag_grid, frame)
+                else:
+                    active_logo_rgb = logo_base
+
+                if use_idle_gl:
+                    # Composite logo + fire into RGB24 buffer for OpenGL shader pass
+                    splash_composite_rgb[:] = active_logo_rgb
+                    fire_up = fire_small[fire_lookup]
+                    splash_composite_rgb[logo_fire_mask] = fire_up[logo_fire_mask]
+                else:
                     sdl2.SDL_UpdateTexture(
-                        texture, None, fg_rgba_work.ctypes.data_as(ctypes.c_void_p), tex_w * 4
+                        fire_tex, None, fire_small.ctypes.data_as(ctypes.c_void_p), doom_fire.fw * 3
                     )
-                elif cycle == 165:
-                    # Reset once at end of sweep; zero uploads during 125-frame pause
-                    sdl2.SDL_UpdateTexture(
-                        texture, None, fg_rgba_base.ctypes.data_as(ctypes.c_void_p), tex_w * 4
-                    )
+                    if cycle < 165:
+                        fg_rgba_work[:, :, :3] = active_logo_rgb
+                        sdl2.SDL_UpdateTexture(
+                            texture, None, fg_rgba_work.ctypes.data_as(ctypes.c_void_p), tex_w * 4
+                        )
+                    elif cycle == 165:
+                        sdl2.SDL_UpdateTexture(
+                            texture, None, fg_rgba_base.ctypes.data_as(ctypes.c_void_p), tex_w * 4
+                        )
             elif not core.hw_frame_rendered:
                 cur_fmt = get_sdl_pixel_format(core.pixel_format)
                 need_recreate = (
@@ -2125,6 +2186,28 @@ def run_core(rom_path: str | None = None,
                     )
                 sdl2.SDL_GL_MakeCurrent(window, gl_ctx)
                 sdl2.SDL_RenderFlush(renderer)
+
+            elif use_idle_gl:
+                sdl2.SDL_GL_MakeCurrent(window, core_gl_ctx)
+                win_w, win_h = ctypes.c_int(0), ctypes.c_int(0)
+                sdl2.SDL_GetWindowSize(window, ctypes.byref(win_w), ctypes.byref(win_h))
+                sw_tex = gl_fbo.upload_rgb24_frame(
+                    splash_composite_rgb.ctypes.data_as(ctypes.c_void_p), tex_w, tex_h
+                )
+                gl_fbo.blit_external_texture(
+                    sw_tex,
+                    tex_w,
+                    tex_h,
+                    win_w.value,
+                    win_h.value,
+                    bottom_left=False,
+                    linear=overlay.video.linear_filter,
+                    gamma=overlay.video.gamma,
+                    brightness=overlay.video.brightness,
+                )
+                sdl2.SDL_GL_MakeCurrent(window, gl_ctx)
+                sdl2.SDL_RenderFlush(renderer)
+            
             else:
                 sdl2.SDL_RenderClear(renderer)
                 if is_idle:
