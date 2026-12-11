@@ -1592,6 +1592,10 @@ def run_core(rom_path: str | None = None,
             overlay.render(rom_label, last_fps, rewinding=is_rewinding)
             sdl2.SDL_RenderPresent(renderer)
 
+            is_ps2 = core is not None and any(
+                k in core.core_name.lower() for k in ("pcee", "pcsx2", "lrps2")
+            )
+
             if audio_dev > 0:
                 if is_paused or is_rewinding or fast_forward:
                     sdl2.SDL_ClearQueuedAudio(audio_dev)
@@ -1611,15 +1615,19 @@ def run_core(rom_path: str | None = None,
                     core.report_audio_buffer_status(True, occupancy, underrun)
                     
                     # Keep audio buffer near ~55% so PCEE2 doesn't throttle/hold frames
-                    target_bytes = int(max_queued_bytes * 0.55)
-                    wait_start = time.perf_counter()
-                    while (
-                        sdl2.SDL_GetQueuedAudioSize(audio_dev) > target_bytes
-                        and (time.perf_counter() - wait_start) < 0.016
-                    ):
-                        time.sleep(0.0005)
+                    if is_ps2:
+                        target_bytes = int(max_queued_bytes * 0.55)
+                        wait_start = time.perf_counter()
+                        while (
+                            sdl2.SDL_GetQueuedAudioSize(audio_dev) > target_bytes
+                            and (time.perf_counter() - wait_start) < 0.016
+                        ):
+                            time.sleep(0.0005)
+                    else:
+                        while sdl2.SDL_GetQueuedAudioSize(audio_dev) > max_queued_bytes:
+                            time.sleep(0.001)
 
-            if not fast_forward:
+            if not fast_forward and (is_paused or is_rewinding or is_ps2):
                 target_fps = 60.0 if (is_paused or is_rewinding) else max(30.0, fps)
                 target_dt = 1.0 / target_fps
                 elapsed = time.perf_counter() - frame_start

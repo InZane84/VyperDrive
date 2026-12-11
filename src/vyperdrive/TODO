@@ -94,3 +94,5 @@ resolution-aware scanlines that look far richer than a flat alpha overlay
 fix emulator getting PAUSED when switching cores and loading ROMs
 
 gamma/brightness controls don't work with azahar?
+
+Frontend has no VFS interface, using the core's own file access. ? pcee2
