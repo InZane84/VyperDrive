@@ -618,6 +618,11 @@ class LibretroCore:
         if device == RETRO_DEVICE_JOYPAD:
             return self.buttons.get((port, button_id), 0)
         if device == RETRO_DEVICE_ANALOG:
+            if index == RETRO_DEVICE_INDEX_ANALOG_BUTTON:
+                val = self.analogs.get((port, index, button_id), 0)
+                if val:
+                    return val
+                return 32767 if self.buttons.get((port, button_id), 0) else 0
             return self.analogs.get((port, index, button_id), 0)
         if device == RETRO_DEVICE_MOUSE:
             if button_id == RETRO_DEVICE_ID_MOUSE_X:

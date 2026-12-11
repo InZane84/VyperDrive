@@ -848,7 +848,8 @@ def run_core(rom_path: str | None = None,
                                                          "citra",
                                                          "azahar",
                                                          "dolphin",
-                                                         "lrps2"))
+                                                         "lrps2",
+                                                         "pcee"))
         ):
             was_hw = core.hw_render_enabled
             if was_hw:
@@ -965,7 +966,7 @@ def run_core(rom_path: str | None = None,
         if core is None or not core.game_loaded or current_rom is None:
             return
 
-        if any(k in str(core_path).lower() for k in ("azahar", "citra", "blastem")):
+        if any(k in str(core_path).lower() for k in ("azahar", "pcee", "citra", "blastem")):
             core.save_sram(sram_path_for(current_rom))
             overlay.shutdown()
             sdl2.SDL_Quit()
@@ -1401,7 +1402,8 @@ def run_core(rom_path: str | None = None,
                                   "swanstation",
                                   "azahar",
                                   "citra",
-                                  "melonds")
+                                  "melonds",
+                                  "pcee")
                     )
                     if not is_3d_core:
                         lr_mask = (1 << RETRO_DEVICE_ID_JOYPAD_LEFT) | (1 << RETRO_DEVICE_ID_JOYPAD_RIGHT)
@@ -1480,8 +1482,12 @@ def run_core(rom_path: str | None = None,
                     # uncommenting the above broke REWIND
 
                     # don't save 3d hw core snapshots which tanks the fps (unplayable on azahar)
+                    is_heavy_3d = any(
+                        k in core.core_name.lower()
+                        for k in ("pcee", "pcsx2", "lrps2", "parallel", "mupen", "flycast", "dolphin", "azahar", "citra"))
                     if (
                         not core.hw_render_enabled
+                        and not is_heavy_3d
                         and frame % 4 == 0
                         and 0 < core.lib.retro_serialize_size() <= 1_048_576
                     ):

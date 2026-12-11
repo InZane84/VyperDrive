@@ -44,8 +44,10 @@ CORE_TO_LIBRETRO_SYSTEM: dict[str, str] = {
     "picodrive": "Sega - Mega Drive - Genesis",
     "mupen64plus": "Nintendo - Nintendo 64",
     "parallel_n64": "Nintendo - Nintendo 64",
+    "parallel ps2": "Sony - PlayStation 2",
     "pcsx2": "Sony - PlayStation 2",
     "lrps2": "Sony - PlayStation 2",
+    "pcee2": "Sony - PlayStation 2",
     "swanstation": "Sony - PlayStation",
     "duckstation": "Sony - PlayStation",
     "pcsx": "Sony - PlayStation",
@@ -72,7 +74,7 @@ CORE_TO_LIBRETRO_SYSTEM: dict[str, str] = {
 ART_CATEGORIES = ("Named_Boxarts", "Named_Titles", "Named_Snaps")
 
 
-def resolve_system_name(core_name: str, rom_path: Path | None = None) -> str:
+def resolve_system_name(core_name: str, rom_path: Path | None = None) -> str | None:
     low = core_name.lower()
     for key, sys_name in CORE_TO_LIBRETRO_SYSTEM.items():
         if key in low:
@@ -99,6 +101,8 @@ def resolve_system_name(core_name: str, rom_path: Path | None = None) -> str:
             return "Sega - Dreamcast"
         if ext in (".cue", ".chd", ".pbp"):
             return "Sony - PlayStation"
+        if ext in (".iso", ".cso", ".zso"):
+            return "Sony - PlayStation 2"
     return None
 
 
@@ -159,6 +163,8 @@ class ArtworkManager:
         auto_download: bool = True,
     ) -> Path | None:
         sys_name = resolve_system_name(core_name, rom_path)
+        if not sys_name:
+            return None
         clean_stem = sanitize_libretro_name(rom_path.stem)
         local_path = self.cache_dir / sys_name / category / f"{clean_stem}.png"
         if local_path.exists():
