@@ -1595,14 +1595,33 @@ def run_core(rom_path: str | None = None,
             if audio_dev > 0:
                 if is_paused or is_rewinding or fast_forward:
                     sdl2.SDL_ClearQueuedAudio(audio_dev)
-                elif core.audio_buffer:
-                    audio_bytes = bytes(core.audio_buffer)
-                    sdl2.SDL_QueueAudio(audio_dev, audio_bytes, len(audio_bytes))
-                    while sdl2.SDL_GetQueuedAudioSize(audio_dev) > max_queued_bytes:
-                        time.sleep(0.001)
+                    
+                    if core is not None:
+                        core.report_audio_buffer_status(False, 0, False)
+                
+                elif core is not None:
+                    
+                    if core.audio_buffer:
+                        audio_bytes = bytes(core.audio_buffer)
+                        sdl2.SDL_QueueAudio(audio_dev, audio_bytes, len(audio_bytes))
+                    
+                    queued = sdl2.SDL_GetQueuedAudioSize(audio_dev)
+                    occupancy = int((queued * 100) / max(1, max_queued_bytes))
+                    underrun = queued < (max_queued_bytes // 5)
+                    core.report_audio_buffer_status(True, occupancy, underrun)
+                    
+                    # Keep audio buffer near ~55% so PCEE2 doesn't throttle/hold frames
+                    target_bytes = int(max_queued_bytes * 0.55)
+                    wait_start = time.perf_counter()
+                    while (
+                        sdl2.SDL_GetQueuedAudioSize(audio_dev) > target_bytes
+                        and (time.perf_counter() - wait_start) < 0.016
+                    ):
+                        time.sleep(0.0005)
 
-            if is_paused or is_rewinding:
-                target_dt = 1.0 / 60.0
+            if not fast_forward:
+                target_fps = 60.0 if (is_paused or is_rewinding) else max(30.0, fps)
+                target_dt = 1.0 / target_fps
                 elapsed = time.perf_counter() - frame_start
                 if elapsed < target_dt - 0.001:
                     time.sleep(target_dt - elapsed - 0.0005)

@@ -46,6 +46,7 @@ RETRO_ENVIRONMENT_SET_GEOMETRY = 37
 RETRO_ENVIRONMENT_GET_CORE_OPTIONS_VERSION = 52
 RETRO_ENVIRONMENT_SET_CORE_OPTIONS = 53
 RETRO_ENVIRONMENT_GET_PREFERRED_HW_RENDER = 56
+RETRO_ENVIRONMENT_SET_AUDIO_BUFFER_STATUS_CALLBACK = 62
 RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2 = 67
 
 
@@ -160,6 +161,9 @@ class RetroSystemAVInfo(ctypes.Structure):
     ]
 
 
+class RetroAudioBufferStatusCallback(ctypes.Structure):
+    _fields_ = [("callback", ctypes.c_void_p)]
+
 class RetroInputDescriptor(ctypes.Structure):
     _fields_ = [
         ("port", ctypes.c_uint),
@@ -185,19 +189,40 @@ class RetroMessage(ctypes.Structure):
 
 
 # Callback types
-CB_ENVIRONMENT = ctypes.CFUNCTYPE(ctypes.c_bool, ctypes.c_uint, ctypes.c_void_p)
-CB_VIDEO_REFRESH = ctypes.CFUNCTYPE(
-    None, ctypes.c_void_p, ctypes.c_uint, ctypes.c_uint, ctypes.c_size_t
-)
-CB_AUDIO_SAMPLE = ctypes.CFUNCTYPE(None, ctypes.c_int16, ctypes.c_int16)
-CB_AUDIO_SAMPLE_BATCH = ctypes.CFUNCTYPE(
-    ctypes.c_size_t, ctypes.POINTER(ctypes.c_int16), ctypes.c_size_t
-)
+CB_ENVIRONMENT = ctypes.CFUNCTYPE(ctypes.c_bool,
+                                  ctypes.c_uint,
+                                  ctypes.c_void_p)
+
+CB_VIDEO_REFRESH = ctypes.CFUNCTYPE(None,
+                                    ctypes.c_void_p,
+                                    ctypes.c_uint,
+                                    ctypes.c_uint,
+                                    ctypes.c_size_t)
+
+CB_AUDIO_SAMPLE = ctypes.CFUNCTYPE(None,
+                                   ctypes.c_int16,
+                                   ctypes.c_int16)
+
+CB_AUDIO_SAMPLE_BATCH = ctypes.CFUNCTYPE(ctypes.c_size_t,
+                                         ctypes.POINTER(ctypes.c_int16),
+                                         ctypes.c_size_t)
+
+CB_AUDIO_BUFFER_STATUS = ctypes.CFUNCTYPE(None,
+                                          ctypes.c_bool,
+                                          ctypes.c_uint,
+                                          ctypes.c_bool)
+
 CB_INPUT_POLL = ctypes.CFUNCTYPE(None)
-CB_INPUT_STATE = ctypes.CFUNCTYPE(
-    ctypes.c_int16, ctypes.c_uint, ctypes.c_uint, ctypes.c_uint, ctypes.c_uint
-)
-CB_LOG_PRINTF = ctypes.CFUNCTYPE(None, ctypes.c_int, ctypes.c_char_p)
+
+CB_INPUT_STATE = ctypes.CFUNCTYPE(ctypes.c_int16,
+                                  ctypes.c_uint,
+                                  ctypes.c_uint,
+                                  ctypes.c_uint,
+                                  ctypes.c_uint)
+
+CB_LOG_PRINTF = ctypes.CFUNCTYPE(None,
+                                 ctypes.c_int,
+                                 ctypes.c_char_p)
 
 
 class RetroLogCallback(ctypes.Structure):
@@ -278,6 +303,8 @@ class LibretroCore:
         self.aspect_ratio : float = 0.0
         self.frame_buffer: bytes | None = None
         self.audio_buffer = bytearray()
+        self._audio_buffer_status_cb = None
+
 
         # Input & Core state
         self.buttons: dict[tuple[int, int], int] = {}
@@ -558,6 +585,15 @@ class LibretroCore:
             self._options_dirty = False
             return True
 
+        elif cmd == RETRO_ENVIRONMENT_SET_AUDIO_BUFFER_STATUS_CALLBACK:
+            cb_struct = RetroAudioBufferStatusCallback.from_address(data)
+            self._audio_buffer_status_cb = (
+                CB_AUDIO_BUFFER_STATUS(cb_struct.callback)
+                if cb_struct.callback
+                else None
+            )
+            return True
+
         elif cmd == RETRO_ENVIRONMENT_GET_PREFERRED_HW_RENDER:
             ctypes.c_uint.from_address(data).value = RETRO_HW_CONTEXT_OPENGL_CORE
             return True
@@ -708,6 +744,7 @@ class LibretroCore:
             self.hw_frame_rendered = False
             self._hw_context_reset_cb = None
             self._hw_context_destroy_cb = None
+            self._audio_buffer_status_cb = None
             
 
     def reset(self) -> None:
@@ -744,6 +781,14 @@ class LibretroCore:
         self.lib.retro_run()
         self.mouse_rel_x.clear()
         self.mouse_rel_y.clear()
+
+    def report_audio_buffer_status(
+        self, active: bool, occupancy: int, underrun_likely: bool
+    ) -> None:
+        if self._audio_buffer_status_cb is not None:
+            self._audio_buffer_status_cb(
+                active, max(0, min(100, int(occupancy))), underrun_likely
+            )
 
     def serialize_state(self, compress_level: int = 1) -> bytes | None:
         if not self.game_loaded:
