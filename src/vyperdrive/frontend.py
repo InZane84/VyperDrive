@@ -445,6 +445,7 @@ class SDLGLFramebuffer:
         self._lr_passes: list[dict] = []
         self._lr_vbo: int = 0
         self._lr_vbo_tl: int = 0
+        self._lr_vbo_p0: int = 0
         self._lr_vao: int = 0
         self._lr_frame_count: int = 0
 
@@ -532,6 +533,11 @@ class SDLGLFramebuffer:
             ctypes.c_int, ctypes.c_int, ctypes.c_uint, ctypes.c_uint, ctypes.c_void_p
         )
         self.glPixelStorei = self._proc(b"glPixelStorei", None, ctypes.c_uint, ctypes.c_int)
+
+        self.glColorMask = self._proc(
+            b"glColorMask", None, ctypes.c_ubyte, ctypes.c_ubyte, ctypes.c_ubyte, ctypes.c_ubyte
+        )
+        self.glBindSampler = self._proc(b"glBindSampler", None, ctypes.c_uint, ctypes.c_uint)
 
         self._loaded = True
 
@@ -752,6 +758,9 @@ class SDLGLFramebuffer:
         if not self._lr_passes or not src_tex:
             return False
 
+        self.glColorMask(1, 1, 1, 1)
+        self.glBindSampler(0, 0)
+        self.glBindVertexArray(self._lr_vao)
         self._lr_frame_count = (self._lr_frame_count + 1) & 0x7FFFFFFF
         cur_tex = src_tex
         cur_w, cur_h = src_w, src_h
@@ -820,12 +829,30 @@ class SDLGLFramebuffer:
             prog = p["prog"]
             self.glUseProgram(prog)
 
-            loc_v = self.glGetAttribLocation(prog, b"VertexCoord")
-            loc_t = self.glGetAttribLocation(prog, b"TexCoord")
-            self.glBindVertexArray(self._lr_vao if (loc_v >= 0 or loc_t >= 0) else 0)
+            # Always keep _lr_vao bound (VAO 0 is invalid in GL 3.3 Core contexts like Azahar)
+            self.glBindVertexArray(self._lr_vao)
 
-            use_vbo = self._lr_vbo_tl if (idx == 0 and not bottom_left) else self._lr_vbo
-            self.glBindBuffer(self.GL_ARRAY_BUFFER, use_vbo)
+            if idx == 0:
+                u_max = min(1.0, float(src_w) / max(1.0, float(tex_w)))
+                v_max = min(1.0, float(src_h) / max(1.0, float(tex_h)))
+                v0, v1 = (0.0, v_max) if bottom_left else (v_max, 0.0)
+
+                p0_verts = (ctypes.c_float * 24)(
+                    0.0, 0.0, 0.0, 1.0,  0.0,   v0,
+                    1.0, 0.0, 0.0, 1.0,  u_max, v0,
+                    0.0, 1.0, 0.0, 1.0,  0.0,   v1,
+                    1.0, 1.0, 0.0, 1.0,  u_max, v1,
+                )
+                if not self._lr_vbo_p0:
+                    vbo_id = ctypes.c_uint(0)
+                    self.glGenBuffers(1, ctypes.byref(vbo_id))
+                    self._lr_vbo_p0 = int(vbo_id.value)
+                use_vbo = self._lr_vbo_p0
+                self.glBindBuffer(self.GL_ARRAY_BUFFER, use_vbo)
+                self.glBufferData(self.GL_ARRAY_BUFFER, ctypes.sizeof(p0_verts), p0_verts, 0x88E0)  # GL_STREAM_DRAW
+            else:
+                use_vbo = self._lr_vbo
+                self.glBindBuffer(self.GL_ARRAY_BUFFER, use_vbo)
 
             # Bind VertexCoord & TexCoord (or legacy gl_Vertex / gl_MultiTexCoord0)
             loc_v = self.glGetAttribLocation(prog, b"VertexCoord")
@@ -866,19 +893,27 @@ class SDLGLFramebuffer:
             self.glMatrixMode(0x1700)  # GL_MODELVIEW
             self.glLoadMatrixf(mvp)
 
-            in_w = min(float(cur_w), float(out_w)) if is_last else float(cur_w)
-            in_h = min(float(cur_h), float(out_h)) if is_last else float(cur_h)
-            in_size = (float(out_w), float(out_h)) if p.get("is_standalone") else (in_w, in_h)
-
-            if p.get("is_standalone"):
-                tex_size = (float(out_w), float(out_h))
-            elif is_last and (cur_w > out_w or cur_h > out_h):
+            if idx == 0:
+                in_w, in_h = float(cur_w), float(cur_h)
+                in_size = (in_w, in_h)
+                tex_size = (float(cur_tex_w), float(cur_tex_h))
+            elif p.get("is_standalone"):
+                in_w, in_h = float(out_w), float(out_h)
+                in_size = (in_w, in_h)
                 tex_size = (in_w, in_h)
             else:
-                tex_size = (float(cur_tex_w), float(cur_tex_h))
+                in_w = min(float(cur_w), float(out_w)) if is_last else float(cur_w)
+                in_h = min(float(cur_h), float(out_h)) if is_last else float(cur_h)
+                in_size = (in_w, in_h)
+                tex_size = (
+                    (in_w, in_h)
+                    if (is_last and (cur_w > out_w or cur_h > out_h))
+                    else (float(cur_tex_w), float(cur_tex_h))
+                )
 
-            orig_in = (float(out_w), float(out_h)) if p.get("is_standalone") else (in_w if is_last else float(src_w), in_h if is_last else float(src_h))
-            orig_tex = (float(out_w), float(out_h)) if p.get("is_standalone") else tex_size
+            orig_in = (in_w if is_last else float(src_w), in_h if is_last else float(src_h))
+            orig_tex = (float(tex_w), float(tex_h))
+
             # Standard Libretro resolution & frame uniforms
             for name, vals in (
                 (b"InputSize", in_size),
@@ -890,15 +925,15 @@ class SDLGLFramebuffer:
                 loc = self.glGetUniformLocation(prog, name)
                 if loc >= 0:
                     self.glUniform2f(loc, *vals)
-
-
+            
             u_fc = self.glGetUniformLocation(prog, b"FrameCount")
             if u_fc >= 0:
-                self.glUniform1i(u_fc, self._lr_frame_count)
+                 self.glUniform1i(u_fc, self._lr_frame_count)
             u_fd = self.glGetUniformLocation(prog, b"FrameDirection")
             if u_fd >= 0:
                 self.glUniform1i(u_fd, 1)
-
+            
+            
             # Apply #pragma parameter defaults
             for param_name, param_val in p["params"].items():
                 loc = self.glGetUniformLocation(prog, param_name.encode("utf-8"))
@@ -1189,6 +1224,10 @@ class SDLGLFramebuffer:
             vbo_id = ctypes.c_uint(self._lr_vbo_tl)
             self.glDeleteBuffers(1, ctypes.byref(vbo_id))
             self._lr_vbo_tl = 0
+        if self._lr_vbo_p0:
+            vbo_id = ctypes.c_uint(self._lr_vbo_p0)
+            self.glDeleteBuffers(1, ctypes.byref(vbo_id))
+            self._lr_vbo_p0 = 0
         if self._lr_vao:
             vao_id = ctypes.c_uint(self._lr_vao)
             self.glDeleteVertexArrays(1, ctypes.byref(vao_id))
