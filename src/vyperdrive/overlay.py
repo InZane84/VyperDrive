@@ -1325,7 +1325,9 @@ class VyperOverlay:
                                 )
                                 imgui.image(imgui.ImTextureRef(tid), imgui.ImVec2(disp_w, disp_h))
                             else:
-                                imgui.text_disabled("Fetching / No art found...")
+                                imgui.text_disabled("No local art found.")
+                                if imgui.is_item_hovered():
+                                    imgui.set_tooltip(f"Place PNGs in {self.artwork.cache_dir}")
                             # Pin the Launch button at the bottom of the preview pane
                             avail_after = imgui.get_content_region_avail()
                             if avail_after.y > btn_h:
