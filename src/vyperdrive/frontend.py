@@ -379,8 +379,11 @@ class SDLGLFramebuffer:
     GL_LINEAR = 0x2601
     GL_RGB = 0x1907
     GL_RGBA = 0x1908
+    GL_BGRA = 0x80E1
     GL_RGBA8 = 0x8058
     GL_UNSIGNED_BYTE = 0x1401
+    GL_UNSIGNED_SHORT_5_6_5 = 0x8363
+    GL_UNSIGNED_SHORT_1_5_5_5_REV = 0x8366
     GL_DEPTH_COMPONENT24 = 0x81A6
     GL_DEPTH24_STENCIL8 = 0x88F0
     GL_COLOR_BUFFER_BIT = 0x00004000
@@ -1388,6 +1391,7 @@ class SDLGLFramebuffer:
         linear: bool = False,
         gamma: float = 1.0,
         brightness: float = 0.0,
+        dst_rect: tuple[int, int, int, int] | None = None,
     ) -> None:
         if not ext_tex:
             return
@@ -1403,9 +1407,24 @@ class SDLGLFramebuffer:
         active_tex = ext_tex
         use_bl = bottom_left
 
+        vp_x, vp_y, vp_w, vp_h = dst_rect if dst_rect is not None else (0, 0, win_w, win_h)
+
         if self._lr_passes:
+            if dst_rect is not None:
+                self.glBindFramebuffer(self.GL_FRAMEBUFFER, 0)
+                self.glViewport(0, 0, win_w, win_h)
+                self.glClearColor(0.0, 0.0, 0.0, 1.0)
+                self.glClear(self.GL_COLOR_BUFFER_BIT)
             lr_res = self._run_libretro_passes(
-                ext_tex, tex_w, tex_h, tex_w, tex_h, win_w, win_h, bottom_left, to_fbo=need_grade
+                ext_tex,
+                tex_w,
+                tex_h,
+                tex_w,
+                tex_h,
+                vp_w,
+                vp_h,
+                bottom_left,
+                to_fbo=need_grade or (dst_rect is not None),
             )
             if lr_res == -1:
                 return
@@ -1417,6 +1436,8 @@ class SDLGLFramebuffer:
         self.glViewport(0, 0, win_w, win_h)
         self.glClearColor(0.0, 0.0, 0.0, 1.0)
         self.glClear(self.GL_COLOR_BUFFER_BIT)
+        if dst_rect is not None:
+            self.glViewport(vp_x, vp_y, vp_w, vp_h)
 
         self.glUseProgram(self._prog)
         self.glActiveTexture(self.GL_TEXTURE0)
@@ -1436,6 +1457,71 @@ class SDLGLFramebuffer:
         self.glDrawArrays(self.GL_TRIANGLE_STRIP, 0, 4)
         self.glBindVertexArray(0)
         self.glUseProgram(0)
+
+    def upload_sw_frame(
+        self,
+        buf_ptr: ctypes.c_void_p,
+        width: int,
+        height: int,
+        pitch: int,
+        retro_fmt: int,
+    ) -> int:
+        """Uploads a Libretro software framebuffer (XRGB8888, RGB565, or 0RGB1555) to OpenGL."""
+        self._ensure_procs()
+        if retro_fmt == RETRO_PIXEL_FORMAT_XRGB8888:
+            gl_fmt, gl_type, bpp = self.GL_BGRA, self.GL_UNSIGNED_BYTE, 4
+        elif retro_fmt == RETRO_PIXEL_FORMAT_0RGB1555:
+            gl_fmt, gl_type, bpp = self.GL_BGRA, self.GL_UNSIGNED_SHORT_1_5_5_5_REV, 2
+        else:
+            gl_fmt, gl_type, bpp = self.GL_RGB, self.GL_UNSIGNED_SHORT_5_6_5, 2
+
+        row_pixels = max(width, pitch // bpp)
+        self.glPixelStorei(0x0CF5, 1)  # GL_UNPACK_ALIGNMENT = 1
+        self.glPixelStorei(0x0CF2, row_pixels)  # GL_UNPACK_ROW_LENGTH
+
+        key_fmt = (width, height, retro_fmt)
+        if self._sw_tex == 0 or getattr(self, "_sw_key", None) != key_fmt:
+            if self._sw_tex:
+                tid = ctypes.c_uint(self._sw_tex)
+                self.glDeleteTextures(1, ctypes.byref(tid))
+            tid = ctypes.c_uint(0)
+            self.glGenTextures(1, ctypes.byref(tid))
+            self._sw_tex = int(tid.value)
+            self._sw_w = width
+            self._sw_h = height
+            self._sw_key = key_fmt
+            self.glBindTexture(self.GL_TEXTURE_2D, self._sw_tex)
+            self.glTexParameteri(self.GL_TEXTURE_2D, self.GL_TEXTURE_MIN_FILTER, self.GL_NEAREST)
+            self.glTexParameteri(self.GL_TEXTURE_2D, self.GL_TEXTURE_MAG_FILTER, self.GL_NEAREST)
+            self.glTexParameteri(self.GL_TEXTURE_2D, self.GL_TEXTURE_WRAP_S, self.GL_CLAMP_TO_EDGE)
+            self.glTexParameteri(self.GL_TEXTURE_2D, self.GL_TEXTURE_WRAP_T, self.GL_CLAMP_TO_EDGE)
+            self.glTexImage2D(
+                self.GL_TEXTURE_2D,
+                0,
+                self.GL_RGBA8,
+                width,
+                height,
+                0,
+                gl_fmt,
+                gl_type,
+                buf_ptr,
+            )
+        else:
+            self.glBindTexture(self.GL_TEXTURE_2D, self._sw_tex)
+            self.glTexSubImage2D(
+                self.GL_TEXTURE_2D,
+                0,
+                0,
+                0,
+                width,
+                height,
+                gl_fmt,
+                gl_type,
+                buf_ptr,
+            )
+        self.glPixelStorei(0x0CF2, 0)
+        self.glBindTexture(self.GL_TEXTURE_2D, 0)
+        return self._sw_tex
 
     def upload_rgb24_frame(self, rgb_ptr: ctypes.c_void_p, width: int, height: int) -> int:
         """Uploads a tightly-packed RGB24 buffer into an OpenGL texture and returns its texture ID."""
@@ -2483,10 +2569,17 @@ def run_core(
                 sdl2.SDL_DestroyTexture(scanline_tex)
                 scanline_tex = build_scanline_texture(renderer, tex_h, opacity=cur_scanline_alpha)
 
-            use_idle_gl = is_idle and (
+            has_gl_post = (
                 bool(gl_fbo._lr_passes)
                 or abs(overlay.video.gamma - 1.0) >= 1e-3
                 or abs(overlay.video.brightness) >= 1e-3
+            )
+            use_idle_gl = is_idle and has_gl_post
+            use_sw_gl = (
+                not is_idle
+                and not core.hw_frame_rendered
+                and bool(core.frame_buffer)
+                and has_gl_post
             )
 
             if is_idle:
@@ -2518,7 +2611,7 @@ def run_core(
                         sdl2.SDL_UpdateTexture(
                             texture, None, fg_rgba_base.ctypes.data_as(ctypes.c_void_p), tex_w * 4
                         )
-            elif not core.hw_frame_rendered:
+            elif not core.hw_frame_rendered and not use_sw_gl:
                 cur_fmt = get_sdl_pixel_format(core.pixel_format)
                 need_recreate = (
                     (core.frame_width != tex_w)
@@ -2577,6 +2670,44 @@ def run_core(
                         gamma=overlay.video.gamma,
                         brightness=overlay.video.brightness,
                     )
+                sdl2.SDL_GL_MakeCurrent(window, gl_ctx)
+                sdl2.SDL_RenderFlush(renderer)
+
+            elif use_sw_gl:
+                sdl2.SDL_GL_MakeCurrent(window, core_gl_ctx)
+                win_w, win_h = ctypes.c_int(0), ctypes.c_int(0)
+                sdl2.SDL_GetWindowSize(window, ctypes.byref(win_w), ctypes.byref(win_h))
+                aspect = getattr(core, "aspect_ratio", 0.0)
+                if aspect <= 0.0:
+                    aspect = core.frame_width / max(1.0, float(core.frame_height))
+                if win_w.value / max(1.0, float(win_h.value)) > aspect:
+                    dst_h = win_h.value
+                    dst_w = max(1, int(round(dst_h * aspect)))
+                else:
+                    dst_w = win_w.value
+                    dst_h = max(1, int(round(dst_w / aspect)))
+                dst_x = (win_w.value - dst_w) // 2
+                dst_y = (win_h.value - dst_h) // 2
+
+                sw_tex = gl_fbo.upload_sw_frame(
+                    core.frame_buffer,
+                    core.frame_width,
+                    core.frame_height,
+                    core.frame_pitch,
+                    core.pixel_format,
+                )
+                gl_fbo.blit_external_texture(
+                    sw_tex,
+                    core.frame_width,
+                    core.frame_height,
+                    win_w.value,
+                    win_h.value,
+                    bottom_left=False,
+                    linear=overlay.video.linear_filter,
+                    gamma=overlay.video.gamma,
+                    brightness=overlay.video.brightness,
+                    dst_rect=(dst_x, dst_y, dst_w, dst_h),
+                )
                 sdl2.SDL_GL_MakeCurrent(window, gl_ctx)
                 sdl2.SDL_RenderFlush(renderer)
 
