@@ -387,6 +387,7 @@ class SDLGLFramebuffer:
     GL_CLAMP_TO_EDGE = 0x812F
     GL_NEAREST = 0x2600
     GL_LINEAR = 0x2601
+    GL_RGB = 0x1907
     GL_RGBA = 0x1908
     GL_RGBA8 = 0x8058
     GL_UNSIGNED_BYTE = 0x1401
@@ -397,6 +398,13 @@ class SDLGLFramebuffer:
     GL_FRAGMENT_SHADER = 0x8B30
     GL_CREATE_PROGRAM = 0x8B82
     GL_TRIANGLE_STRIP = 0x0005
+
+    GL_COMPILE_STATUS = 0x8B81
+    GL_LINK_STATUS = 0x8B82
+    GL_INFO_LOG_LENGTH = 0x8B84
+    GL_FLOAT = 0x1406
+    GL_ARRAY_BUFFER = 0x8892
+    GL_STATIC_DRAW = 0x88E4
 
     _VERT_SRC = b"""#version 330 core
     out vec2 v_uv;
@@ -433,6 +441,17 @@ class SDLGLFramebuffer:
         self._loaded = False
         self._prog: int = 0
         self._vao: int = 0
+
+        self._lr_passes: list[dict] = []
+        self._lr_vbo: int = 0
+        self._lr_vbo_tl: int = 0
+        self._lr_vbo_p0: int = 0
+        self._lr_vao: int = 0
+        self._lr_frame_count: int = 0
+
+        self._sw_tex: int = 0
+        self._sw_w: int = 0
+        self._sw_h: int = 0
 
     def _proc(self, name: bytes, restype, *argtypes):
         addr = sdl2.SDL_GL_GetProcAddress(name)
@@ -486,7 +505,459 @@ class SDLGLFramebuffer:
         self.glDeleteVertexArrays = self._proc(b"glDeleteVertexArrays", None, ctypes.c_int, ctypes.POINTER(ctypes.c_uint))
         self.glDrawArrays = self._proc(b"glDrawArrays", None, ctypes.c_uint, ctypes.c_int, ctypes.c_int)
 
+        self.glGetShaderiv = self._proc(b"glGetShaderiv", None, ctypes.c_uint, ctypes.c_uint, ctypes.POINTER(ctypes.c_int))
+        self.glGetShaderInfoLog = self._proc(b"glGetShaderInfoLog", None, ctypes.c_uint, ctypes.c_int, ctypes.POINTER(ctypes.c_int), ctypes.c_char_p)
+        self.glGetProgramiv = self._proc(b"glGetProgramiv", None, ctypes.c_uint, ctypes.c_uint, ctypes.POINTER(ctypes.c_int))
+        self.glGetProgramInfoLog = self._proc(b"glGetProgramInfoLog", None, ctypes.c_uint, ctypes.c_int, ctypes.POINTER(ctypes.c_int), ctypes.c_char_p)
+        self.glUniform4f = self._proc(b"glUniform4f", None, ctypes.c_int, ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.c_float)
+        self.glUniformMatrix4fv = self._proc(b"glUniformMatrix4fv", None, ctypes.c_int, ctypes.c_int, ctypes.c_ubyte, ctypes.POINTER(ctypes.c_float))
+        self.glGetAttribLocation = self._proc(b"glGetAttribLocation", ctypes.c_int, ctypes.c_uint, ctypes.c_char_p)
+        self.glEnableVertexAttribArray = self._proc(b"glEnableVertexAttribArray", None, ctypes.c_uint)
+        self.glDisableVertexAttribArray = self._proc(b"glDisableVertexAttribArray", None, ctypes.c_uint)
+        self.glVertexAttribPointer = self._proc(b"glVertexAttribPointer", None, ctypes.c_uint, ctypes.c_int, ctypes.c_uint, ctypes.c_ubyte, ctypes.c_int, ctypes.c_void_p)
+        self.glGenBuffers = self._proc(b"glGenBuffers", None, ctypes.c_int, ctypes.POINTER(ctypes.c_uint))
+        self.glBindBuffer = self._proc(b"glBindBuffer", None, ctypes.c_uint, ctypes.c_uint)
+        self.glBufferData = self._proc(b"glBufferData", None, ctypes.c_uint, ctypes.c_ssize_t, ctypes.c_void_p, ctypes.c_uint)
+        self.glDeleteBuffers = self._proc(b"glDeleteBuffers", None, ctypes.c_int, ctypes.POINTER(ctypes.c_uint))
+
+        self.glMatrixMode = self._proc(b"glMatrixMode", None, ctypes.c_uint)
+        self.glLoadMatrixf = self._proc(b"glLoadMatrixf", None, ctypes.POINTER(ctypes.c_float))
+
+        self.glEnableClientState = self._proc(b"glEnableClientState", None, ctypes.c_uint)
+        self.glDisableClientState = self._proc(b"glDisableClientState", None, ctypes.c_uint)
+        self.glVertexPointer = self._proc(b"glVertexPointer", None, ctypes.c_int, ctypes.c_uint, ctypes.c_int, ctypes.c_void_p)
+        self.glTexCoordPointer = self._proc(b"glTexCoordPointer", None, ctypes.c_int, ctypes.c_uint, ctypes.c_int, ctypes.c_void_p)
+        self.glTexSubImage2D = self._proc(
+            b"glTexSubImage2D", None,
+            ctypes.c_uint, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+            ctypes.c_int, ctypes.c_int, ctypes.c_uint, ctypes.c_uint, ctypes.c_void_p
+        )
+        self.glPixelStorei = self._proc(b"glPixelStorei", None, ctypes.c_uint, ctypes.c_int)
+
+        self.glColorMask = self._proc(
+            b"glColorMask", None, ctypes.c_ubyte, ctypes.c_ubyte, ctypes.c_ubyte, ctypes.c_ubyte
+        )
+        self.glBindSampler = self._proc(b"glBindSampler", None, ctypes.c_uint, ctypes.c_uint)
+
         self._loaded = True
+
+    def _destroy_libretro_passes(self) -> None:
+        for p in self._lr_passes:
+            if p.get("prog"):
+                self.glDeleteProgram(p["prog"])
+            if p.get("fbo"):
+                fid = ctypes.c_uint(p["fbo"])
+                self.glDeleteFramebuffers(1, ctypes.byref(fid))
+            if p.get("tex"):
+                tid = ctypes.c_uint(p["tex"])
+                self.glDeleteTextures(1, ctypes.byref(tid))
+        self._lr_passes.clear()
+        self._lr_frame_count = 0
+
+    def _compile_gl_stage(self, stage: int, src_bytes: bytes, label: str) -> int:
+        sh = self.glCreateShader(stage)
+        c_src = ctypes.c_char_p(src_bytes)
+        self.glShaderSource(sh, 1, ctypes.byref(c_src), None)
+        self.glCompileShader(sh)
+        ok = ctypes.c_int(0)
+        self.glGetShaderiv(sh, self.GL_COMPILE_STATUS, ctypes.byref(ok))
+        if not ok.value:
+            log_len = ctypes.c_int(0)
+            self.glGetShaderiv(sh, self.GL_INFO_LOG_LENGTH, ctypes.byref(log_len))
+            buf = ctypes.create_string_buffer(max(1, log_len.value))
+            self.glGetShaderInfoLog(sh, len(buf), None, buf)
+            self.glDeleteShader(sh)
+            raise RuntimeError(f"Shader compile error ({label}):\n{buf.value.decode('utf-8', errors='replace')}")
+        return sh
+
+    def _parse_glslp(self, preset_path: Path) -> list[dict]:
+        """Parses a .glslp preset file into a list of pass configs."""
+        kv: dict[str, str] = {}
+        for raw_line in preset_path.read_text(encoding="utf-8", errors="replace").splitlines():
+            line = raw_line.split("#", 1)[0].split("//", 1)[0].strip()
+            if "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            kv[k.strip()] = v.strip().strip('"').strip("'")
+
+        num_passes = int(kv.get("shaders", "0"))
+        if num_passes <= 0:
+            raise ValueError(f"No shader passes found in {preset_path.name}")
+
+        passes = []
+        for i in range(num_passes):
+            rel = kv.get(f"shader{i}", "")
+            if not rel:
+                raise ValueError(f"Missing shader{i} in {preset_path.name}")
+            glsl_file = (preset_path.parent / rel).resolve()
+            passes.append({
+                "path": glsl_file,
+                "filter_linear": kv.get(f"filter_linear{i}", "").lower() == "true",
+                "scale_type": kv.get(f"scale_type{i}", kv.get(f"scale_type_x{i}", "source")).lower(),
+                "scale": float(kv.get(f"scale{i}", kv.get(f"scale_x{i}", "1.0"))),
+            })
+        return passes
+
+    def _build_libretro_program(self, glsl_path: Path) -> tuple[int, dict[str, float]]:
+        """Wraps a Libretro single-file .glsl shader for OpenGL 3.3 Compatibility."""
+        raw_src = glsl_path.read_text(encoding="utf-8", errors="replace")
+
+        # Extract #pragma parameter defaults and strip #version / #pragma lines
+        params: dict[str, float] = {}
+        cleaned_lines: list[str] = []
+        for line in raw_src.splitlines():
+            stripped = line.strip()
+            if stripped.startswith("#pragma parameter"):
+                parts = stripped.split()
+                # Format: #pragma parameter NAME "Desc" default min max step
+                if len(parts) >= 4:
+                    name = parts[2]
+                    # Find first numeric token after the quoted description
+                    after_quote = stripped.split('"')[-1].split() if '"' in stripped else parts[3:]
+                    if after_quote:
+                        try:
+                            params[name] = float(after_quote[0])
+                        except ValueError:
+                            pass
+                continue
+            if stripped.startswith("#version"):
+                continue
+            cleaned_lines.append(line)
+
+        body = "\n".join(cleaned_lines)
+
+        # Normalize legacy GLSL 1.20 built-ins to modern Libretro attributes/uniforms
+        if "gl_Vertex" in body or "gl_ModelViewProjectionMatrix" in body:
+            legacy_decls = ""
+            if "VertexCoord" not in body:
+                legacy_decls += "#ifdef VERTEX\nattribute vec4 VertexCoord;\n#endif\n"
+            if "TexCoord" not in body and "gl_MultiTexCoord0" in body:
+                legacy_decls += "#ifdef VERTEX\nattribute vec4 TexCoord;\n#endif\n"
+            if "MVPMatrix" not in body and "gl_ModelViewProjectionMatrix" in body:
+                legacy_decls += "#ifdef VERTEX\nuniform mat4 MVPMatrix;\n#endif\n"
+            body = (
+                legacy_decls
+                + body.replace("gl_Vertex", "VertexCoord")
+                .replace("gl_MultiTexCoord0", "TexCoord")
+                .replace("gl_ModelViewProjectionMatrix", "MVPMatrix")
+            )
+
+        # Compatibility shim so Libretro GLSL 1.20/1.30 shaders compile under GL 3.30
+        compat_header = (
+            "#version 330 compatibility\n"
+            "#define PARAMETER_UNIFORM\n"
+        )
+        vs_src = (compat_header + "#define VERTEX\n" + body).encode("utf-8")
+        fs_src = (compat_header + "#define FRAGMENT\n" + body).encode("utf-8")
+
+        vs = self._compile_gl_stage(self.GL_VERTEX_SHADER, vs_src, f"{glsl_path.name}:VS")
+        try:
+            fs = self._compile_gl_stage(self.GL_FRAGMENT_SHADER, fs_src, f"{glsl_path.name}:FS")
+        except Exception:
+            self.glDeleteShader(vs)
+            raise
+
+        prog = self.glCreateProgram()
+        self.glAttachShader(prog, vs)
+        self.glAttachShader(prog, fs)
+        self.glLinkProgram(prog)
+        self.glDeleteShader(vs)
+        self.glDeleteShader(fs)
+
+        linked = ctypes.c_int(0)
+        self.glGetProgramiv(prog, self.GL_LINK_STATUS, ctypes.byref(linked))
+        if not linked.value:
+            log_len = ctypes.c_int(0)
+            self.glGetProgramiv(prog, self.GL_INFO_LOG_LENGTH, ctypes.byref(log_len))
+            buf = ctypes.create_string_buffer(max(1, log_len.value))
+            self.glGetProgramInfoLog(prog, len(buf), None, buf)
+            self.glDeleteProgram(prog)
+            raise RuntimeError(f"Shader link error ({glsl_path.name}):\n{buf.value.decode('utf-8', errors='replace')}")
+
+        return prog, params
+
+    def _ensure_lr_quad(self) -> None:
+        if self._lr_vao:
+            return
+        verts_bl = (ctypes.c_float * 24)(
+            0.0, 0.0, 0.0, 1.0,  0.0, 0.0,
+            1.0, 0.0, 0.0, 1.0,  1.0, 0.0,
+            0.0, 1.0, 0.0, 1.0,  0.0, 1.0,
+            1.0, 1.0, 0.0, 1.0,  1.0, 1.0,
+        )
+        verts_tl = (ctypes.c_float * 24)(
+            0.0, 0.0, 0.0, 1.0,  0.0, 1.0,
+            1.0, 0.0, 0.0, 1.0,  1.0, 1.0,
+            0.0, 1.0, 0.0, 1.0,  0.0, 0.0,
+            1.0, 1.0, 0.0, 1.0,  1.0, 0.0,
+        )
+        vao = ctypes.c_uint(0)
+        self.glGenVertexArrays(1, ctypes.byref(vao))
+        self._lr_vao = int(vao.value)
+        self.glBindVertexArray(self._lr_vao)
+
+        vbos = (ctypes.c_uint * 2)()
+        self.glGenBuffers(2, vbos)
+        self._lr_vbo = int(vbos[0])
+        self._lr_vbo_tl = int(vbos[1])
+
+        self.glBindBuffer(self.GL_ARRAY_BUFFER, self._lr_vbo)
+        self.glBufferData(self.GL_ARRAY_BUFFER, ctypes.sizeof(verts_bl), verts_bl, self.GL_STATIC_DRAW)
+
+        self.glBindBuffer(self.GL_ARRAY_BUFFER, self._lr_vbo_tl)
+        self.glBufferData(self.GL_ARRAY_BUFFER, ctypes.sizeof(verts_tl), verts_tl, self.GL_STATIC_DRAW)
+        self.glBindVertexArray(0)
+
+    def load_libretro_shader(self, shader_path: Path | None) -> None:
+        """Compiles and activates a Libretro .glsl or .glslp preset, or clears it when None."""
+        self._ensure_procs()
+        self._destroy_libretro_passes()
+        if shader_path is None:
+            return
+
+        self._ensure_lr_quad()
+        if shader_path.suffix.lower() == ".glslp":
+            pass_specs = self._parse_glslp(shader_path)
+        else:
+            pass_specs = [{
+                "path": shader_path.resolve(),
+                "filter_linear": False,
+                "scale_type": "viewport",
+                "scale": 1.0,
+                "is_standalone": True,
+            }]
+
+        try:
+            for spec in pass_specs:
+                prog, params = self._build_libretro_program(spec["path"])
+                self._lr_passes.append({
+                    **spec,
+                    "prog": prog,
+                    "params": params,
+                    "fbo": 0,
+                    "tex": 0,
+                    "w": 0,
+                    "h": 0,
+                })
+        except Exception:
+            self._destroy_libretro_passes()
+            raise
+
+    def _run_libretro_passes(
+        self,
+        src_tex: int,
+        src_w: int,
+        src_h: int,
+        tex_w: int,
+        tex_h: int,
+        win_w: int,
+        win_h: int,
+        bottom_left: bool,
+    ) -> bool:
+        """Executes loaded Libretro shader passes onto the default window framebuffer."""
+        if not self._lr_passes or not src_tex:
+            return False
+
+        self.glColorMask(1, 1, 1, 1)
+        self.glBindSampler(0, 0)
+        self.glBindVertexArray(self._lr_vao)
+        self._lr_frame_count = (self._lr_frame_count + 1) & 0x7FFFFFFF
+        cur_tex = src_tex
+        cur_w, cur_h = src_w, src_h
+        cur_tex_w, cur_tex_h = tex_w, tex_h
+        num = len(self._lr_passes)
+
+        # Column-major orthographic matrix mapping [0, 1] -> [-1, 1]
+        mvp = (ctypes.c_float * 16)(
+             2.0,  0.0, 0.0, 0.0,
+             0.0,  2.0, 0.0, 0.0,
+             0.0,  0.0, 1.0, 0.0,
+            -1.0, -1.0, 0.0, 1.0,
+        )
+
+        #self.glBindVertexArray(self._lr_vao)
+        #self.glBindBuffer(self.GL_ARRAY_BUFFER, self._lr_vbo)
+
+        for idx, p in enumerate(self._lr_passes):
+            is_last = (idx == num - 1)
+            if is_last:
+                out_w, out_h = win_w, win_h
+                self.glBindFramebuffer(self.GL_FRAMEBUFFER, 0)
+            else:
+                if p["scale_type"] == "viewport":
+                    out_w = max(1, int(round(win_w * p["scale"])))
+                    out_h = max(1, int(round(win_h * p["scale"])))
+                elif p["scale_type"] == "absolute":
+                    out_w = max(1, int(round(p["scale"])))
+                    out_h = max(1, int(round(p["scale"])))
+                else:  # "source"
+                    out_w = max(1, int(round(cur_w * p["scale"])))
+                    out_h = max(1, int(round(cur_h * p["scale"])))
+
+                if p["fbo"] == 0 or p["w"] != out_w or p["h"] != out_h:
+                    if p["fbo"]:
+                        fid = ctypes.c_uint(p["fbo"])
+                        self.glDeleteFramebuffers(1, ctypes.byref(fid))
+                    if p["tex"]:
+                        tid = ctypes.c_uint(p["tex"])
+                        self.glDeleteTextures(1, ctypes.byref(tid))
+
+                    fid = ctypes.c_uint(0)
+                    self.glGenFramebuffers(1, ctypes.byref(fid))
+                    p["fbo"] = int(fid.value)
+                    self.glBindFramebuffer(self.GL_FRAMEBUFFER, p["fbo"])
+
+                    tid = ctypes.c_uint(0)
+                    self.glGenTextures(1, ctypes.byref(tid))
+                    p["tex"] = int(tid.value)
+                    self.glBindTexture(self.GL_TEXTURE_2D, p["tex"])
+                    self.glTexImage2D(
+                        self.GL_TEXTURE_2D, 0, self.GL_RGBA8, out_w, out_h,
+                        0, self.GL_RGBA, self.GL_UNSIGNED_BYTE, None
+                    )
+                    self.glFramebufferTexture2D(
+                        self.GL_FRAMEBUFFER, self.GL_COLOR_ATTACHMENT0, self.GL_TEXTURE_2D, p["tex"], 0
+                    )
+                    p["w"], p["h"] = out_w, out_h
+                else:
+                    self.glBindFramebuffer(self.GL_FRAMEBUFFER, p["fbo"])
+
+            self.glViewport(0, 0, out_w, out_h)
+            self.glClearColor(0.0, 0.0, 0.0, 1.0)
+            self.glClear(self.GL_COLOR_BUFFER_BIT)
+
+            prog = p["prog"]
+            self.glUseProgram(prog)
+
+            # Always keep _lr_vao bound (VAO 0 is invalid in GL 3.3 Core contexts like Azahar)
+            self.glBindVertexArray(self._lr_vao)
+
+            if idx == 0:
+                u_max = min(1.0, float(src_w) / max(1.0, float(tex_w)))
+                v_max = min(1.0, float(src_h) / max(1.0, float(tex_h)))
+                v0, v1 = (0.0, v_max) if bottom_left else (v_max, 0.0)
+
+                p0_verts = (ctypes.c_float * 24)(
+                    0.0, 0.0, 0.0, 1.0,  0.0,   v0,
+                    1.0, 0.0, 0.0, 1.0,  u_max, v0,
+                    0.0, 1.0, 0.0, 1.0,  0.0,   v1,
+                    1.0, 1.0, 0.0, 1.0,  u_max, v1,
+                )
+                if not self._lr_vbo_p0:
+                    vbo_id = ctypes.c_uint(0)
+                    self.glGenBuffers(1, ctypes.byref(vbo_id))
+                    self._lr_vbo_p0 = int(vbo_id.value)
+                use_vbo = self._lr_vbo_p0
+                self.glBindBuffer(self.GL_ARRAY_BUFFER, use_vbo)
+                self.glBufferData(self.GL_ARRAY_BUFFER, ctypes.sizeof(p0_verts), p0_verts, 0x88E0)  # GL_STREAM_DRAW
+            else:
+                use_vbo = self._lr_vbo
+                self.glBindBuffer(self.GL_ARRAY_BUFFER, use_vbo)
+
+            # Bind VertexCoord & TexCoord (or legacy gl_Vertex / gl_MultiTexCoord0)
+            loc_v = self.glGetAttribLocation(prog, b"VertexCoord")
+            if loc_v >= 0:
+                self.glEnableVertexAttribArray(loc_v)
+                self.glVertexAttribPointer(loc_v, 4, self.GL_FLOAT, 0, 24, ctypes.c_void_p(0))
+            else:
+                self.glEnableClientState(0x8074)  # GL_VERTEX_ARRAY
+                self.glVertexPointer(4, self.GL_FLOAT, 24, ctypes.c_void_p(0))
+
+            loc_t = self.glGetAttribLocation(prog, b"TexCoord")
+            if loc_t >= 0:
+                self.glEnableVertexAttribArray(loc_t)
+                self.glVertexAttribPointer(loc_t, 2, self.GL_FLOAT, 0, 24, ctypes.c_void_p(16))
+            else:
+                self.glEnableClientState(0x8078)  # GL_TEXTURE_COORD_ARRAY
+                self.glTexCoordPointer(2, self.GL_FLOAT, 24, ctypes.c_void_p(16))
+
+            # Bind input texture
+            self.glActiveTexture(self.GL_TEXTURE0)
+            self.glBindTexture(self.GL_TEXTURE_2D, cur_tex)
+            filt = self.GL_LINEAR if p["filter_linear"] else self.GL_NEAREST
+            self.glTexParameteri(self.GL_TEXTURE_2D, self.GL_TEXTURE_MIN_FILTER, filt)
+            self.glTexParameteri(self.GL_TEXTURE_2D, self.GL_TEXTURE_MAG_FILTER, filt)
+            self.glTexParameteri(self.GL_TEXTURE_2D, self.GL_TEXTURE_WRAP_S, self.GL_CLAMP_TO_EDGE)
+            self.glTexParameteri(self.GL_TEXTURE_2D, self.GL_TEXTURE_WRAP_T, self.GL_CLAMP_TO_EDGE)
+
+            u_tex = self.glGetUniformLocation(prog, b"Texture")
+            if u_tex >= 0:
+                self.glUniform1i(u_tex, 0)
+
+            # Always use identity MVPMatrix (UV orientation is handled by use_vbo)
+            u_mvp = self.glGetUniformLocation(prog, b"MVPMatrix")
+            if u_mvp >= 0:
+                self.glUniformMatrix4fv(u_mvp, 1, 0, mvp)
+            self.glMatrixMode(0x1701)  # GL_PROJECTION
+            self.glLoadMatrixf(mvp)
+            self.glMatrixMode(0x1700)  # GL_MODELVIEW
+            self.glLoadMatrixf(mvp)
+
+            if idx == 0:
+                in_w, in_h = float(cur_w), float(cur_h)
+                in_size = (in_w, in_h)
+                tex_size = (float(cur_tex_w), float(cur_tex_h))
+            elif p.get("is_standalone"):
+                in_w, in_h = float(out_w), float(out_h)
+                in_size = (in_w, in_h)
+                tex_size = (in_w, in_h)
+            else:
+                in_w = min(float(cur_w), float(out_w)) if is_last else float(cur_w)
+                in_h = min(float(cur_h), float(out_h)) if is_last else float(cur_h)
+                in_size = (in_w, in_h)
+                tex_size = (
+                    (in_w, in_h)
+                    if (is_last and (cur_w > out_w or cur_h > out_h))
+                    else (float(cur_tex_w), float(cur_tex_h))
+                )
+
+            orig_in = (in_w if is_last else float(src_w), in_h if is_last else float(src_h))
+            orig_tex = (float(tex_w), float(tex_h))
+
+            # Standard Libretro resolution & frame uniforms
+            for name, vals in (
+                (b"InputSize", in_size),
+                (b"TextureSize", tex_size),
+                (b"OutputSize", (float(out_w), float(out_h))),
+                (b"OrigInputSize", orig_in),
+                (b"OrigTextureSize", orig_tex),
+            ):
+                loc = self.glGetUniformLocation(prog, name)
+                if loc >= 0:
+                    self.glUniform2f(loc, *vals)
+            
+            u_fc = self.glGetUniformLocation(prog, b"FrameCount")
+            if u_fc >= 0:
+                 self.glUniform1i(u_fc, self._lr_frame_count)
+            u_fd = self.glGetUniformLocation(prog, b"FrameDirection")
+            if u_fd >= 0:
+                self.glUniform1i(u_fd, 1)
+            
+            
+            # Apply #pragma parameter defaults
+            for param_name, param_val in p["params"].items():
+                loc = self.glGetUniformLocation(prog, param_name.encode("utf-8"))
+                if loc >= 0:
+                    self.glUniform1f(loc, float(param_val))
+
+            self.glDrawArrays(self.GL_TRIANGLE_STRIP, 0, 4)
+
+            if loc_v >= 0:
+                self.glDisableVertexAttribArray(loc_v)
+            else:
+                self.glDisableClientState(0x8074)
+            if loc_t >= 0:
+                self.glDisableVertexAttribArray(loc_t)
+            else:
+                self.glDisableClientState(0x8078)
+            if not is_last:
+                cur_tex = p["tex"]
+                cur_w, cur_h = out_w, out_h
+                cur_tex_w, cur_tex_h = out_w, out_h
+
+        self.glBindVertexArray(0)
+        self.glUseProgram(0)
+        return True
 
     def _ensure_shader(self) -> None:
         if self._prog:
@@ -580,6 +1051,11 @@ class SDLGLFramebuffer:
         self.glDisable(0x0B90)  # GL_STENCIL_TEST
         self.glDisable(0x0B44)  # GL_CULL_FACE
         self.glDisable(0x0BE2)  # GL_BLEND
+
+        if self._lr_passes and self._run_libretro_passes(
+            self.color_tex, src_w, src_h, self.width, self.height, win_w, win_h, bottom_left
+        ):
+            return
         
         self.glBindFramebuffer(self.GL_DRAW_FRAMEBUFFER, 0)
         self.glViewport(0, 0, win_w, win_h)
@@ -650,6 +1126,11 @@ class SDLGLFramebuffer:
         self.glDisable(0x0B44)
         self.glDisable(0x0BE2)
 
+        if self._lr_passes and self._run_libretro_passes(
+            ext_tex, tex_w, tex_h, tex_w, tex_h, win_w, win_h, bottom_left
+        ):
+            return
+
         self.glBindFramebuffer(self.GL_FRAMEBUFFER, 0)
         self.glViewport(0, 0, win_w, win_h)
         self.glClearColor(0.0, 0.0, 0.0, 1.0)
@@ -674,8 +1155,39 @@ class SDLGLFramebuffer:
         self.glBindVertexArray(0)
         self.glUseProgram(0)
 
+    def upload_rgb24_frame(self, rgb_ptr: ctypes.c_void_p, width: int, height: int) -> int:
+        """Uploads a tightly-packed RGB24 buffer into an OpenGL texture and returns its texture ID."""
+        self._ensure_procs()
+        self.glPixelStorei(0x0CF5, 1)  # GL_UNPACK_ALIGNMENT = 1
+        if self._sw_tex == 0 or self._sw_w != width or self._sw_h != height:
+            if self._sw_tex:
+                tid = ctypes.c_uint(self._sw_tex)
+                self.glDeleteTextures(1, ctypes.byref(tid))
+            tid = ctypes.c_uint(0)
+            self.glGenTextures(1, ctypes.byref(tid))
+            self._sw_tex = int(tid.value)
+            self._sw_w = width
+            self._sw_h = height
+            self.glBindTexture(self.GL_TEXTURE_2D, self._sw_tex)
+            self.glTexParameteri(self.GL_TEXTURE_2D, self.GL_TEXTURE_MIN_FILTER, self.GL_NEAREST)
+            self.glTexParameteri(self.GL_TEXTURE_2D, self.GL_TEXTURE_MAG_FILTER, self.GL_NEAREST)
+            self.glTexParameteri(self.GL_TEXTURE_2D, self.GL_TEXTURE_WRAP_S, self.GL_CLAMP_TO_EDGE)
+            self.glTexParameteri(self.GL_TEXTURE_2D, self.GL_TEXTURE_WRAP_T, self.GL_CLAMP_TO_EDGE)
+            self.glTexImage2D(
+                self.GL_TEXTURE_2D, 0, self.GL_RGB, width, height,
+                0, self.GL_RGB, self.GL_UNSIGNED_BYTE, rgb_ptr
+            )
+        else:
+            self.glBindTexture(self.GL_TEXTURE_2D, self._sw_tex)
+            self.glTexSubImage2D(
+                self.GL_TEXTURE_2D, 0, 0, 0, width, height,
+                self.GL_RGB, self.GL_UNSIGNED_BYTE, rgb_ptr
+            )
+        self.glBindTexture(self.GL_TEXTURE_2D, 0)
+        return self._sw_tex
+
     def destroy(self) -> None:
-        
+            
         if not self._loaded:
             return
         if self._vao:
@@ -699,6 +1211,27 @@ class SDLGLFramebuffer:
             self.fbo = 0
         self.width = 0
         self.height = 0
+
+    def destroy_shaders(self) -> None:
+        if not self._loaded:
+            return
+        self._destroy_libretro_passes()
+        if self._lr_vbo:
+            vbo_id = ctypes.c_uint(self._lr_vbo)
+            self.glDeleteBuffers(1, ctypes.byref(vbo_id))
+            self._lr_vbo = 0
+        if self._lr_vbo_tl:
+            vbo_id = ctypes.c_uint(self._lr_vbo_tl)
+            self.glDeleteBuffers(1, ctypes.byref(vbo_id))
+            self._lr_vbo_tl = 0
+        if self._lr_vbo_p0:
+            vbo_id = ctypes.c_uint(self._lr_vbo_p0)
+            self.glDeleteBuffers(1, ctypes.byref(vbo_id))
+            self._lr_vbo_p0 = 0
+        if self._lr_vao:
+            vao_id = ctypes.c_uint(self._lr_vao)
+            self.glDeleteVertexArrays(1, ctypes.byref(vao_id))
+            self._lr_vao = 0
 
 def find_splash_image() -> Path | None:
     
@@ -904,6 +1437,7 @@ def run_core(rom_path: str | None = None,
             if was_hw:
                 sdl2.SDL_GL_MakeCurrent(window, core_gl_ctx)
                 gl_fbo.destroy()
+                gl_fbo.destroy_shaders()
                 core.trigger_hw_context_destroy()
                 if core.vk_context is not None:
                     core.vk_context.destroy()
@@ -914,6 +1448,8 @@ def run_core(rom_path: str | None = None,
                 sdl2.SDL_GL_DeleteContext(core_gl_ctx)
                 core_gl_ctx = sdl2.SDL_GL_CreateContext(window)
                 sdl2.SDL_GL_MakeCurrent(window, gl_ctx)
+                if overlay.video.shader_path is not None:
+                    handle_shader_changed(overlay.video.shader_path)
             sdl2.SDL_RenderFlush(renderer)
             core.close()
 
@@ -1165,6 +1701,16 @@ def run_core(rom_path: str | None = None,
         if ok:
             rewind_buffer.clear()
             print(f"[STATE] Loaded <- {state_path.name}")
+
+    def handle_shader_changed(shader_path: Path | None) -> None:
+        sdl2.SDL_GL_MakeCurrent(window, core_gl_ctx)
+        try:
+            gl_fbo.load_libretro_shader(shader_path)
+            print(f"[SHADER] Loaded -> {shader_path.name if shader_path else 'None'}")
+        except Exception as exc:
+            print(f"[SHADER] Failed to load {shader_path}: {exc}")
+        finally:
+            sdl2.SDL_GL_MakeCurrent(window, gl_ctx)
         
     overlay = VyperOverlay(
         window=window,
@@ -1179,6 +1725,7 @@ def run_core(rom_path: str | None = None,
         on_save_state=handle_save_state,
         on_load_state=handle_load_state,
         on_core_option_changed=lambda k, v: core.set_core_option(k, v) if core is not None else None,
+        on_shader_changed=handle_shader_changed,
         #net_host=net_host,
     )
     if core is not None:
@@ -1189,10 +1736,12 @@ def run_core(rom_path: str | None = None,
         for k, v in overlay.core_opts.to_libretro_dict().items():
             core.set_core_option(k, v)
 
+    if overlay.video.shader_path is not None:
+        handle_shader_changed(overlay.video.shader_path)
 
     # TODO: these settings are supposed to be saved to the config file!
-    overlay.video.scanlines = True
-    overlay.video.linear_filter = False # doesn't get saved!
+    #overlay.video.scanlines = True
+    #overlay.video.linear_filter = False # doesn't get saved!
     # =================================================================
 
     def load_idle_splash(img_path: Path | None) -> np.ndarray | None:
@@ -1257,6 +1806,11 @@ def run_core(rom_path: str | None = None,
     fg_rgba_base[:, :, 3] = np.where(logo_fire_mask, 0, 255)
     fg_rgba_work = fg_rgba_base.copy()
 
+    splash_composite_rgb = logo_base.copy()
+    fire_row_idx = (np.arange(tex_h) * doom_fire.fh) // tex_h
+    fire_col_idx = (np.arange(tex_w) * doom_fire.fw) // tex_w
+    fire_lookup = np.ix_(fire_row_idx, fire_col_idx)
+
 
     if current_rom is not None:
         boot_rom(current_rom)
@@ -1305,6 +1859,7 @@ def run_core(rom_path: str | None = None,
                     if was_hw and core_gl_ctx:
                         sdl2.SDL_GL_MakeCurrent(window, core_gl_ctx)
                         gl_fbo.destroy()
+                        gl_fbo.destroy_shaders()
                     core.close()
                     core = None
                     if was_hw and core_gl_ctx:
@@ -1312,6 +1867,8 @@ def run_core(rom_path: str | None = None,
                         sdl2.SDL_GL_DeleteContext(core_gl_ctx)
                         core_gl_ctx = sdl2.SDL_GL_CreateContext(window)
                         sdl2.SDL_GL_MakeCurrent(window, gl_ctx)
+                        if overlay.video.shader_path is not None:
+                            handle_shader_changed(overlay.video.shader_path)
                         sdl2.SDL_RenderFlush(renderer)
                         overlay.ui.invalidate_textures()
 
@@ -1574,26 +2131,40 @@ def run_core(rom_path: str | None = None,
                 sdl2.SDL_DestroyTexture(scanline_tex)
                 scanline_tex = build_scanline_texture(renderer, tex_h, opacity=cur_scanline_alpha)
 
+            use_idle_gl = is_idle and (
+                bool(gl_fbo._lr_passes)
+                or abs(overlay.video.gamma - 1.0) >= 1e-3
+                or abs(overlay.video.brightness) >= 1e-3
+            )
+
+
             if is_idle:
                 # 1. Step tiny fire grid on CPU & upload small texture to GPU
                 fire_small = doom_fire.step()
-                sdl2.SDL_UpdateTexture(
-                    fire_tex, None, fire_small.ctypes.data_as(ctypes.c_void_p), doom_fire.fw * 3
-                )
-
-                # 2. Update foreground sheen only during active sweep frames
                 cycle = frame % (165 + 125)
                 if cycle < 165:
-                    shimmer_rgb = render_boot_logo_frame(logo_base, logo_mask, logo_diag_grid, frame)
-                    fg_rgba_work[:, :, :3] = shimmer_rgb
+                    active_logo_rgb = render_boot_logo_frame(logo_base, logo_mask, logo_diag_grid, frame)
+                else:
+                    active_logo_rgb = logo_base
+
+                if use_idle_gl:
+                    # Composite logo + fire into RGB24 buffer for OpenGL shader pass
+                    splash_composite_rgb[:] = active_logo_rgb
+                    fire_up = fire_small[fire_lookup]
+                    splash_composite_rgb[logo_fire_mask] = fire_up[logo_fire_mask]
+                else:
                     sdl2.SDL_UpdateTexture(
-                        texture, None, fg_rgba_work.ctypes.data_as(ctypes.c_void_p), tex_w * 4
+                        fire_tex, None, fire_small.ctypes.data_as(ctypes.c_void_p), doom_fire.fw * 3
                     )
-                elif cycle == 165:
-                    # Reset once at end of sweep; zero uploads during 125-frame pause
-                    sdl2.SDL_UpdateTexture(
-                        texture, None, fg_rgba_base.ctypes.data_as(ctypes.c_void_p), tex_w * 4
-                    )
+                    if cycle < 165:
+                        fg_rgba_work[:, :, :3] = active_logo_rgb
+                        sdl2.SDL_UpdateTexture(
+                            texture, None, fg_rgba_work.ctypes.data_as(ctypes.c_void_p), tex_w * 4
+                        )
+                    elif cycle == 165:
+                        sdl2.SDL_UpdateTexture(
+                            texture, None, fg_rgba_base.ctypes.data_as(ctypes.c_void_p), tex_w * 4
+                        )
             elif not core.hw_frame_rendered:
                 cur_fmt = get_sdl_pixel_format(core.pixel_format)
                 need_recreate = (
@@ -1654,6 +2225,28 @@ def run_core(rom_path: str | None = None,
                     )
                 sdl2.SDL_GL_MakeCurrent(window, gl_ctx)
                 sdl2.SDL_RenderFlush(renderer)
+
+            elif use_idle_gl:
+                sdl2.SDL_GL_MakeCurrent(window, core_gl_ctx)
+                win_w, win_h = ctypes.c_int(0), ctypes.c_int(0)
+                sdl2.SDL_GetWindowSize(window, ctypes.byref(win_w), ctypes.byref(win_h))
+                sw_tex = gl_fbo.upload_rgb24_frame(
+                    splash_composite_rgb.ctypes.data_as(ctypes.c_void_p), tex_w, tex_h
+                )
+                gl_fbo.blit_external_texture(
+                    sw_tex,
+                    tex_w,
+                    tex_h,
+                    win_w.value,
+                    win_h.value,
+                    bottom_left=False,
+                    linear=overlay.video.linear_filter,
+                    gamma=overlay.video.gamma,
+                    brightness=overlay.video.brightness,
+                )
+                sdl2.SDL_GL_MakeCurrent(window, gl_ctx)
+                sdl2.SDL_RenderFlush(renderer)
+            
             else:
                 sdl2.SDL_RenderClear(renderer)
                 if is_idle:
@@ -1740,6 +2333,7 @@ def run_core(rom_path: str | None = None,
         if core_gl_ctx:
             sdl2.SDL_GL_MakeCurrent(window, core_gl_ctx)
             gl_fbo.destroy()
+            gl_fbo.destroy_shaders()
             sdl2.SDL_GL_MakeCurrent(window, gl_ctx)
         sdl2.SDL_DestroyRenderer(renderer)
         used_vulkan = core is not None and core.hw_context_type == RETRO_HW_CONTEXT_VULKAN

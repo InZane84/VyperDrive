@@ -157,11 +157,59 @@ def format_key_sym(sym: int | None) -> str:
 class VideoSettings:
     """Live video presentation settings toggled via the Video menu."""
 
+    CONFIG_PATH = Path.home() / ".config" / "vyperdrive" / "video.json"
+
     scanlines: bool = False
     scanline_alpha: int = 96
     linear_filter: bool = False
     gamma: float = 1.0
     brightness: float = 0.0
+
+    shader_dir: Path = field(
+        default_factory=lambda: (
+            Path.home() / ".local" / "share" / "vyperdrive" / "shaders"
+            if (Path.home() / ".local" / "share" / "vyperdrive" / "shaders").is_dir()
+            else Path.home()
+        )
+    )
+    shader_path: Path | None = None
+
+    def save(self) -> None:
+        self.CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "scanlines": self.scanlines,
+            "scanline_alpha": self.scanline_alpha,
+            "linear_filter": self.linear_filter,
+            "gamma": self.gamma,
+            "brightness": self.brightness,
+            "shader_dir": str(self.shader_dir),
+            "shader_path": str(self.shader_path) if self.shader_path else None,
+        }
+        self.CONFIG_PATH.write_text(json.dumps(payload, indent=2))
+
+    @classmethod
+    def load(cls) -> VideoSettings:
+        cfg = cls()
+        if not cfg.CONFIG_PATH.exists():
+            return cfg
+        try:
+            data = json.loads(cfg.CONFIG_PATH.read_text())
+            cfg.scanlines = bool(data.get("scanlines", cfg.scanlines))
+            cfg.scanline_alpha = int(data.get("scanline_alpha", cfg.scanline_alpha))
+            cfg.linear_filter = bool(data.get("linear_filter", cfg.linear_filter))
+            cfg.gamma = float(data.get("gamma", cfg.gamma))
+            cfg.brightness = float(data.get("brightness", cfg.brightness))
+            if data.get("shader_dir"):
+                p = Path(data["shader_dir"]).expanduser()
+                if p.is_dir():
+                    cfg.shader_dir = p
+            if data.get("shader_path"):
+                sp = Path(data["shader_path"]).expanduser()
+                if sp.is_file():
+                    cfg.shader_path = sp
+        except Exception:
+            pass
+        return cfg
 
 @dataclass
 class CoreSettings:
@@ -562,6 +610,7 @@ class VyperOverlay:
         net_host: Any = None,
         core_dir: Path | None = None,
         on_load_core: Callable[[Path], None] | None = None,
+        on_shader_changed: Callable[[Path | None], None] | None = None,
     ) -> None:
         self.ui = SDL2ImGuiRenderer(window, renderer)
         self.rom_dir = rom_dir
@@ -611,7 +660,12 @@ class VyperOverlay:
         self._puid_copied_until: float = 0.0
 
 
-        self.video = VideoSettings()
+        self.video = VideoSettings.load()
+        self.on_shader_changed = on_shader_changed
+        self._shader_dir_input: str = str(self.video.shader_dir)
+        self.shader_sub_dirs: list[Path] = []
+        self.shader_files: list[Path] = []
+        self.refresh_shader_list()
 
         self.artwork = ArtworkManager()
         self._hovered_rom: Path | None = None
@@ -848,6 +902,19 @@ class VyperOverlay:
                         self.core_sub_dirs.append(p)
                     elif p.suffix.lower() == ".so":
                         self.core_files.append(p)
+
+    def refresh_shader_list(self) -> None:
+        self.shader_sub_dirs = []
+        self.shader_files = []
+        self._shader_dir_input = str(self.video.shader_dir)
+        if self.video.shader_dir.is_dir():
+            for p in sorted(self.video.shader_dir.iterdir(), key=lambda x: x.name.lower()):
+                if p.name.startswith("."):
+                    continue
+                if p.is_dir():
+                    self.shader_sub_dirs.append(p)
+                elif p.suffix.lower() in {".glsl", ".glslp"}:
+                    self.shader_files.append(p)
 
     def toggle(self) -> None:
         self.visible = not self.visible
@@ -1315,29 +1382,128 @@ class VyperOverlay:
 
             # --- Video Dropdown ---
             if imgui.begin_menu("Video"):
-                _, self.video.scanlines = imgui.menu_item(
+
+                active_shader = self.video.shader_path.name if self.video.shader_path else "None"
+                if imgui.begin_menu(f"Shaders ({active_shader})###ShadersMenu"):
+                    if imgui.button("Up (..)##ShaderUp"):
+                        if self.video.shader_dir.parent != self.video.shader_dir:
+                            self.video.shader_dir = self.video.shader_dir.parent
+                            self.video.save()
+                            self.refresh_shader_list()
+                    imgui.same_line()
+                    if imgui.button("Default##ShaderDef"):
+                        def_dir = Path.home() / ".local" / "share" / "vyperdrive" / "shaders"
+                        if def_dir.is_dir():
+                            self.video.shader_dir = def_dir
+                            self.video.save()
+                            self.refresh_shader_list()
+                    imgui.same_line()
+                    if imgui.button("Home##ShaderHome"):
+                        self.video.shader_dir = Path.home()
+                        self.video.save()
+                        self.refresh_shader_list()
+                    imgui.same_line()
+                    if imgui.button("Refresh##ShaderRefresh"):
+                        self.refresh_shader_list()
+
+                    # Editable directory input so any folder path can be entered
+                    imgui.set_next_item_width(310.0)
+                    enter_dir, self._shader_dir_input = imgui.input_text(
+                        "##ShaderDirInput",
+                        self._shader_dir_input,
+                        imgui.InputTextFlags_.enter_returns_true,
+                    )
+                    imgui.same_line()
+                    if imgui.button("Go##ShaderGo") or enter_dir:
+                        cand = Path(self._shader_dir_input).expanduser()
+                        if cand.is_dir():
+                            self.video.shader_dir = cand.resolve()
+                            self.video.save()
+                            self.refresh_shader_list()
+
+                    imgui.separator()
+
+                    clicked_none, _ = imgui.selectable(
+                        "None (Disable Shader)",
+                        self.video.shader_path is None,
+                        imgui.SelectableFlags_.no_auto_close_popups,
+                    )
+                    if clicked_none:
+                        self.video.shader_path = None
+                        self.video.save()
+                        if self.on_shader_changed is not None:
+                            self.on_shader_changed(None)
+
+                    imgui.separator()
+
+                    if not self.shader_sub_dirs and not self.shader_files:
+                        imgui.text_disabled("No folders or .glsl / .glslp shaders here.")
+                    else:
+                        if imgui.begin_child(
+                            "ShaderMenuScroll", imgui.ImVec2(380.0, 280.0), imgui.ChildFlags_.borders
+                        ):
+                            for d in self.shader_sub_dirs:
+                                clicked, _ = imgui.selectable(
+                                    f"[DIR] {d.name}/",
+                                    False,
+                                    imgui.SelectableFlags_.no_auto_close_popups,
+                                )
+                                if clicked:
+                                    self.video.shader_dir = d
+                                    self.video.save()
+                                    self.refresh_shader_list()
+                                    break
+                            for s_path in self.shader_files:
+                                is_active = self.video.shader_path == s_path
+                                clicked, _ = imgui.selectable(
+                                    s_path.name,
+                                    is_active,
+                                    imgui.SelectableFlags_.no_auto_close_popups,
+                                )
+                                if clicked:
+                                    self.video.shader_path = s_path
+                                    self.video.save()
+                                    if self.on_shader_changed is not None:
+                                        self.on_shader_changed(s_path)
+                            imgui.end_child()
+                    imgui.end_menu()
+
+                imgui.separator()  
+
+                changed, self.video.scanlines = imgui.menu_item(
                     "CRT Scanlines", "", self.video.scanlines, True
                 )
+                if changed:
+                    self.video.save()
                 if self.video.scanlines:
                     imgui.set_next_item_width(150.0)
-                    _, self.video.scanline_alpha = imgui.slider_int(
+                    changed, self.video.scanline_alpha = imgui.slider_int(
                         "Scanline Alpha", self.video.scanline_alpha, 16, 220
                     )
-                _, self.video.linear_filter = imgui.menu_item(
+                    if changed:
+                        self.video.save()
+                changed, self.video.linear_filter = imgui.menu_item(
                     "Linear Texture Filter", "", self.video.linear_filter, True
                 )
+                if changed:
+                    self.video.save()
                 imgui.separator()
                 imgui.set_next_item_width(150.0)
-                _, self.video.gamma = imgui.slider_float(
+                changed, self.video.gamma = imgui.slider_float(
                     "Gamma", self.video.gamma, 0.40, 1.60, "%.2f"
                 )
+                if changed:
+                    self.video.save()
                 imgui.set_next_item_width(150.0)
-                _, self.video.brightness = imgui.slider_float(
+                changed, self.video.brightness = imgui.slider_float(
                     "Brightness", self.video.brightness, -0.25, 0.25, "%.2f"
                 )
+                if changed:
+                    self.video.save()
                 if imgui.button("Reset Gamma/Brightness"):
                     self.video.gamma = 1.0
                     self.video.brightness = 0.0
+                    self.video.save()
                 imgui.end_menu()
 
             # --- Network (VyperSync EOS P2P) Dropdown ---
