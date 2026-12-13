@@ -1704,43 +1704,17 @@ def run_core(
         next_rom: Path | None = None,
         next_core: Path | str | None = None,
     ) -> None:
-        """Cleanly destroys GPU, audio, and SDL resources before replacing the process."""
+        """Flushes SRAM and releases audio before replacing the process via os.execv."""
         if current_rom is not None and core is not None and core.game_loaded:
             core.save_sram(sram_path_for(current_rom))
 
-        vk_ctx = core.vk_context if core is not None else None
-        if core is not None and core.hw_render_enabled and core_gl_ctx:
-            sdl2.SDL_GL_MakeCurrent(window, core_gl_ctx)
-            core.trigger_hw_context_destroy()
-            sdl2.SDL_GL_MakeCurrent(window, gl_ctx)
-
-        overlay.shutdown()
         if controller is not None:
             sdl2.SDL_GameControllerClose(controller)
         if audio_dev > 0:
             sdl2.SDL_CloseAudioDevice(audio_dev)
-        sdl2.SDL_DestroyTexture(fire_tex)
-        sdl2.SDL_DestroyTexture(texture)
-        sdl2.SDL_DestroyTexture(scanline_tex)
-        if core_gl_ctx:
-            sdl2.SDL_GL_MakeCurrent(window, core_gl_ctx)
-            gl_fbo.destroy()
-            gl_fbo.destroy_shaders()
-            sdl2.SDL_GL_MakeCurrent(window, gl_ctx)
-        sdl2.SDL_DestroyRenderer(renderer)
 
-        used_vk = core is not None and core.hw_context_type == RETRO_HW_CONTEXT_VULKAN
-        if core is not None:
-            core.close()
-        if vk_ctx is not None:
-            if core_gl_ctx:
-                sdl2.SDL_GL_MakeCurrent(window, core_gl_ctx)
-            vk_ctx.destroy()
-        if core_gl_ctx:
-            sdl2.SDL_GL_DeleteContext(core_gl_ctx)
-        sdl2.SDL_DestroyWindow(window)
-        if not used_vk:
-            sdl2.SDL_Quit()
+        sys.stdout.flush()
+        sys.stderr.flush()
 
         if getattr(sys, "frozen", False) or "__compiled__" in globals():
             cmd = [sys.argv[0]]
