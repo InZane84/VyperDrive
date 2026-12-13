@@ -1669,6 +1669,89 @@ def run_core(
         state_root.mkdir(parents=True, exist_ok=True)
         return state_root / f"{rom.stem}.ss{slot}"
 
+    HW_RESPAWN_KEYWORDS = (
+        "azahar",
+        "azahar_libretro",
+        "citra",
+        "blastem",
+        "dolphin",
+        "flycast",
+        "lrps2",
+        "mednafen_psx",
+        "melonds",
+        "melonds_libretro",
+        "melondsds_libretro",
+        "n64emu_libretro",
+        "parallel_n64_libretro",
+        "mupen",
+        "mupen64plus_next_libretro",
+        "parallel",
+        "pcee",
+        "pcee2_libretro",
+        "pcsx",
+        "pcsx_rearmed_libretro",
+        "ppsspp",
+        "swanstation",
+    )
+
+    def is_fragile_core(path_or_name: str | None) -> bool:
+        if not path_or_name:
+            return False
+        low = str(path_or_name).lower()
+        return any(k in low for k in HW_RESPAWN_KEYWORDS)
+
+    def cleanup_and_respawn(
+        next_rom: Path | None = None,
+        next_core: Path | str | None = None,
+    ) -> None:
+        """Cleanly destroys GPU, audio, and SDL resources before replacing the process."""
+        if current_rom is not None and core is not None and core.game_loaded:
+            core.save_sram(sram_path_for(current_rom))
+
+        vk_ctx = core.vk_context if core is not None else None
+        if core is not None and core.hw_render_enabled and core_gl_ctx:
+            sdl2.SDL_GL_MakeCurrent(window, core_gl_ctx)
+            core.trigger_hw_context_destroy()
+            sdl2.SDL_GL_MakeCurrent(window, gl_ctx)
+
+        overlay.shutdown()
+        if controller is not None:
+            sdl2.SDL_GameControllerClose(controller)
+        if audio_dev > 0:
+            sdl2.SDL_CloseAudioDevice(audio_dev)
+        sdl2.SDL_DestroyTexture(fire_tex)
+        sdl2.SDL_DestroyTexture(texture)
+        sdl2.SDL_DestroyTexture(scanline_tex)
+        if core_gl_ctx:
+            sdl2.SDL_GL_MakeCurrent(window, core_gl_ctx)
+            gl_fbo.destroy()
+            gl_fbo.destroy_shaders()
+            sdl2.SDL_GL_MakeCurrent(window, gl_ctx)
+        sdl2.SDL_DestroyRenderer(renderer)
+
+        used_vk = core is not None and core.hw_context_type == RETRO_HW_CONTEXT_VULKAN
+        if core is not None:
+            core.close()
+        if vk_ctx is not None:
+            if core_gl_ctx:
+                sdl2.SDL_GL_MakeCurrent(window, core_gl_ctx)
+            vk_ctx.destroy()
+        if core_gl_ctx:
+            sdl2.SDL_GL_DeleteContext(core_gl_ctx)
+        sdl2.SDL_DestroyWindow(window)
+        if not used_vk:
+            sdl2.SDL_Quit()
+
+        if getattr(sys, "frozen", False) or "__compiled__" in globals():
+            cmd = [sys.argv[0]]
+        else:
+            cmd = [sys.executable, "-m", "vyperdrive.frontend"]
+        if next_rom is not None:
+            cmd.extend(["--rom", str(next_rom)])
+        if next_core is not None:
+            cmd.extend(["--core", str(next_core)])
+        os.execv(cmd[0], cmd)
+
     def boot_rom(target_rom: Path) -> None:
         nonlocal \
             core, \
@@ -1691,65 +1774,8 @@ def run_core(
 
         rewind_buffer.clear()
 
-        # BlastEm's libretro wrapper has broken retro_unload_game/retro_deinit cleanup (jumps to 0x0).
-        # Replacing the process cleanly on ROM swap gives BlastEm a fresh JIT state in ~100ms.
-        if core.game_loaded and "blastem" in str(core_path).lower():
-            # net_host.stop()
-            overlay.shutdown()
-            sdl2.SDL_Quit()
-            os.execv(
-                sys.executable,
-                [sys.executable, "-m", "vyperdrive.frontend", str(target_rom), str(core_path)],
-            )
-
-        # cleanly cylce core & gl context when hot-swapping n64/hw-redered cores..
-        if core.game_loaded and (
-            core.hw_render_enabled
-            or any(
-                k in str(core_path).lower()
-                for k in (
-                    "mupen",
-                    "parallel",
-                    "flycast",
-                    "pcsx2",
-                    "pcsx",
-                    "melonds",
-                    "psx",
-                    "swanstation",
-                    "citra",
-                    "azahar",
-                    "dolphin",
-                    "lrps2",
-                    "pcee",
-                )
-            )
-        ):
-            was_hw = core.hw_render_enabled
-            if was_hw:
-                sdl2.SDL_GL_MakeCurrent(window, core_gl_ctx)
-                gl_fbo.destroy()
-                gl_fbo.destroy_shaders()
-                core.trigger_hw_context_destroy()
-                if core.vk_context is not None:
-                    core.vk_context.destroy()
-                    core.vk_context = None
-            core.unload_rom()
-            sdl2.SDL_GL_MakeCurrent(window, gl_ctx)
-            if was_hw and core_gl_ctx:
-                sdl2.SDL_GL_DeleteContext(core_gl_ctx)
-                core_gl_ctx = sdl2.SDL_GL_CreateContext(window)
-                sdl2.SDL_GL_MakeCurrent(window, gl_ctx)
-                if overlay.video.shader_path is not None:
-                    handle_shader_changed(overlay.video.shader_path)
-            sdl2.SDL_RenderFlush(renderer)
-            core.close()
-
-            core = LibretroCore(str(core_path))
-            core.hw_proc_resolver = sdl2.SDL_GL_GetProcAddress
-            for k, v in overlay.core_opts.to_libretro_dict().items():
-                core.set_core_option(k, v)
-            for k, v in overlay.dynamic_core_options.items():
-                core.set_core_option(k, v)
+        if core.game_loaded and (core.hw_render_enabled or is_fragile_core(core_path)):
+            cleanup_and_respawn(next_rom=target_rom, next_core=core_path)
 
         saved_opt_path = overlay._core_options_path_for(core.core_name)
         if saved_opt_path.exists():
@@ -1847,43 +1873,28 @@ def run_core(
             for line in mapping_lines:
                 print(line)
 
-    # TODO: make sure the call on line 973 is compatible
-    #       when pkg'd for release!
     def handle_reset() -> None:
         if core is None or not core.game_loaded or current_rom is None:
             return
 
-        if any(k in str(core_path).lower() for k in ("azahar", "pcee", "citra", "blastem")):
-            core.save_sram(sram_path_for(current_rom))
-            overlay.shutdown()
-            sdl2.SDL_Quit()
-            os.execv(
-                sys.executable,
-                [sys.executable, "-m", "vyperdrive.frontend", str(current_rom), str(core_path)],
-            )
+        if core.hw_render_enabled or is_fragile_core(core_path):
+            cleanup_and_respawn(next_rom=current_rom, next_core=core_path)
 
         core.save_sram(sram_path_for(current_rom))
         rewind_buffer.clear()
         core.reset()
 
-    # TODO: make sure the call on line 997 is compatible
-    #       when pkg'd for release!
     def handle_power_off() -> None:
         nonlocal current_rom, tex_w, tex_h, tex_fmt, texture, scanline_tex, fire_tex
 
         if core is None or not core.game_loaded:
             return
 
+        if core.hw_render_enabled or is_fragile_core(core_path):
+            cleanup_and_respawn(next_rom=None, next_core=core_path)
+
         if current_rom is not None and core.game_loaded:
             core.save_sram(sram_path_for(current_rom))
-
-        if any(k in str(core_path).lower() for k in ("azahar", "citra", "blastem")):
-            overlay.shutdown()
-            sdl2.SDL_Quit()
-            os.execv(
-                sys.executable,
-                [sys.executable, "-m", "vyperdrive.frontend", "", str(core_path)],
-            )
 
         # 1. Destroy HW GL resources on core_gl_ctx BEFORE unloading the ROM
         if core.hw_render_enabled:
@@ -2136,10 +2147,12 @@ def run_core(
             if pending_core_path is not None:
                 target_core = pending_core_path
                 pending_core_path = None
+                if core is not None and (
+                    core.game_loaded or core.hw_render_enabled or is_fragile_core(core_path)
+                ):
+                    cleanup_and_respawn(next_rom=None, next_core=target_core)
                 was_hw = core is not None and core.hw_render_enabled
                 if core is not None:
-                    if current_rom is not None and core.game_loaded:
-                        handle_power_off()
                     if was_hw and core_gl_ctx:
                         sdl2.SDL_GL_MakeCurrent(window, core_gl_ctx)
                         gl_fbo.destroy()
@@ -2688,8 +2701,19 @@ def run_core(
 
 
 def main() -> None:
-    rom_arg = sys.argv[1] if len(sys.argv) > 1 and not sys.argv[1].startswith("--") else None
-    core_arg = sys.argv[2] if len(sys.argv) > 2 else None
+    import argparse
+
+    parser = argparse.ArgumentParser(description="VyperDrive Libretro Frontend")
+    parser.add_argument("rom", nargs="?", default=None, help="Path to ROM file")
+    parser.add_argument("core", nargs="?", default=None, help="Path to libretro core (.so)")
+    parser.add_argument("--rom", dest="rom_flag", default=None, help="Path to ROM file")
+    parser.add_argument(
+        "--core", dest="core_flag", default=None, help="Path to libretro core (.so)"
+    )
+    args = parser.parse_args()
+
+    rom_arg = args.rom_flag or args.rom
+    core_arg = args.core_flag or args.core
     run_core(rom_arg, core_arg)
 
 
