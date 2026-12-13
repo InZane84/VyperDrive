@@ -71,7 +71,6 @@ from .libretro_core import (
 )
 
 from .overlay import VyperOverlay
-from .netplay_host import NetplayHost
 from .vulkan_hw import VulkanHWContext
 
 DEFAULT_WINDOW_WIDTH = 1500

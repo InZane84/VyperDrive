@@ -1,2 +1,3 @@
-def main() -> None:
-    print("Hello from vyperdrive!")
+"""VyperDrive - A libretro frontend."""
+
+__version__ = "0.5.1"

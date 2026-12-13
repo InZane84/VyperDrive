@@ -17,14 +17,10 @@ authors = [
 dependencies = [
     "imgui-bundle>=1.93.0",
     "lz4>=4.4.5",
-    "machine68k>=0.5.2",
-    "numba>=0.68.1", # should lower this so users of older python's can run it
+    # should lower this so users of older python's can run it
     "numpy>=2.5.5",
     "pysdl2>=0.9.17",
     "pysdl2-dll>=2.32.10",
-    "unicorn>=2.1.4",
-    "ymfm-py>=0.2.0",
-    "z80>=1.2.0",
 ]
 
 # lower the pkg version requirements to support older python version
