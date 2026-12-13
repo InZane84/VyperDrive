@@ -946,10 +946,11 @@ class SDLGLFramebuffer:
         win_w: int,
         win_h: int,
         bottom_left: bool,
-    ) -> bool:
-        """Executes loaded Libretro shader passes onto the default window framebuffer."""
+        to_fbo: bool = False,
+    ) -> int:
+        """Executes loaded Libretro shader passes. Returns output texture ID when to_fbo=True, else -1."""
         if not self._lr_passes or not src_tex:
-            return False
+            return 0
 
         self.glColorMask(1, 1, 1, 1)
         self.glBindSampler(0, 0)
@@ -985,11 +986,13 @@ class SDLGLFramebuffer:
 
         for idx, p in enumerate(self._lr_passes):
             is_last = idx == num - 1
-            if is_last:
+            if is_last and not to_fbo:
                 out_w, out_h = win_w, win_h
                 self.glBindFramebuffer(self.GL_FRAMEBUFFER, 0)
             else:
-                if p["scale_type"] == "viewport":
+                if is_last:
+                    out_w, out_h = win_w, win_h
+                elif p["scale_type"] == "viewport":
                     out_w = max(1, int(round(win_w * p["scale"])))
                     out_h = max(1, int(round(win_h * p["scale"])))
                 elif p["scale_type"] == "absolute":
@@ -1187,14 +1190,14 @@ class SDLGLFramebuffer:
                 self.glDisableVertexAttribArray(loc_t)
             else:
                 self.glDisableClientState(0x8078)
-            if not is_last:
+            if not is_last or to_fbo:
                 cur_tex = p["tex"]
                 cur_w, cur_h = out_w, out_h
                 cur_tex_w, cur_tex_h = out_w, out_h
 
         self.glBindVertexArray(0)
         self.glUseProgram(0)
-        return True
+        return cur_tex if to_fbo else -1
 
     def _ensure_shader(self) -> None:
         if self._prog:
@@ -1300,10 +1303,30 @@ class SDLGLFramebuffer:
         self.glDisable(0x0B44)  # GL_CULL_FACE
         self.glDisable(0x0BE2)  # GL_BLEND
 
-        if self._lr_passes and self._run_libretro_passes(
-            self.color_tex, src_w, src_h, self.width, self.height, win_w, win_h, bottom_left
-        ):
-            return
+        need_grade = abs(gamma - 1.0) >= 1e-3 or abs(brightness) >= 1e-3
+        active_tex = self.color_tex
+        uv_sx = min(1.0, src_w / max(1, self.width))
+        uv_sy = min(1.0, src_h / max(1, self.height))
+        use_bl = bottom_left
+
+        if self._lr_passes:
+            lr_res = self._run_libretro_passes(
+                self.color_tex,
+                src_w,
+                src_h,
+                self.width,
+                self.height,
+                win_w,
+                win_h,
+                bottom_left,
+                to_fbo=need_grade,
+            )
+            if lr_res == -1:
+                return
+            if lr_res > 0:
+                active_tex = lr_res
+                uv_sx, uv_sy = 1.0, 1.0
+                use_bl = True
 
         self.glBindFramebuffer(self.GL_DRAW_FRAMEBUFFER, 0)
         self.glViewport(0, 0, win_w, win_h)
@@ -1335,7 +1358,7 @@ class SDLGLFramebuffer:
         self.glBindFramebuffer(self.GL_FRAMEBUFFER, 0)
         self.glUseProgram(self._prog)
         self.glActiveTexture(self.GL_TEXTURE0)
-        self.glBindTexture(self.GL_TEXTURE_2D, self.color_tex)
+        self.glBindTexture(self.GL_TEXTURE_2D, active_tex)
 
         filt = self.GL_LINEAR if linear else self.GL_NEAREST
         self.glTexParameteri(self.GL_TEXTURE_2D, self.GL_TEXTURE_MIN_FILTER, filt)
@@ -1344,12 +1367,8 @@ class SDLGLFramebuffer:
         self.glTexParameteri(self.GL_TEXTURE_2D, self.GL_TEXTURE_WRAP_T, self.GL_CLAMP_TO_EDGE)
 
         self.glUniform1i(self._u_tex, 0)
-        self.glUniform2f(
-            self._u_uv_scale,
-            min(1.0, src_w / max(1, self.width)),
-            min(1.0, src_h / max(1, self.height)),
-        )
-        self.glUniform1i(self._u_bottom_left, 1 if bottom_left else 0)
+        self.glUniform2f(self._u_uv_scale, uv_sx, uv_sy)
+        self.glUniform1i(self._u_bottom_left, 1 if use_bl else 0)
         self.glUniform1f(self._u_gamma, float(gamma))
         self.glUniform1f(self._u_brightness, float(brightness))
 
@@ -1380,10 +1399,19 @@ class SDLGLFramebuffer:
         self.glDisable(0x0B44)
         self.glDisable(0x0BE2)
 
-        if self._lr_passes and self._run_libretro_passes(
-            ext_tex, tex_w, tex_h, tex_w, tex_h, win_w, win_h, bottom_left
-        ):
-            return
+        need_grade = abs(gamma - 1.0) >= 1e-3 or abs(brightness) >= 1e-3
+        active_tex = ext_tex
+        use_bl = bottom_left
+
+        if self._lr_passes:
+            lr_res = self._run_libretro_passes(
+                ext_tex, tex_w, tex_h, tex_w, tex_h, win_w, win_h, bottom_left, to_fbo=need_grade
+            )
+            if lr_res == -1:
+                return
+            if lr_res > 0:
+                active_tex = lr_res
+                use_bl = True
 
         self.glBindFramebuffer(self.GL_FRAMEBUFFER, 0)
         self.glViewport(0, 0, win_w, win_h)
@@ -1392,7 +1420,7 @@ class SDLGLFramebuffer:
 
         self.glUseProgram(self._prog)
         self.glActiveTexture(self.GL_TEXTURE0)
-        self.glBindTexture(self.GL_TEXTURE_2D, ext_tex)
+        self.glBindTexture(self.GL_TEXTURE_2D, active_tex)
 
         filt = self.GL_LINEAR if linear else self.GL_NEAREST
         self.glTexParameteri(self.GL_TEXTURE_2D, self.GL_TEXTURE_MIN_FILTER, filt)
@@ -1400,7 +1428,7 @@ class SDLGLFramebuffer:
 
         self.glUniform1i(self._u_tex, 0)
         self.glUniform2f(self._u_uv_scale, 1.0, 1.0)
-        self.glUniform1i(self._u_bottom_left, 1 if bottom_left else 0)
+        self.glUniform1i(self._u_bottom_left, 1 if use_bl else 0)
         self.glUniform1f(self._u_gamma, float(gamma))
         self.glUniform1f(self._u_brightness, float(brightness))
 
