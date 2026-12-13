@@ -1,19 +1,21 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import socket
 import threading
 import urllib.parse
 import urllib.request
 from pathlib import Path
-import os
-import socket
+
 import socks
 
 proxy_url = os.environ.get("ALL_PROXY") or os.environ.get("all_proxy")
 if proxy_url and proxy_url.startswith("socks5"):
     try:
         import socks
+
         parsed = urllib.parse.urlparse(proxy_url)
         socks.set_default_proxy(
             socks.SOCKS5,
@@ -26,13 +28,13 @@ if proxy_url and proxy_url.startswith("socks5"):
         socket.socket = socks.socksocket
         # Bypass local DNS so socks5h:// resolves hostnames remotely via the proxy
         if parsed.scheme == "socks5h":
+
             def _socks_getaddrinfo(host, port, *args, **kwargs):
                 return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (host, port))]
+
             socket.getaddrinfo = _socks_getaddrinfo
 
-        urllib.request.install_opener(
-            urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        )
+        urllib.request.install_opener(urllib.request.build_opener(urllib.request.ProxyHandler({})))
     except ImportError:
         pass
 
@@ -114,7 +116,7 @@ def system_to_github_repo(sys_name: str) -> str:
 def sanitize_libretro_name(stem: str) -> str:
     """Replaces characters forbidden by libretro-thumbnails with underscores."""
     stem = re.sub(r"\s*\(Track\s*\d+\)", "", stem, flags=re.IGNORECASE).strip()
-    for ch in '&*/:`<>?\\|':
+    for ch in "&*/:`<>?\\|":
         stem = stem.replace(ch, "_")
     return stem
 
@@ -153,7 +155,6 @@ class ArtworkManager:
             url = f"{self.base_url}/{urllib.parse.quote(sys_name, safe='()')}/{category}/{encoded_file}"
         print(f"[Artwork] Built URL: {url}")
         return url
-
 
     def get_artwork_path(
         self,
@@ -249,7 +250,11 @@ class ArtworkManager:
                             repo_stem = fname[:-4]
                             norm = normalize_title_key(repo_stem)
                             # Prefer (USA) / (World) variants when multiple regions exist
-                            if norm not in index[cat] or "(USA" in repo_stem or "(World" in repo_stem:
+                            if (
+                                norm not in index[cat]
+                                or "(USA" in repo_stem
+                                or "(World" in repo_stem
+                            ):
                                 index[cat][norm] = repo_stem
         except Exception:
             pass

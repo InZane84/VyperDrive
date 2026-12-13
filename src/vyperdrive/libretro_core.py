@@ -172,6 +172,7 @@ class RetroSystemAVInfo(ctypes.Structure):
 class RetroAudioBufferStatusCallback(ctypes.Structure):
     _fields_ = [("callback", ctypes.c_void_p)]
 
+
 class RetroInputDescriptor(ctypes.Structure):
     _fields_ = [
         ("port", ctypes.c_uint),
@@ -197,40 +198,27 @@ class RetroMessage(ctypes.Structure):
 
 
 # Callback types
-CB_ENVIRONMENT = ctypes.CFUNCTYPE(ctypes.c_bool,
-                                  ctypes.c_uint,
-                                  ctypes.c_void_p)
+CB_ENVIRONMENT = ctypes.CFUNCTYPE(ctypes.c_bool, ctypes.c_uint, ctypes.c_void_p)
 
-CB_VIDEO_REFRESH = ctypes.CFUNCTYPE(None,
-                                    ctypes.c_void_p,
-                                    ctypes.c_uint,
-                                    ctypes.c_uint,
-                                    ctypes.c_size_t)
+CB_VIDEO_REFRESH = ctypes.CFUNCTYPE(
+    None, ctypes.c_void_p, ctypes.c_uint, ctypes.c_uint, ctypes.c_size_t
+)
 
-CB_AUDIO_SAMPLE = ctypes.CFUNCTYPE(None,
-                                   ctypes.c_int16,
-                                   ctypes.c_int16)
+CB_AUDIO_SAMPLE = ctypes.CFUNCTYPE(None, ctypes.c_int16, ctypes.c_int16)
 
-CB_AUDIO_SAMPLE_BATCH = ctypes.CFUNCTYPE(ctypes.c_size_t,
-                                         ctypes.POINTER(ctypes.c_int16),
-                                         ctypes.c_size_t)
+CB_AUDIO_SAMPLE_BATCH = ctypes.CFUNCTYPE(
+    ctypes.c_size_t, ctypes.POINTER(ctypes.c_int16), ctypes.c_size_t
+)
 
-CB_AUDIO_BUFFER_STATUS = ctypes.CFUNCTYPE(None,
-                                          ctypes.c_bool,
-                                          ctypes.c_uint,
-                                          ctypes.c_bool)
+CB_AUDIO_BUFFER_STATUS = ctypes.CFUNCTYPE(None, ctypes.c_bool, ctypes.c_uint, ctypes.c_bool)
 
 CB_INPUT_POLL = ctypes.CFUNCTYPE(None)
 
-CB_INPUT_STATE = ctypes.CFUNCTYPE(ctypes.c_int16,
-                                  ctypes.c_uint,
-                                  ctypes.c_uint,
-                                  ctypes.c_uint,
-                                  ctypes.c_uint)
+CB_INPUT_STATE = ctypes.CFUNCTYPE(
+    ctypes.c_int16, ctypes.c_uint, ctypes.c_uint, ctypes.c_uint, ctypes.c_uint
+)
 
-CB_LOG_PRINTF = ctypes.CFUNCTYPE(None,
-                                 ctypes.c_int,
-                                 ctypes.c_char_p)
+CB_LOG_PRINTF = ctypes.CFUNCTYPE(None, ctypes.c_int, ctypes.c_char_p)
 
 
 class RetroLogCallback(ctypes.Structure):
@@ -267,6 +255,7 @@ class RetroHWRenderCallback(ctypes.Structure):
         ("context_destroy", ctypes.c_void_p),
         ("debug_context", ctypes.c_bool),
     ]
+
 
 class RetroVulkanImage(ctypes.Structure):
     _fields_ = [
@@ -345,9 +334,9 @@ CB_VK_CREATE_DEVICE = ctypes.CFUNCTYPE(
     ctypes.c_void_p,  # VkSurfaceKHR surface
     ctypes.c_void_p,  # PFN_vkGetInstanceProcAddr get_instance_proc_addr
     ctypes.POINTER(ctypes.c_char_p),  # required_device_extensions
-    ctypes.c_uint,    # num_required_device_extensions
+    ctypes.c_uint,  # num_required_device_extensions
     ctypes.POINTER(ctypes.c_char_p),  # required_device_layers
-    ctypes.c_uint,    # num_required_device_layers
+    ctypes.c_uint,  # num_required_device_layers
     ctypes.c_void_p,  # const VkPhysicalDeviceFeatures *required_features
 )
 CB_VK_DESTROY_DEVICE = ctypes.CFUNCTYPE(None)
@@ -362,6 +351,7 @@ class RetroHWRenderContextNegotiationInterfaceVulkan(ctypes.Structure):
         ("destroy_device", CB_VK_DESTROY_DEVICE),
     ]
 
+
 class LibretroCore:
     """Generic ctypes frontend host for libretro cores."""
 
@@ -372,13 +362,13 @@ class LibretroCore:
         save_dir: str | Path | None = None,
         core_options: dict[str, str] | None = None,
     ):
-        #self.core_options: dict[str, str] = dict(core_options) if core_options else {}
-        #self.default_options: dict[str, str] = {}
+        # self.core_options: dict[str, str] = dict(core_options) if core_options else {}
+        # self.default_options: dict[str, str] = {}
         self.option_choices: dict[str, list[str]] = {}
         self.option_labels: dict[str, str] = {}
-        #self._options_dirty = bool(self.core_options)
-        #self._var_val_bufs: dict[str, bytes] = {}
-        
+        # self._options_dirty = bool(self.core_options)
+        # self._var_val_bufs: dict[str, bytes] = {}
+
         base_data_dir = Path.home() / ".local" / "share" / "vyperdrive"
         resolved_sys = Path(system_dir) if system_dir is not None else (base_data_dir / "system")
         resolved_save = Path(save_dir) if save_dir is not None else (base_data_dir / "saves")
@@ -394,7 +384,6 @@ class LibretroCore:
 
         self._sys_dir_cstr = ctypes.c_char_p(self._sys_dir_bytes)
         self._save_dir_cstr = ctypes.c_char_p(self._save_dir_bytes)
-       
 
         # Video / Audio state
         self.pixel_format = RETRO_PIXEL_FORMAT_RGB565
@@ -402,11 +391,10 @@ class LibretroCore:
         self.frame_width = 320
         self.frame_height = 224
         self.frame_pitch = 640
-        self.aspect_ratio : float = 0.0
+        self.aspect_ratio: float = 0.0
         self.frame_buffer: bytes | None = None
         self.audio_buffer = bytearray()
         self._audio_buffer_status_cb = None
-
 
         # Input & Core state
         self.buttons: dict[tuple[int, int], int] = {}
@@ -501,7 +489,6 @@ class LibretroCore:
         self.lib.retro_get_system_av_info.argtypes = [ctypes.POINTER(RetroSystemAVInfo)]
         self.lib.retro_get_system_av_info.restype = None
 
-
         self.lib.retro_load_game.argtypes = [ctypes.POINTER(RetroGameInfo)]
         self.lib.retro_load_game.restype = ctypes.c_bool
         self.lib.retro_unload_game.restype = None
@@ -556,6 +543,7 @@ class LibretroCore:
     def trigger_hw_context_destroy(self) -> None:
         if self._hw_context_destroy_cb:
             self._hw_context_destroy_cb()
+
     # ==============================================================================
 
     def _on_log(self, level: int, fmt: bytes | None) -> None:
@@ -573,7 +561,7 @@ class LibretroCore:
             print(f"[ERR] {prefix}{text}", flush=True)
 
     def _on_environment(self, cmd: int, data: int) -> bool:
-        
+
         if cmd == RETRO_ENVIRONMENT_SHUTDOWN:
             print(f"[ENV] {self.core_name} requested SHUTDOWN", flush=True)
             self.shutdown_requested = True
@@ -597,7 +585,7 @@ class LibretroCore:
         if not data:
             return False
 
-        #if cmd not in (RETRO_ENVIRONMENT_GET_VARIABLE, RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE):
+        # if cmd not in (RETRO_ENVIRONMENT_GET_VARIABLE, RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE):
         #    print(f"[ENV] cmd={cmd} (base={cmd & 0xFFFF}, flags=0x{cmd & ~0xFFFF:X})")
 
         if cmd == RETRO_ENVIRONMENT_SET_ROTATION:
@@ -625,11 +613,12 @@ class LibretroCore:
 
         elif cmd == RETRO_ENVIRONMENT_GET_LOG_INTERFACE:
             if not any(
-                k in self.core_name.lower()
-                for k in ("mupen", "parallel", "flycast", "pcee")
+                k in self.core_name.lower() for k in ("mupen", "parallel", "flycast", "pcee")
             ):
                 return False
-            ctypes.c_void_p.from_address(data).value = ctypes.cast(self._cb_log, ctypes.c_void_p).value
+            ctypes.c_void_p.from_address(data).value = ctypes.cast(
+                self._cb_log, ctypes.c_void_p
+            ).value
             return True
 
         elif cmd == RETRO_ENVIRONMENT_SET_MESSAGE:
@@ -679,7 +668,7 @@ class LibretroCore:
                     else ""
                 )
                 if "; " in desc:
-                    label , choices_str = desc.split("; ", 1)
+                    label, choices_str = desc.split("; ", 1)
                     choices = choices_str.split("|")
                     if choices:
                         self.option_labels[key] = label.strip() or key
@@ -696,25 +685,23 @@ class LibretroCore:
         elif cmd == RETRO_ENVIRONMENT_SET_AUDIO_BUFFER_STATUS_CALLBACK:
             cb_struct = RetroAudioBufferStatusCallback.from_address(data)
             self._audio_buffer_status_cb = (
-                CB_AUDIO_BUFFER_STATUS(cb_struct.callback)
-                if cb_struct.callback
-                else None
+                CB_AUDIO_BUFFER_STATUS(cb_struct.callback) if cb_struct.callback else None
             )
             return True
 
         elif cmd == RETRO_ENVIRONMENT_GET_PREFERRED_HW_RENDER:
             prefer = (
-            RETRO_HW_CONTEXT_VULKAN
-            if any(
-                k in self.core_name.lower()
-                for k in ("pcee", "pcsx2", "lrps2", "parallel", "dolphin", "ppsspp")
-            )
-            else RETRO_HW_CONTEXT_OPENGL_CORE
+                RETRO_HW_CONTEXT_VULKAN
+                if any(
+                    k in self.core_name.lower()
+                    for k in ("pcee", "pcsx2", "lrps2", "parallel", "dolphin", "ppsspp")
+                )
+                else RETRO_HW_CONTEXT_OPENGL_CORE
             )
 
             ctypes.c_uint.from_address(data).value = prefer
             return True
-        
+
         # set that hw renderer
         elif cmd == RETRO_ENVIRONMENT_SET_HW_RENDER:
             hw = RetroHWRenderCallback.from_address(data)
@@ -761,6 +748,7 @@ class LibretroCore:
             try:
                 if self.vk_context is None:
                     from vyperdrive.vulkan_hw import VulkanHWContext
+
                     self.vk_context = VulkanHWContext(self.vk_negotiation)
                 ctypes.c_void_p.from_address(data).value = ctypes.addressof(
                     self.vk_context.interface
@@ -768,6 +756,7 @@ class LibretroCore:
                 return True
             except Exception:
                 import traceback
+
                 traceback.print_exc()
                 return False
 
@@ -785,7 +774,7 @@ class LibretroCore:
         else:
             self.hw_frame_rendered = False
             self.frame_buffer = ctypes.string_at(data, pitch * height)
-        #self.frame_buffer = ctypes.string_at(data, pitch * height)
+        # self.frame_buffer = ctypes.string_at(data, pitch * height)
 
     def _on_audio_sample(self, left: int, right: int) -> None:
         self.audio_buffer.extend(left.to_bytes(2, "little", signed=True))
@@ -824,8 +813,7 @@ class LibretroCore:
             return 0
         return 0
 
-
-    def load_rom(self, rom_path: str | os.PathLike[str] |None = None) -> RetroSystemAVInfo:
+    def load_rom(self, rom_path: str | os.PathLike[str] | None = None) -> RetroSystemAVInfo:
         if self.game_loaded:
             self.unload_rom()
 
@@ -894,7 +882,6 @@ class LibretroCore:
             self._hw_context_destroy_cb = None
             self._audio_buffer_status_cb = None
             self.vk_negotiation = None
-            
 
     def reset(self) -> None:
         if self.game_loaded:
@@ -935,9 +922,7 @@ class LibretroCore:
         self, active: bool, occupancy: int, underrun_likely: bool
     ) -> None:
         if self._audio_buffer_status_cb is not None:
-            self._audio_buffer_status_cb(
-                active, max(0, min(100, int(occupancy))), underrun_likely
-            )
+            self._audio_buffer_status_cb(active, max(0, min(100, int(occupancy))), underrun_likely)
 
     def serialize_state(self, compress_level: int = 1) -> bytes | None:
         if not self.game_loaded:
@@ -1008,4 +993,3 @@ class LibretroCore:
                         pass
                 except Exception:
                     pass
-

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import ctypes
 import threading
+
 import sdl2
 
 from vyperdrive.libretro_core import (
@@ -20,7 +21,6 @@ from vyperdrive.libretro_core import (
     RETRO_HW_RENDER_INTERFACE_VULKAN_VERSION,
     RetroHWRenderContextNegotiationInterfaceVulkan,
     RetroHWRenderInterfaceVulkan,
-    RetroVulkanImage,
 )
 
 # Vulkan constants
@@ -144,6 +144,7 @@ class VkDeviceCreateInfo(ctypes.Structure):
 
 class RetroVulkanContext(ctypes.Structure):
     """Output struct populated by retro_vulkan_context_negotiation_interface_v1::create_device."""
+
     _fields_ = [
         ("gpu", ctypes.c_void_p),
         ("device", ctypes.c_void_p),
@@ -324,6 +325,7 @@ class VkImageBlit(ctypes.Structure):
         ("dstSubresource", VkImageSubresourceLayers),
         ("dstOffsets", VkOffset3D * 2),
     ]
+
 
 def _gl_proc(name: bytes, restype, *argtypes):
     addr = sdl2.SDL_GL_GetProcAddress(name)
@@ -622,7 +624,9 @@ class VulkanHWContext:
             ctypes.c_void_p,
             ctypes.POINTER(VkCommandBufferBeginInfo),
         )
-        self._vkEndCommandBuffer = self._dev_fn(b"vkEndCommandBuffer", ctypes.c_int, ctypes.c_void_p)
+        self._vkEndCommandBuffer = self._dev_fn(
+            b"vkEndCommandBuffer", ctypes.c_int, ctypes.c_void_p
+        )
         self._vkCmdPipelineBarrier = self._dev_fn(
             b"vkCmdPipelineBarrier",
             None,
@@ -683,7 +687,12 @@ class VulkanHWContext:
             b"glDeleteMemoryObjectsEXT", None, ctypes.c_int, ctypes.POINTER(ctypes.c_uint)
         )
         self._glImportMemoryFdEXT = _gl_proc(
-            b"glImportMemoryFdEXT", None, ctypes.c_uint, ctypes.c_uint64, ctypes.c_uint, ctypes.c_int
+            b"glImportMemoryFdEXT",
+            None,
+            ctypes.c_uint,
+            ctypes.c_uint64,
+            ctypes.c_uint,
+            ctypes.c_int,
         )
         self._glTexStorageMem2DEXT = _gl_proc(
             b"glTexStorageMem2DEXT",
@@ -752,9 +761,7 @@ class VulkanHWContext:
         self.vk_shared_image = vk_img.value
 
         mem_req = VkMemoryRequirements()
-        self._vkGetImageMemoryRequirements(
-            self.device, self.vk_shared_image, ctypes.byref(mem_req)
-        )
+        self._vkGetImageMemoryRequirements(self.device, self.vk_shared_image, ctypes.byref(mem_req))
 
         export_info = VkExportMemoryAllocateInfo(
             sType=VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO,

@@ -15,27 +15,28 @@
 # 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 
 
-
 """Lightweight Dear ImGui overlay rendered via native SDL2 SDL_RenderGeometry (no OpenGL)."""
 
 from __future__ import annotations
 
+import contextlib
+import ctypes
+import io as py_io
+import json
 import subprocess
 import sys
 import time
-import ctypes
-import json
+import traceback
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Any
-import contextlib
-import io as py_io
-import traceback
+from typing import Any
 
 import numpy as np
 import sdl2
 from imgui_bundle import imgui
 
+from .artwork import ArtworkManager
 from .libretro_core import (
     RETRO_DEVICE_ID_JOYPAD_A,
     RETRO_DEVICE_ID_JOYPAD_B,
@@ -55,8 +56,6 @@ from .libretro_core import (
     RETRO_DEVICE_ID_JOYPAD_Y,
 )
 
-from .artwork import ArtworkManager
-
 PAD_AXIS_L2 = -100
 PAD_AXIS_R2 = -101
 
@@ -65,10 +64,8 @@ _IMGUI_VERT_DTYPE = np.dtype(
     [("x", "<f4"), ("y", "<f4"), ("u", "<f4"), ("v", "<f4"), ("col", "<u4")]
 )
 # SDL_Vertex memory layout (20 bytes): float x, float y, uint32 color, float u, float v
-_SDL_VERT_DTYPE = np.dtype(
-    [("x", "<f4"), ("y", "<f4"), ("col", "<u4"), ("u", "<f4"), ("v", "<f4")]
-)
-'''
+_SDL_VERT_DTYPE = np.dtype([("x", "<f4"), ("y", "<f4"), ("col", "<u4"), ("u", "<f4"), ("v", "<f4")])
+"""
 GENESIS_BUTTONS: list[tuple[str, int]] = [
     ("Up", 0x01),
     ("Down", 0x02),
@@ -78,7 +75,7 @@ GENESIS_BUTTONS: list[tuple[str, int]] = [
     ("B", 0x10),
     ("C", 0x20),
     ("Start", 0x80),
-]'''
+]"""
 
 RETROPAD_NAMES: dict[int, str] = {
     0: "B",
@@ -136,7 +133,6 @@ _PAD_BTN_NAMES: dict[int, str] = {
     sdl2.SDL_CONTROLLER_BUTTON_DPAD_RIGHT: "D-Pad Right",
     PAD_AXIS_L2: "L2 Trigger",
     PAD_AXIS_R2: "R2 Trigger",
-
 }
 
 
@@ -211,6 +207,7 @@ class VideoSettings:
             pass
         return cfg
 
+
 @dataclass
 class CoreSettings:
     """Live Genesis Plus GX libretro core options persisted to disk."""
@@ -245,7 +242,9 @@ class CoreSettings:
             return cfg
         try:
             data = json.loads(cfg.CONFIG_PATH.read_text())
-            cfg.no_sprite_limit = data.get("genesis_plus_gx_no_sprite_limit", "enabled") == "enabled"
+            cfg.no_sprite_limit = (
+                data.get("genesis_plus_gx_no_sprite_limit", "enabled") == "enabled"
+            )
             if data.get("genesis_plus_gx_overclock") in cls.OVERCLOCK_CHOICES:
                 cfg.overclock = data["genesis_plus_gx_overclock"]
             if data.get("genesis_plus_gx_audio_filter") in cls.AUDIO_FILTER_CHOICES:
@@ -268,10 +267,10 @@ class ControlBindings:
             RETRO_DEVICE_ID_JOYPAD_DOWN: sdl2.SDL_CONTROLLER_BUTTON_DPAD_DOWN,
             RETRO_DEVICE_ID_JOYPAD_LEFT: sdl2.SDL_CONTROLLER_BUTTON_DPAD_LEFT,
             RETRO_DEVICE_ID_JOYPAD_RIGHT: sdl2.SDL_CONTROLLER_BUTTON_DPAD_RIGHT,
-            RETRO_DEVICE_ID_JOYPAD_B: sdl2.SDL_CONTROLLER_BUTTON_A,        # Cross -> RetroPad B / Neo Geo A / Genesis B
-            RETRO_DEVICE_ID_JOYPAD_A: sdl2.SDL_CONTROLLER_BUTTON_B,        # Circle -> RetroPad A / Neo Geo B / Genesis C
-            RETRO_DEVICE_ID_JOYPAD_Y: sdl2.SDL_CONTROLLER_BUTTON_X,        # Square -> RetroPad Y / Neo Geo C / Genesis A
-            RETRO_DEVICE_ID_JOYPAD_X: sdl2.SDL_CONTROLLER_BUTTON_Y,        # Triangle -> RetroPad X / Neo Geo D / Genesis Y
+            RETRO_DEVICE_ID_JOYPAD_B: sdl2.SDL_CONTROLLER_BUTTON_A,  # Cross -> RetroPad B / Neo Geo A / Genesis B
+            RETRO_DEVICE_ID_JOYPAD_A: sdl2.SDL_CONTROLLER_BUTTON_B,  # Circle -> RetroPad A / Neo Geo B / Genesis C
+            RETRO_DEVICE_ID_JOYPAD_Y: sdl2.SDL_CONTROLLER_BUTTON_X,  # Square -> RetroPad Y / Neo Geo C / Genesis A
+            RETRO_DEVICE_ID_JOYPAD_X: sdl2.SDL_CONTROLLER_BUTTON_Y,  # Triangle -> RetroPad X / Neo Geo D / Genesis Y
             RETRO_DEVICE_ID_JOYPAD_L: sdl2.SDL_CONTROLLER_BUTTON_LEFTSHOULDER,
             RETRO_DEVICE_ID_JOYPAD_R: sdl2.SDL_CONTROLLER_BUTTON_RIGHTSHOULDER,
             RETRO_DEVICE_ID_JOYPAD_L2: PAD_AXIS_L2,
@@ -360,13 +359,12 @@ class SDL2ImGuiRenderer:
         sdl2.SDL_GetMouseState(ctypes.byref(mx), ctypes.byref(my))
         return float(mx.value), float(my.value)
 
-
     def process_event(self, event: sdl2.SDL_Event) -> bool:
         """Forwards SDL2 mouse/keyboard events to ImGui. Returns True if ImGui captured input."""
         imgui.set_current_context(self.ctx)
         io = imgui.get_io()
         etype = event.type
-        
+
         if etype == sdl2.SDL_MOUSEMOTION:
             mx, my = self._get_raw_mouse_pos()
             io.add_mouse_pos_event(mx, my)
@@ -383,7 +381,7 @@ class SDL2ImGuiRenderer:
             if btn >= 0:
                 io.add_mouse_button_event(btn, etype == sdl2.SDL_MOUSEBUTTONDOWN)
             return io.want_capture_mouse
-        
+
         if etype == sdl2.SDL_MOUSEWHEEL:
             io.add_mouse_wheel_event(float(event.wheel.x), float(event.wheel.y))
             return io.want_capture_mouse
@@ -436,7 +434,10 @@ class SDL2ImGuiRenderer:
 
     def _sync_textures(self, draw_data: imgui.ImDrawData) -> None:
         for tex in draw_data.textures:
-            if tex.status in (imgui.ImTextureStatus.want_create, imgui.ImTextureStatus.want_updates):
+            if tex.status in (
+                imgui.ImTextureStatus.want_create,
+                imgui.ImTextureStatus.want_updates,
+            ):
                 arr = tex.get_pixels_array()
                 sdl_tex = self._textures.get(tex.unique_id)
                 if sdl_tex is None:
@@ -581,7 +582,6 @@ class SDL2ImGuiRenderer:
             tex.set_tex_id(0)
             tex.set_status(imgui.ImTextureStatus.want_create)
 
-
     def shutdown(self) -> None:
         for tex in self._textures.values():
             sdl2.SDL_DestroyTexture(tex)
@@ -619,10 +619,12 @@ class VyperOverlay:
             core_dir,
             Path.home() / "emu" / "libretro_cores" / "RetroArch-Linux-x86_64" / "cores",
             Path.home() / "emu",
-            #Path("/usr/lib/libretro"),
+            # Path("/usr/lib/libretro"),
             Path.cwd(),
         ]
-        self.core_dir = next((d for d in default_core_dirs if d is not None and d.is_dir()), Path.cwd())
+        self.core_dir = next(
+            (d for d in default_core_dirs if d is not None and d.is_dir()), Path.cwd()
+        )
         self.on_load_core = on_load_core
 
         self.start_dir = Path.cwd()
@@ -632,17 +634,56 @@ class VyperOverlay:
 
         self.valid_extensions: set[str] = {
             # Sega (Genesis / MD, Master System, Game Gear, 32X, Saturn, Dreamcast)
-            ".md", ".bin", ".gen", ".smd", ".sms", ".sg", ".gg", ".32x", ".cdi", ".gdi",
+            ".md",
+            ".bin",
+            ".gen",
+            ".smd",
+            ".sms",
+            ".sg",
+            ".gg",
+            ".32x",
+            ".cdi",
+            ".gdi",
             # Nintendo (NES/FDS, SNES, N64, GB/GBC/GBA, DS, 3DS, GameCube/Wii)
-            ".nes", ".fds", ".smc", ".sfc", ".z64", ".n64", ".v64",
-            ".gb", ".gbc", ".gba", ".nds", ".dsi",
-            ".3ds", ".3dsx", ".cci", ".cxi", ".app", ".bcxi", ".bcci", ".bcia",
-            ".rvz", ".gcm", ".gcz", ".wbfs", ".wad", ".dol", ".elf",
+            ".nes",
+            ".fds",
+            ".smc",
+            ".sfc",
+            ".z64",
+            ".n64",
+            ".v64",
+            ".gb",
+            ".gbc",
+            ".gba",
+            ".nds",
+            ".dsi",
+            ".3ds",
+            ".3dsx",
+            ".cci",
+            ".cxi",
+            ".app",
+            ".bcxi",
+            ".bcci",
+            ".bcia",
+            ".rvz",
+            ".gcm",
+            ".gcz",
+            ".wbfs",
+            ".wad",
+            ".dol",
+            ".elf",
             # Sony (PS1, PS2, PSP) & Disc Images
-            ".cue", ".chd", ".iso", ".pbp", ".m3u", ".cso",
+            ".cue",
+            ".chd",
+            ".iso",
+            ".pbp",
+            ".m3u",
+            ".cso",
             # Arcade / Archives
-            ".zip", ".7z", ".neo",
-}
+            ".zip",
+            ".7z",
+            ".neo",
+        }
 
         self.on_quit = on_quit
         self.on_save_state = on_save_state
@@ -658,7 +699,6 @@ class VyperOverlay:
 
         self.net_host = net_host
         self._puid_copied_until: float = 0.0
-
 
         self.video = VideoSettings.load()
         self.on_shader_changed = on_shader_changed
@@ -741,7 +781,7 @@ class VyperOverlay:
     def set_valid_extensions(self, extensions: list[str] | set[str]) -> None:
         """Restricts the ROM file browser to the active core's supported extensions."""
         normalized = {f".{ext.lstrip('.').lower()}" for ext in extensions if ext.strip()}
-        #N64 cores advertise .bin alongside .z64/.n64/.v64, which pulls in PSX/Genesis .bin dumps
+        # N64 cores advertise .bin alongside .z64/.n64/.v64, which pulls in PSX/Genesis .bin dumps
         if ".z64" in normalized and ".bin" in normalized:
             normalized.discard(".bin")
         self.valid_extensions = normalized
@@ -769,7 +809,6 @@ class VyperOverlay:
                             self.on_core_option_changed(k, v)
             except Exception:
                 pass
-    
 
     def get_control_mapping_rows(self) -> list[tuple[int, str, str, str, str]]:
         """Returns (retro_id, Core Action, RetroPad Name, Keyboard Label, Controller Label)."""
@@ -892,16 +931,16 @@ class VyperOverlay:
                     self.rom_files.append(p)
 
     def refresh_core_list(self) -> None:
-            self.core_sub_dirs = []
-            self.core_files = []
-            if self.core_dir.is_dir():
-                for p in sorted(self.core_dir.iterdir(), key=lambda x: x.name.lower()):
-                    if p.name.startswith("."):
-                        continue
-                    if p.is_dir():
-                        self.core_sub_dirs.append(p)
-                    elif p.suffix.lower() == ".so":
-                        self.core_files.append(p)
+        self.core_sub_dirs = []
+        self.core_files = []
+        if self.core_dir.is_dir():
+            for p in sorted(self.core_dir.iterdir(), key=lambda x: x.name.lower()):
+                if p.name.startswith("."):
+                    continue
+                if p.is_dir():
+                    self.core_sub_dirs.append(p)
+                elif p.suffix.lower() == ".so":
+                    self.core_files.append(p)
 
     def refresh_shader_list(self) -> None:
         self.shader_sub_dirs = []
@@ -953,10 +992,7 @@ class VyperOverlay:
                 btn: int | None = None
                 if event.type == sdl2.SDL_CONTROLLERBUTTONDOWN:
                     btn = int(event.cbutton.button)
-                elif (
-                    event.type == sdl2.SDL_CONTROLLERAXISMOTION
-                    and event.caxis.value > 16000
-                ):
+                elif event.type == sdl2.SDL_CONTROLLERAXISMOTION and event.caxis.value > 16000:
                     if event.caxis.axis == sdl2.SDL_CONTROLLER_AXIS_TRIGGERLEFT:
                         btn = PAD_AXIS_L2
                     elif event.caxis.axis == sdl2.SDL_CONTROLLER_AXIS_TRIGGERRIGHT:
@@ -1031,7 +1067,6 @@ class VyperOverlay:
         if imgui.begin_main_menu_bar():
             # --- System Dropdown ---
             if imgui.begin_menu("System"):
-                
                 # remove this ==============================================
                 if imgui.menu_item("Resume (Esc)", "", False, True)[0]:
                     self.visible = False
@@ -1053,10 +1088,8 @@ class VyperOverlay:
                     self.on_quit()
                 imgui.end_menu()
 
-            
             # --- Core Options Dropdown ---
             if imgui.begin_menu("Core"):
-
                 if imgui.begin_menu("Load Core (.so)"):
                     if imgui.button("Up (..)##CoreUp"):
                         if self.core_dir.parent != self.core_dir:
@@ -1084,7 +1117,9 @@ class VyperOverlay:
                     if not self.core_sub_dirs and not self.core_files:
                         imgui.text("No folders or .so libretro cores here.")
                     else:
-                        if imgui.begin_child("CoreMenuScroll", imgui.ImVec2(380.0, 260.0), imgui.ChildFlags_.borders):
+                        if imgui.begin_child(
+                            "CoreMenuScroll", imgui.ImVec2(380.0, 260.0), imgui.ChildFlags_.borders
+                        ):
                             for d in self.core_sub_dirs:
                                 clicked, _ = imgui.selectable(
                                     f"[DIR] {d.name}/",
@@ -1107,11 +1142,15 @@ class VyperOverlay:
                     imgui.text_colored((0.55, 0.85, 1.0, 1.0), f"{self.core_name} Options:")
                     imgui.set_next_item_width(340.0)
                     _, self._core_opt_filter = imgui.input_text_with_hint(
-                        "##CoreOptFilter", "Filter options (e.g. screensize, resolution)...", self._core_opt_filter
+                        "##CoreOptFilter",
+                        "Filter options (e.g. screensize, resolution)...",
+                        self._core_opt_filter,
                     )
                     filt = self._core_opt_filter.strip().lower()
 
-                if imgui.begin_child("CoreOptsScroll", imgui.ImVec2(430.0, 280.0), imgui.ChildFlags_.borders):
+                if imgui.begin_child(
+                    "CoreOptsScroll", imgui.ImVec2(430.0, 280.0), imgui.ChildFlags_.borders
+                ):
                     for key, choices in self.dynamic_option_choices.items():
                         label = self.dynamic_option_labels.get(key, key)
                         if filt and filt not in key.lower() and filt not in label.lower():
@@ -1131,7 +1170,9 @@ class VyperOverlay:
                                     try:
                                         opt_path = self._core_options_path_for(self.core_name)
                                         opt_path.parent.mkdir(parents=True, exist_ok=True)
-                                        opt_path.write_text(json.dumps(self.dynamic_core_options, indent=2))
+                                        opt_path.write_text(
+                                            json.dumps(self.dynamic_core_options, indent=2)
+                                        )
                                     except Exception:
                                         pass
                                 if is_sel:
@@ -1143,13 +1184,11 @@ class VyperOverlay:
                     if imgui.button("Core Downloader...", imgui.ImVec2(-1.0, 0.0)):
                         subprocess.Popen([sys.executable, "-m", "vyperdrive.core_downloader"])
                         imgui.close_current_popup()
-               
-
 
                 # these need to be auto-populated from the loaded CORE!
 
                 # CPU Overclock Combo
-                '''imgui.text("68K CPU Overclock:")
+                """imgui.text("68K CPU Overclock:")
                 imgui.set_next_item_width(150.0)
                 oc_idx = self.core_opts.OVERCLOCK_CHOICES.index(self.core_opts.overclock)
                 changed, new_oc_idx = imgui.combo(
@@ -1189,11 +1228,9 @@ class VyperOverlay:
                     self.core_opts.ym2612 = self.core_opts.YM2612_CHOICES[new_ym_idx]
                     self.core_opts.save()
                     if self.on_core_option_changed:
-                        self.on_core_option_changed("genesis_plus_gx_ym2612", self.core_opts.ym2612)'''
+                        self.on_core_option_changed("genesis_plus_gx_ym2612", self.core_opts.ym2612)"""
 
                 imgui.end_menu()
-
-            
 
             # --- ROMs Dropdown ---
             if imgui.begin_menu("ROMs"):
@@ -1209,7 +1246,7 @@ class VyperOverlay:
                 imgui.same_line()
                 if imgui.button("Home"):
                     if self.start_dir.is_dir():
-                        self.rom_dir = self.start_dir
+                        self.rom_dir = Path.home()
                     self.refresh_rom_list()
                 imgui.same_line()
                 if imgui.button("Refresh"):
@@ -1219,9 +1256,13 @@ class VyperOverlay:
                 imgui.separator()
 
                 if not self.sub_dirs and not self.rom_files:
-                    imgui.text(f"No folders or {', '.join(sorted(self.valid_extensions))} ROMs here.")
+                    imgui.text(
+                        f"No folders or {', '.join(sorted(self.valid_extensions))} ROMs here."
+                    )
                 else:
-                    if imgui.begin_child("RomMenuScroll", imgui.ImVec2(500.0, 500.0), imgui.ChildFlags_.borders):
+                    if imgui.begin_child(
+                        "RomMenuScroll", imgui.ImVec2(500.0, 500.0), imgui.ChildFlags_.borders
+                    ):
                         for d in self.sub_dirs:
                             clicked, _ = imgui.selectable(
                                 f"[DIR] {d.name}/",
@@ -1233,9 +1274,8 @@ class VyperOverlay:
                                 self.refresh_rom_list()
                                 break
                         for rom_path in self.rom_files:
-                            is_selected = (
-                                self._hovered_rom == rom_path
-                                or (self._hovered_rom is None and rom_path.name == current_rom_name)
+                            is_selected = self._hovered_rom == rom_path or (
+                                self._hovered_rom is None and rom_path.name == current_rom_name
                             )
                             clicked, _ = imgui.selectable(
                                 rom_path.name,
@@ -1250,11 +1290,17 @@ class VyperOverlay:
                                 imgui.close_current_popup()
                         imgui.end_child()
                     imgui.same_line()
-                    if imgui.begin_child("RomArtPreview", imgui.ImVec2(500.0, 500.0), imgui.ChildFlags_.borders):
+                    if imgui.begin_child(
+                        "RomArtPreview", imgui.ImVec2(500.0, 500.0), imgui.ChildFlags_.borders
+                    ):
                         _, cat_dir = self._art_categories[self._art_category_idx]
-                        next_label, _ = self._art_categories[(self._art_category_idx + 1) % len(self._art_categories)]
+                        next_label, _ = self._art_categories[
+                            (self._art_category_idx + 1) % len(self._art_categories)
+                        ]
                         if imgui.button(f"View: {next_label}"):
-                            self._art_category_idx = (self._art_category_idx + 1) % len(self._art_categories)
+                            self._art_category_idx = (self._art_category_idx + 1) % len(
+                                self._art_categories
+                            )
 
                         preview_rom = self._hovered_rom or (
                             next((r for r in self.rom_files if r.name == current_rom_name), None)
@@ -1264,7 +1310,9 @@ class VyperOverlay:
                             imgui.separator()
                             btn_h = imgui.get_frame_height() + 6.0
                             footer_reserve = btn_h + imgui.get_style().item_spacing.y * 2.0
-                            art_path = self.artwork.get_artwork_path(self.core_name, preview_rom, category=cat_dir)
+                            art_path = self.artwork.get_artwork_path(
+                                self.core_name, preview_rom, category=cat_dir
+                            )
                             tex_info = self.ui.load_image_texture(art_path) if art_path else None
                             if tex_info is not None:
                                 tid, tw, th = tex_info
@@ -1272,19 +1320,25 @@ class VyperOverlay:
                                 img_avail_h = max(32.0, avail.y - footer_reserve)
                                 scale = min(avail.x / max(1, tw), img_avail_h / max(1, th))
                                 disp_w, disp_h = max(1.0, tw * scale), max(1.0, th * scale)
-                                imgui.set_cursor_pos_x(imgui.get_cursor_pos_x() + (avail.x - disp_w) * 0.5)
+                                imgui.set_cursor_pos_x(
+                                    imgui.get_cursor_pos_x() + (avail.x - disp_w) * 0.5
+                                )
                                 imgui.image(imgui.ImTextureRef(tid), imgui.ImVec2(disp_w, disp_h))
                             else:
                                 imgui.text_disabled("Fetching / No art found...")
                             # Pin the Launch button at the bottom of the preview pane
                             avail_after = imgui.get_content_region_avail()
                             if avail_after.y > btn_h:
-                                imgui.set_cursor_pos_y(imgui.get_cursor_pos_y() + avail_after.y - btn_h)
+                                imgui.set_cursor_pos_y(
+                                    imgui.get_cursor_pos_y() + avail_after.y - btn_h
+                                )
                             if imgui.button("Launch Selected", imgui.ImVec2(-1.0, btn_h)):
                                 self.on_load_rom(preview_rom)
                                 imgui.close_current_popup()
                         else:
-                            imgui.text_disabled("Load a CORE first then click on ROM title to preview...")
+                            imgui.text_disabled(
+                                "Load a CORE first then click on ROM title to preview..."
+                            )
                     imgui.end_child()
                 imgui.end_menu()
 
@@ -1306,7 +1360,9 @@ class VyperOverlay:
                 if imgui.menu_item(f"Save State to Slot {self.state_slot}", "F5", False, True)[0]:
                     if self.on_save_state is not None:
                         self.on_save_state(self.state_slot)
-                        self._state_status = f"Saved to Slot {self.state_slot} (.ss{self.state_slot})"
+                        self._state_status = (
+                            f"Saved to Slot {self.state_slot} (.ss{self.state_slot})"
+                        )
 
                 if imgui.menu_item(f"Load State from Slot {self.state_slot}", "F8", False, True)[0]:
                     if self.on_load_state is not None:
@@ -1339,10 +1395,7 @@ class VyperOverlay:
                     imgui.text(f"Profile: {self.core_name} — click a cell to rebind:")
 
                 imgui.separator()
-                table_flags = (
-                    imgui.TableFlags_.borders_inner_h
-                    | imgui.TableFlags_.row_bg
-                )
+                table_flags = imgui.TableFlags_.borders_inner_h | imgui.TableFlags_.row_bg
                 if imgui.begin_table("BindMenuTable", 4, table_flags):
                     imgui.table_setup_column("Core Action")
                     imgui.table_setup_column("RetroPad")
@@ -1382,7 +1435,6 @@ class VyperOverlay:
 
             # --- Video Dropdown ---
             if imgui.begin_menu("Video"):
-
                 active_shader = self.video.shader_path.name if self.video.shader_path else "None"
                 if imgui.begin_menu(f"Shaders ({active_shader})###ShadersMenu"):
                     if imgui.button("Up (..)##ShaderUp"):
@@ -1440,7 +1492,9 @@ class VyperOverlay:
                         imgui.text_disabled("No folders or .glsl / .glslp shaders here.")
                     else:
                         if imgui.begin_child(
-                            "ShaderMenuScroll", imgui.ImVec2(380.0, 280.0), imgui.ChildFlags_.borders
+                            "ShaderMenuScroll",
+                            imgui.ImVec2(380.0, 280.0),
+                            imgui.ChildFlags_.borders,
                         ):
                             for d in self.shader_sub_dirs:
                                 clicked, _ = imgui.selectable(
@@ -1468,7 +1522,7 @@ class VyperOverlay:
                             imgui.end_child()
                     imgui.end_menu()
 
-                imgui.separator()  
+                imgui.separator()
 
                 changed, self.video.scanlines = imgui.menu_item(
                     "CRT Scanlines", "", self.video.scanlines, True
@@ -1530,7 +1584,9 @@ class VyperOverlay:
                             imgui.same_line()
                             imgui.text_colored((0.4, 0.95, 0.55, 1.0), "Copied!")
                     else:
-                        imgui.text_colored((1.0, 0.8, 0.25, 1.0), "Logging into Epic Online Services...")
+                        imgui.text_colored(
+                            (1.0, 0.8, 0.25, 1.0), "Logging into Epic Online Services..."
+                        )
 
                     imgui.separator()
 
@@ -1551,7 +1607,9 @@ class VyperOverlay:
                     # Live Session Telemetry
                     if stats.get("connected"):
                         guest_name = stats.get("client_name") or "Player 2"
-                        imgui.text_colored((0.4, 0.95, 0.55, 1.0), f"Status: Connected ({guest_name})")
+                        imgui.text_colored(
+                            (0.4, 0.95, 0.55, 1.0), f"Status: Connected ({guest_name})"
+                        )
                         imgui.text(
                             f"Stream Out: {stats.get('kbps_out', 0.0):.1f} kbps  |  "
                             f"Codec: {stats.get('codec', 'N/A')}"
@@ -1598,16 +1656,24 @@ class VyperOverlay:
                 import machine68k
 
                 d_regs = [
-                    machine68k.Register.D0, machine68k.Register.D1,
-                    machine68k.Register.D2, machine68k.Register.D3,
-                    machine68k.Register.D4, machine68k.Register.D5,
-                    machine68k.Register.D6, machine68k.Register.D7,
+                    machine68k.Register.D0,
+                    machine68k.Register.D1,
+                    machine68k.Register.D2,
+                    machine68k.Register.D3,
+                    machine68k.Register.D4,
+                    machine68k.Register.D5,
+                    machine68k.Register.D6,
+                    machine68k.Register.D7,
                 ]
                 a_regs = [
-                    machine68k.Register.A0, machine68k.Register.A1,
-                    machine68k.Register.A2, machine68k.Register.A3,
-                    machine68k.Register.A4, machine68k.Register.A5,
-                    machine68k.Register.A6, machine68k.Register.A7,
+                    machine68k.Register.A0,
+                    machine68k.Register.A1,
+                    machine68k.Register.A2,
+                    machine68k.Register.A3,
+                    machine68k.Register.A4,
+                    machine68k.Register.A5,
+                    machine68k.Register.A6,
+                    machine68k.Register.A7,
                 ]
                 for i in range(8):
                     regs[f"D{i}"] = int(cpu.r_reg(d_regs[i])) & 0xFFFFFFFF
@@ -1702,7 +1768,9 @@ class VyperOverlay:
         opened, self.show_cpu_vdp = imgui.begin("CPU / VDP & CRAM Inspector", self.show_cpu_vdp)
         if opened:
             # --- 68K Registers ---
-            if imgui.collapsing_header("Motorola 68000 Registers", imgui.TreeNodeFlags_.default_open):
+            if imgui.collapsing_header(
+                "Motorola 68000 Registers", imgui.TreeNodeFlags_.default_open
+            ):
                 m68k = self._read_m68k_regs()
                 if not m68k:
                     imgui.text_disabled("68K CPU context unavailable.")
@@ -1764,7 +1832,9 @@ class VyperOverlay:
                         imgui.end_table()
 
             # --- VDP Registers ---
-            if imgui.collapsing_header("VDP Registers ($00-$17)", imgui.TreeNodeFlags_.default_open):
+            if imgui.collapsing_header(
+                "VDP Registers ($00-$17)", imgui.TreeNodeFlags_.default_open
+            ):
                 vregs = self._read_vdp_regs()
                 if not vregs:
                     imgui.text_disabled("VDP register state unavailable.")
@@ -1778,7 +1848,9 @@ class VyperOverlay:
                         imgui.end_table()
 
             # --- CRAM 64-Color Palette ---
-            if imgui.collapsing_header("CRAM Live Palette (4x16)", imgui.TreeNodeFlags_.default_open):
+            if imgui.collapsing_header(
+                "CRAM Live Palette (4x16)", imgui.TreeNodeFlags_.default_open
+            ):
                 cram = self._read_cram_words()
                 if not cram:
                     imgui.text_disabled("CRAM palette unavailable.")
@@ -2008,215 +2080,6 @@ class VyperOverlay:
                 self._py_input = ""
                 self._exec_python_cmd(cmd)
         imgui.end()
-
- 
-    def old_popup_render(self, current_rom_name: str, fps: float, rewinding:bool = False) -> None:
-        if not self.visible and not rewinding:
-            return
-
-        self.ui.new_frame()
-
-        if rewinding and not self.visible:
-            io = imgui.get_io()
-            imgui.set_next_window_pos(
-                (12.0, io.display_size.y - 12.0),
-                imgui.Cond_.always,
-                pivot=(0.0, 1.0),
-            )
-            
-            imgui.set_next_window_bg_alpha(0.75)
-            flags = (
-                imgui.WindowFlags_.no_decoration
-                | imgui.WindowFlags_.always_auto_resize
-                | imgui.WindowFlags_.no_saved_settings
-                | imgui.WindowFlags_.no_focus_on_appearing
-                | imgui.WindowFlags_.no_nav
-                | imgui.WindowFlags_.no_inputs
-            )
-            if imgui.begin("##RewindBadge", None, flags):
-                imgui.text_colored((1.0, 0.78, 0.2, 1.0), "<< REWIND")
-            imgui.end()
-
-            # 1. Top Strip Bar (toggled via Esc)
-        if self.visible:
-            self._render_main_menu_bar(current_rom_name, fps)
-
-        # 2. Floating Hardware Inspector Windows (stay open & live even when top bar closes)
-        if self.show_cpu_vdp:
-            self._render_cpu_vdp_window()
-        if self.show_mem_viewer:
-            self._render_memory_viewer_window()
-        if self.show_py_console:
-            self._render_python_console_window()
-
-            self.ui.render()
-            return
-
-        io = imgui.get_io()
-        win_w = min(560.0, io.display_size.x - 32.0)
-        win_h = min(400.0, io.display_size.y - 32.0)
-        imgui.set_next_window_pos(
-            ((io.display_size.x - win_w) * 0.5, (io.display_size.y - win_h) * 0.5),
-            imgui.Cond_.always,
-        )
-        imgui.set_next_window_size((win_w, win_h), imgui.Cond_.always)
-
-        flags = (
-            imgui.WindowFlags_.no_resize
-            | imgui.WindowFlags_.no_move
-            | imgui.WindowFlags_.no_collapse
-        )
-        if imgui.begin(f"VyperDrive Menu  |  {current_rom_name} ({fps:.0f} FPS)", None, flags):
-            if imgui.button("Resume (Esc)"):
-                self.visible = False
-                self.listening_for = None
-            imgui.same_line()
-            pause_label = "Unpause Emulation" if self.paused else "Pause Emulation"
-            if imgui.button(pause_label):
-                self.paused = not self.paused
-            imgui.same_line()
-            if imgui.button("Hard Reset"):
-                self.on_reset()
-                self.visible = False
-            imgui.same_line()
-            if imgui.button("Quit"):
-                self.on_quit()
-
-            imgui.separator()
-
-            if imgui.begin_tab_bar("VyperTabs"):
-                load_visible, _ = imgui.begin_tab_item("Load ROM")
-                if load_visible:
-                    if imgui.button("Up (..)"):
-                        if self.rom_dir.parent != self.rom_dir:
-                            self.rom_dir = self.rom_dir.parent
-                            self.refresh_rom_list()
-                    imgui.same_line()
-                    if imgui.button("~/emu"):
-                        emu_root = Path.home() / "emu"
-                        if emu_root.is_dir():
-                            self.rom_dir = emu_root
-                            self.refresh_rom_list()
-                    imgui.same_line()
-                    if imgui.button("Home"):
-                        self.rom_dir = Path.home()
-                        self.refresh_rom_list()
-                    imgui.same_line()
-                    if imgui.button("Refresh"):
-                        self.refresh_rom_list()
-
-                    imgui.text_wrapped(f"Folder: {self.rom_dir}")
-                    imgui.separator()
-
-                    if not self.sub_dirs and not self.rom_files:
-                        imgui.text("No folders or .md / .bin / .gen ROMs here.")
-                    else:
-                        if imgui.begin_child("RomScroll", imgui.ImVec2(380.0, 280.0), True):
-                            for d in self.sub_dirs:
-                                clicked, _ = imgui.selectable(f"[DIR] {d.name}/"
-                                                              , False,
-                                                              imgui.SelectableFlags_.no_auto_close_popups,
-                                                              )
-
-                                if clicked:
-                                    self.rom_dir = d
-                                    self.refresh_rom_list()
-                                    break
-                            for rom_path in self.rom_files:
-                                is_current = rom_path.name == current_rom_name
-                                clicked, _ = imgui.selectable(rom_path.name, is_current)
-                                if clicked:
-                                    self.on_load_rom(rom_path)
-                            imgui.end_child()
-                    imgui.end_tab_item()
-
-                controls_visible, _ = imgui.begin_tab_item("Controls")
-                if controls_visible:
-                    if self.listening_for is not None:
-                        mode, mask = self.listening_for
-                        mode, mask = self.listening_for
-                        btn_label = next(n for n, m in GENESIS_BUTTONS if m == mask)
-                        dev_label = "PS4 Controller button" if mode == "pad" else "Keyboard key"
-                        imgui.text_colored(
-                            (1.0, 0.85, 0.2, 1.0),
-                            f"Press any {dev_label} for Genesis [{btn_label}] (Esc to cancel)...",
-                        )
-                    else:
-                        imgui.text("Click any binding button below to remap:")
-
-                    imgui.separator()
-                    if imgui.begin_table("BindTable", 3, imgui.TableFlags_.borders_inner_h):
-                        imgui.table_setup_column("Genesis")
-                        imgui.table_setup_column("PS4 Controller")
-                        imgui.table_setup_column("Keyboard")
-                        imgui.table_headers_row()
-
-                        for name, mask in GENESIS_BUTTONS:
-                            imgui.table_next_row()
-                            imgui.table_next_column()
-                            imgui.text(name)
-
-                            imgui.table_next_column()
-                            pad_txt = format_pad_btn(self.bindings.pad_for_mask.get(mask))
-                            if imgui.button(f"{pad_txt}##pad_{mask}", (150, 0)):
-                                self.listening_for = ("pad", mask)
-
-                            imgui.table_next_column()
-                            key_txt = format_key_sym(self.bindings.key_for_mask.get(mask))
-                            if imgui.button(f"{key_txt}##key_{mask}", (130, 0)):
-                                self.listening_for = ("key", mask)
-
-                        imgui.end_table()
-
-                    imgui.separator()
-                    if imgui.button("Reset to Defaults"):
-                        self.bindings = ControlBindings()
-                        self.bindings.save(self.CONFIG_PATH)
-                        self.listening_for = None
-                    imgui.end_tab_item()
-
-                if imgui.begin_tab_item("Save States")[0]:
-                    imgui.spacing()
-                    imgui.text("Active Save Slot:")
-                    imgui.same_line()
-                    imgui.set_next_item_width(140)
-                    changed, new_slot = imgui.combo(
-                        "##StateSlot",
-                        self.state_slot,
-                        [f"Slot {i} (.ss{i})" for i in range(10)],
-                    )
-                    if changed:
-                        self.state_slot = new_slot
-                        self._state_status = ""
-
-                    imgui.spacing()
-
-                    if imgui.button("Save State (F5)", (145, 30)):
-                        if self.on_save_state is not None:
-                            self.on_save_state(self.state_slot)
-                            self._state_status = f"Saved to Slot {self.state_slot} (.ss{self.state_slot})"
-
-                    imgui.same_line()
-
-                    if imgui.button("Load State (F8)", (145, 30)):
-                        if self.on_load_state is not None:
-                            ok = self.on_load_state(self.state_slot)
-                            self._state_status = (
-                            f"Loaded Slot {self.state_slot} (.ss{self.state_slot})"
-                            if ok
-                            else f"Slot {self.state_slot} (.ss{self.state_slot}) is empty!"
-                            )
-
-                    if self._state_status:
-                        imgui.spacing()
-                        imgui.text_colored((0.4, 0.9, 0.5, 1.0), self._state_status)
-
-                    imgui.end_tab_item()
-
-                imgui.end_tab_bar()
-            imgui.end()
-
-        self.ui.render()
 
     def shutdown(self) -> None:
         self.ui.shutdown()

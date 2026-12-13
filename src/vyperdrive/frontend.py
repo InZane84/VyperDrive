@@ -15,66 +15,54 @@
 # 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 
 
-
 # TODO: Change this module's name to 'run_core'
 
-import os
-import sys
 import ctypes
 import json
+import os
+import sys
 import time
 from collections import deque
 from pathlib import Path
 
 import numpy as np
-
 import sdl2
-from sdl2 import ext
 
 from .libretro_core import (
-    LibretroCore,
+    RETRO_DEVICE_ID_ANALOG_X,
+    RETRO_DEVICE_ID_ANALOG_Y,
+    RETRO_DEVICE_ID_JOYPAD_A,
+    RETRO_DEVICE_ID_JOYPAD_B,
+    RETRO_DEVICE_ID_JOYPAD_DOWN,
+    RETRO_DEVICE_ID_JOYPAD_L,
+    RETRO_DEVICE_ID_JOYPAD_L2,
+    RETRO_DEVICE_ID_JOYPAD_LEFT,
+    RETRO_DEVICE_ID_JOYPAD_R,
+    RETRO_DEVICE_ID_JOYPAD_R2,
+    RETRO_DEVICE_ID_JOYPAD_RIGHT,
+    RETRO_DEVICE_ID_JOYPAD_SELECT,
+    RETRO_DEVICE_ID_JOYPAD_START,
+    RETRO_DEVICE_ID_JOYPAD_UP,
+    RETRO_DEVICE_ID_JOYPAD_X,
+    RETRO_DEVICE_ID_JOYPAD_Y,
+    RETRO_DEVICE_ID_MOUSE_LEFT,
+    RETRO_DEVICE_ID_MOUSE_MIDDLE,
+    RETRO_DEVICE_ID_MOUSE_RIGHT,
+    RETRO_DEVICE_INDEX_ANALOG_BUTTON,
+    RETRO_DEVICE_INDEX_ANALOG_LEFT,
+    RETRO_DEVICE_INDEX_ANALOG_RIGHT,
+    RETRO_HW_CONTEXT_VULKAN,
     RETRO_MEMORY_SAVE_RAM,
     RETRO_MEMORY_SYSTEM_RAM,
     RETRO_PIXEL_FORMAT_0RGB1555,
     RETRO_PIXEL_FORMAT_XRGB8888,
-    RETRO_PIXEL_FORMAT_RGB565,
-    RETRO_DEVICE_ID_JOYPAD_UP,
-    RETRO_DEVICE_ID_JOYPAD_DOWN,
-    RETRO_DEVICE_ID_JOYPAD_LEFT,
-    RETRO_DEVICE_ID_JOYPAD_RIGHT,
-    RETRO_DEVICE_ID_JOYPAD_A,
-    RETRO_DEVICE_ID_JOYPAD_B,
-    RETRO_DEVICE_ID_JOYPAD_X,
-    RETRO_DEVICE_ID_JOYPAD_Y,
-    RETRO_DEVICE_ID_JOYPAD_L,
-    RETRO_DEVICE_ID_JOYPAD_R,
-    RETRO_DEVICE_ID_JOYPAD_L2,
-    RETRO_DEVICE_ID_JOYPAD_L3,
-    RETRO_DEVICE_ID_JOYPAD_R2,
-    RETRO_DEVICE_ID_JOYPAD_R3,
-    RETRO_DEVICE_INDEX_ANALOG_BUTTON,
-    RETRO_DEVICE_ID_JOYPAD_START,
-    RETRO_DEVICE_ID_JOYPAD_SELECT,
-    RETRO_HW_CONTEXT_OPENGL_CORE,
-    RETRO_DEVICE_INDEX_ANALOG_LEFT,
-    RETRO_DEVICE_INDEX_ANALOG_RIGHT,
-    RETRO_DEVICE_ID_ANALOG_X,
-    RETRO_DEVICE_ID_ANALOG_Y,
-    RETRO_DEVICE_ID_MOUSE_LEFT,
-    RETRO_DEVICE_ID_MOUSE_RIGHT,
-    RETRO_DEVICE_ID_MOUSE_MIDDLE,
-    RETRO_DEVICE_ID_POINTER_X,
-    RETRO_DEVICE_ID_POINTER_Y,
-    RETRO_DEVICE_ID_POINTER_PRESSED,
-    RETRO_HW_CONTEXT_OPENGL_CORE,
-    RETRO_HW_CONTEXT_VULKAN,
+    LibretroCore,
 )
-
 from .overlay import VyperOverlay
 from .vulkan_hw import VulkanHWContext
 
 DEFAULT_WINDOW_WIDTH = 1500
-DEFAULT_WINDOW_HEIGHT = 1170 
+DEFAULT_WINDOW_HEIGHT = 1170
 
 # Keyboard -> Libretro Joypad mapping (configured for 6-Button Sega Genesis Pad)
 KEY_TO_RETROPAD: dict[int, int] = {
@@ -119,6 +107,7 @@ EXTRA_PAD_TO_RETROPAD: dict[int, int] = {
     sdl2.SDL_CONTROLLER_BUTTON_RIGHTSHOULDER: RETRO_DEVICE_ID_JOYPAD_R,
 }
 
+
 def pad_mask_to_retro_bits(active_low_mask: int) -> int:
     """Converts an 8-bit active-low pad mask into a 16-bit active-high RetroPad mask."""
     retro_bits = 0
@@ -127,18 +116,21 @@ def pad_mask_to_retro_bits(active_low_mask: int) -> int:
             retro_bits |= 1 << retro_id
     return retro_bits
 
+
 def apply_retro_bits(core: LibretroCore, retro_bits: int, port: int = 0) -> None:
     """Pushes a 16-bit active-high RetroPad bitmask to the core."""
     for button_id in range(16):
         core.set_button(port, button_id, pressed=bool(retro_bits & (1 << button_id)))
+
 
 def scale_stylus_axis(raw_val: int, dz: int = 4500, exponent: float = 2.2) -> int:
     mag = abs(raw_val)
     if mag <= dz:
         return 0
     norm = min(1.0, (mag - dz) / (32767.0 - dz))
-    curved = (norm ** exponent) * 32767.0
+    curved = (norm**exponent) * 32767.0
     return int(curved if raw_val > 0 else -curved)
+
 
 RETROPAD_NAMES: dict[int, str] = {
     0: "B",
@@ -159,6 +151,7 @@ RETROPAD_NAMES: dict[int, str] = {
     15: "R3",
 }
 
+
 def format_controller_mappings(overlay: VyperOverlay, core_label: str) -> list[str]:
     """Formats the active overlay RetroPad bindings for console logging."""
     return [
@@ -167,19 +160,18 @@ def format_controller_mappings(overlay: VyperOverlay, core_label: str) -> list[s
     ]
 
 
-def build_vyperdrive_boot_logo(width: int = 320,
-                               height: int = 224,
-                               bg_fb: np.ndarray | None = None
+def build_vyperdrive_boot_logo(
+    width: int = 320, height: int = 224, bg_fb: np.ndarray | None = None
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Composites the procedural 16-bit VYPERDRIVE logo onto bg_fb (or a dark gradient)."""
-     
+
     if bg_fb is not None:
         fb = bg_fb.copy()
         height, width, _ = fb.shape
     else:
         fb = np.zeros((height, width, 3), dtype=np.uint8)
         y_grad = np.linspace(0, 1, height, dtype=np.float32)[:, None]
-        fb[:, :, 0] = (8 + 18 * (y_grad ** 1.8)).astype(np.uint8)
+        fb[:, :, 0] = (8 + 18 * (y_grad**1.8)).astype(np.uint8)
         fb[:, :, 1] = (6 + 4 * y_grad).astype(np.uint8)
         fb[:, :, 2] = (14 + 14 * (1.0 - y_grad)).astype(np.uint8)
 
@@ -224,8 +216,8 @@ def build_vyperdrive_boot_logo(width: int = 320,
         t = row / max(1, char_h - 1)
         highlight = max(0.0, 1.0 - abs(t - 0.28) * 1.45)
         r = int(145 + 110 * highlight)
-        g = int(16 + 46 * (highlight ** 1.6))
-        b = int(24 + 42 * (highlight ** 1.6))
+        g = int(16 + 46 * (highlight**1.6))
+        b = int(24 + 42 * (highlight**1.6))
         fb[y, mask[y]] = (np.clip(r, 0, 255), np.clip(g, 0, 255), np.clip(b, 0, 255))
 
     if bg_fb is not None:
@@ -238,9 +230,10 @@ def build_vyperdrive_boot_logo(width: int = 320,
 
     return np.ascontiguousarray(fb), sheen_mask, bg_fire_mask
 
+
 def build_vyper_fire_palette() -> np.ndarray:
     """37-color PSX Doom fire LUT tuned to VyperDrive's obsidian-crimson & venom palette."""
-    
+
     stops = [
         (0, (6, 2, 4)),
         (6, (38, 4, 10)),
@@ -296,13 +289,11 @@ class VyperDoomFire:
         return np.ascontiguousarray(self.palette[self.heat])
 
 
-def render_boot_logo_frame(base_fb: np.ndarray,
-                           mask: np.ndarray,
-                           diag_grid: np.ndarray,
-                           frame: int
+def render_boot_logo_frame(
+    base_fb: np.ndarray, mask: np.ndarray, diag_grid: np.ndarray, frame: int
 ) -> np.ndarray:
     """Sweeps a bright diagonal metallic highlight across the masked VYPERDRIVE logo & artwork."""
-    
+
     out = base_fb.copy()
     h, w, _ = out.shape
     span = float(w + h * 0.85)
@@ -325,27 +316,26 @@ def render_boot_logo_frame(base_fb: np.ndarray,
 
 
 def get_sdl_pixel_format(retro_fmt: int) -> int:
-    
+
     if retro_fmt == RETRO_PIXEL_FORMAT_XRGB8888:
         return sdl2.SDL_PIXELFORMAT_ARGB8888
-    
+
     elif retro_fmt == RETRO_PIXEL_FORMAT_0RGB1555:
         return sdl2.SDL_PIXELFORMAT_RGB555
-    
+
     return sdl2.SDL_PIXELFORMAT_RGB565
 
 
 def create_stream_texture(renderer, sdl_fmt: int, width: int, height: int, linear: bool = False):
     sdl2.SDL_SetHint(sdl2.SDL_HINT_RENDER_SCALE_QUALITY, b"linear" if linear else b"nearest")
-    tex = sdl2.SDL_CreateTexture(
-        renderer, sdl_fmt, sdl2.SDL_TEXTUREACCESS_STREAMING, width, height
-    )
+    tex = sdl2.SDL_CreateTexture(renderer, sdl_fmt, sdl2.SDL_TEXTUREACCESS_STREAMING, width, height)
     if not tex:
         raise RuntimeError(f"Failed to create SDL texture: {sdl2.SDL_GetError().decode()}")
     return tex
 
+
 def build_scanline_texture(renderer, height: int, opacity: int = 96):
-    
+
     scan_h = height * 2
     pattern = np.zeros((scan_h, 1, 4), dtype=np.uint8)
     pattern[1::2, 0, 3] = np.clip(opacity, 0, 255)
@@ -359,12 +349,13 @@ def build_scanline_texture(renderer, height: int, opacity: int = 96):
         4,
         sdl2.SDL_PIXELFORMAT_ABGR8888,
     )
-    
+
     tex = sdl2.SDL_CreateTextureFromSurface(renderer, surface)
     sdl2.SDL_FreeSurface(surface)
     sdl2.SDL_SetTextureBlendMode(tex, sdl2.SDL_BLENDMODE_BLEND)
-    
+
     return tex
+
 
 class SDLGLFramebuffer:
     """Zero-dependency OpenGL FBO manager built strictly on sdl2.SDL_GL_GetProcAddress + ctypes."""
@@ -461,33 +452,110 @@ class SDLGLFramebuffer:
     def _ensure_procs(self) -> None:
         if self._loaded:
             return
-        self.glGenFramebuffers = self._proc(b"glGenFramebuffers", None, ctypes.c_int, ctypes.POINTER(ctypes.c_uint))
-        self.glDeleteFramebuffers = self._proc(b"glDeleteFramebuffers", None, ctypes.c_int, ctypes.POINTER(ctypes.c_uint))
-        self.glBindFramebuffer = self._proc(b"glBindFramebuffer", None, ctypes.c_uint, ctypes.c_uint)
-        self.glFramebufferTexture2D = self._proc(b"glFramebufferTexture2D", None, ctypes.c_uint, ctypes.c_uint, ctypes.c_uint, ctypes.c_uint, ctypes.c_int)
-        self.glCheckFramebufferStatus = self._proc(b"glCheckFramebufferStatus", ctypes.c_uint, ctypes.c_uint)
-        self.glGenTextures = self._proc(b"glGenTextures", None, ctypes.c_int, ctypes.POINTER(ctypes.c_uint))
-        self.glDeleteTextures = self._proc(b"glDeleteTextures", None, ctypes.c_int, ctypes.POINTER(ctypes.c_uint))
+        self.glGenFramebuffers = self._proc(
+            b"glGenFramebuffers", None, ctypes.c_int, ctypes.POINTER(ctypes.c_uint)
+        )
+        self.glDeleteFramebuffers = self._proc(
+            b"glDeleteFramebuffers", None, ctypes.c_int, ctypes.POINTER(ctypes.c_uint)
+        )
+        self.glBindFramebuffer = self._proc(
+            b"glBindFramebuffer", None, ctypes.c_uint, ctypes.c_uint
+        )
+        self.glFramebufferTexture2D = self._proc(
+            b"glFramebufferTexture2D",
+            None,
+            ctypes.c_uint,
+            ctypes.c_uint,
+            ctypes.c_uint,
+            ctypes.c_uint,
+            ctypes.c_int,
+        )
+        self.glCheckFramebufferStatus = self._proc(
+            b"glCheckFramebufferStatus", ctypes.c_uint, ctypes.c_uint
+        )
+        self.glGenTextures = self._proc(
+            b"glGenTextures", None, ctypes.c_int, ctypes.POINTER(ctypes.c_uint)
+        )
+        self.glDeleteTextures = self._proc(
+            b"glDeleteTextures", None, ctypes.c_int, ctypes.POINTER(ctypes.c_uint)
+        )
         self.glBindTexture = self._proc(b"glBindTexture", None, ctypes.c_uint, ctypes.c_uint)
         self.glActiveTexture = self._proc(b"glActiveTexture", None, ctypes.c_uint)
-        self.glTexImage2D = self._proc(b"glTexImage2D", None, ctypes.c_uint, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_uint, ctypes.c_uint, ctypes.c_void_p)
-        self.glTexParameteri = self._proc(b"glTexParameteri", None, ctypes.c_uint, ctypes.c_uint, ctypes.c_int)
-        self.glGenRenderbuffers = self._proc(b"glGenRenderbuffers", None, ctypes.c_int, ctypes.POINTER(ctypes.c_uint))
-        self.glDeleteRenderbuffers = self._proc(b"glDeleteRenderbuffers", None, ctypes.c_int, ctypes.POINTER(ctypes.c_uint))
-        self.glBindRenderbuffer = self._proc(b"glBindRenderbuffer", None, ctypes.c_uint, ctypes.c_uint)
-        self.glRenderbufferStorage = self._proc(b"glRenderbufferStorage", None, ctypes.c_uint, ctypes.c_uint, ctypes.c_int, ctypes.c_int)
-        self.glFramebufferRenderbuffer = self._proc(b"glFramebufferRenderbuffer", None, ctypes.c_uint, ctypes.c_uint, ctypes.c_uint, ctypes.c_uint)
-        self.glBlitFramebuffer = self._proc(b"glBlitFramebuffer", None, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_uint, ctypes.c_uint)
-        self.glViewport = self._proc(b"glViewport", None, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int)
-        self.glClearColor = self._proc(b"glClearColor", None, ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.c_float)
+        self.glTexImage2D = self._proc(
+            b"glTexImage2D",
+            None,
+            ctypes.c_uint,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_uint,
+            ctypes.c_uint,
+            ctypes.c_void_p,
+        )
+        self.glTexParameteri = self._proc(
+            b"glTexParameteri", None, ctypes.c_uint, ctypes.c_uint, ctypes.c_int
+        )
+        self.glGenRenderbuffers = self._proc(
+            b"glGenRenderbuffers", None, ctypes.c_int, ctypes.POINTER(ctypes.c_uint)
+        )
+        self.glDeleteRenderbuffers = self._proc(
+            b"glDeleteRenderbuffers", None, ctypes.c_int, ctypes.POINTER(ctypes.c_uint)
+        )
+        self.glBindRenderbuffer = self._proc(
+            b"glBindRenderbuffer", None, ctypes.c_uint, ctypes.c_uint
+        )
+        self.glRenderbufferStorage = self._proc(
+            b"glRenderbufferStorage", None, ctypes.c_uint, ctypes.c_uint, ctypes.c_int, ctypes.c_int
+        )
+        self.glFramebufferRenderbuffer = self._proc(
+            b"glFramebufferRenderbuffer",
+            None,
+            ctypes.c_uint,
+            ctypes.c_uint,
+            ctypes.c_uint,
+            ctypes.c_uint,
+        )
+        self.glBlitFramebuffer = self._proc(
+            b"glBlitFramebuffer",
+            None,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_uint,
+            ctypes.c_uint,
+        )
+        self.glViewport = self._proc(
+            b"glViewport", None, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int
+        )
+        self.glClearColor = self._proc(
+            b"glClearColor", None, ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.c_float
+        )
         self.glClear = self._proc(b"glClear", None, ctypes.c_uint)
-        self.glViewport = self._proc(b"glViewport", None, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int)
-        self.glClearColor = self._proc(b"glClearColor", None, ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.c_float)
+        self.glViewport = self._proc(
+            b"glViewport", None, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int
+        )
+        self.glClearColor = self._proc(
+            b"glClearColor", None, ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.c_float
+        )
         self.glClear = self._proc(b"glClear", None, ctypes.c_uint)
         self.glDisable = self._proc(b"glDisable", None, ctypes.c_uint)
 
         self.glCreateShader = self._proc(b"glCreateShader", ctypes.c_uint, ctypes.c_uint)
-        self.glShaderSource = self._proc(b"glShaderSource", None, ctypes.c_uint, ctypes.c_int, ctypes.POINTER(ctypes.c_char_p), ctypes.POINTER(ctypes.c_int))
+        self.glShaderSource = self._proc(
+            b"glShaderSource",
+            None,
+            ctypes.c_uint,
+            ctypes.c_int,
+            ctypes.POINTER(ctypes.c_char_p),
+            ctypes.POINTER(ctypes.c_int),
+        )
         self.glCompileShader = self._proc(b"glCompileShader", None, ctypes.c_uint)
         self.glDeleteShader = self._proc(b"glDeleteShader", None, ctypes.c_uint)
         self.glCreateProgram = self._proc(b"glCreateProgram", ctypes.c_uint)
@@ -495,41 +563,117 @@ class SDLGLFramebuffer:
         self.glLinkProgram = self._proc(b"glLinkProgram", None, ctypes.c_uint)
         self.glUseProgram = self._proc(b"glUseProgram", None, ctypes.c_uint)
         self.glDeleteProgram = self._proc(b"glDeleteProgram", None, ctypes.c_uint)
-        self.glGetUniformLocation = self._proc(b"glGetUniformLocation", ctypes.c_int, ctypes.c_uint, ctypes.c_char_p)
+        self.glGetUniformLocation = self._proc(
+            b"glGetUniformLocation", ctypes.c_int, ctypes.c_uint, ctypes.c_char_p
+        )
         self.glUniform1i = self._proc(b"glUniform1i", None, ctypes.c_int, ctypes.c_int)
         self.glUniform1f = self._proc(b"glUniform1f", None, ctypes.c_int, ctypes.c_float)
-        self.glUniform2f = self._proc(b"glUniform2f", None, ctypes.c_int, ctypes.c_float, ctypes.c_float)
-        self.glGenVertexArrays = self._proc(b"glGenVertexArrays", None, ctypes.c_int, ctypes.POINTER(ctypes.c_uint))
+        self.glUniform2f = self._proc(
+            b"glUniform2f", None, ctypes.c_int, ctypes.c_float, ctypes.c_float
+        )
+        self.glGenVertexArrays = self._proc(
+            b"glGenVertexArrays", None, ctypes.c_int, ctypes.POINTER(ctypes.c_uint)
+        )
         self.glBindVertexArray = self._proc(b"glBindVertexArray", None, ctypes.c_uint)
-        self.glDeleteVertexArrays = self._proc(b"glDeleteVertexArrays", None, ctypes.c_int, ctypes.POINTER(ctypes.c_uint))
-        self.glDrawArrays = self._proc(b"glDrawArrays", None, ctypes.c_uint, ctypes.c_int, ctypes.c_int)
+        self.glDeleteVertexArrays = self._proc(
+            b"glDeleteVertexArrays", None, ctypes.c_int, ctypes.POINTER(ctypes.c_uint)
+        )
+        self.glDrawArrays = self._proc(
+            b"glDrawArrays", None, ctypes.c_uint, ctypes.c_int, ctypes.c_int
+        )
 
-        self.glGetShaderiv = self._proc(b"glGetShaderiv", None, ctypes.c_uint, ctypes.c_uint, ctypes.POINTER(ctypes.c_int))
-        self.glGetShaderInfoLog = self._proc(b"glGetShaderInfoLog", None, ctypes.c_uint, ctypes.c_int, ctypes.POINTER(ctypes.c_int), ctypes.c_char_p)
-        self.glGetProgramiv = self._proc(b"glGetProgramiv", None, ctypes.c_uint, ctypes.c_uint, ctypes.POINTER(ctypes.c_int))
-        self.glGetProgramInfoLog = self._proc(b"glGetProgramInfoLog", None, ctypes.c_uint, ctypes.c_int, ctypes.POINTER(ctypes.c_int), ctypes.c_char_p)
-        self.glUniform4f = self._proc(b"glUniform4f", None, ctypes.c_int, ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.c_float)
-        self.glUniformMatrix4fv = self._proc(b"glUniformMatrix4fv", None, ctypes.c_int, ctypes.c_int, ctypes.c_ubyte, ctypes.POINTER(ctypes.c_float))
-        self.glGetAttribLocation = self._proc(b"glGetAttribLocation", ctypes.c_int, ctypes.c_uint, ctypes.c_char_p)
-        self.glEnableVertexAttribArray = self._proc(b"glEnableVertexAttribArray", None, ctypes.c_uint)
-        self.glDisableVertexAttribArray = self._proc(b"glDisableVertexAttribArray", None, ctypes.c_uint)
-        self.glVertexAttribPointer = self._proc(b"glVertexAttribPointer", None, ctypes.c_uint, ctypes.c_int, ctypes.c_uint, ctypes.c_ubyte, ctypes.c_int, ctypes.c_void_p)
-        self.glGenBuffers = self._proc(b"glGenBuffers", None, ctypes.c_int, ctypes.POINTER(ctypes.c_uint))
+        self.glGetShaderiv = self._proc(
+            b"glGetShaderiv", None, ctypes.c_uint, ctypes.c_uint, ctypes.POINTER(ctypes.c_int)
+        )
+        self.glGetShaderInfoLog = self._proc(
+            b"glGetShaderInfoLog",
+            None,
+            ctypes.c_uint,
+            ctypes.c_int,
+            ctypes.POINTER(ctypes.c_int),
+            ctypes.c_char_p,
+        )
+        self.glGetProgramiv = self._proc(
+            b"glGetProgramiv", None, ctypes.c_uint, ctypes.c_uint, ctypes.POINTER(ctypes.c_int)
+        )
+        self.glGetProgramInfoLog = self._proc(
+            b"glGetProgramInfoLog",
+            None,
+            ctypes.c_uint,
+            ctypes.c_int,
+            ctypes.POINTER(ctypes.c_int),
+            ctypes.c_char_p,
+        )
+        self.glUniform4f = self._proc(
+            b"glUniform4f",
+            None,
+            ctypes.c_int,
+            ctypes.c_float,
+            ctypes.c_float,
+            ctypes.c_float,
+            ctypes.c_float,
+        )
+        self.glUniformMatrix4fv = self._proc(
+            b"glUniformMatrix4fv",
+            None,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_ubyte,
+            ctypes.POINTER(ctypes.c_float),
+        )
+        self.glGetAttribLocation = self._proc(
+            b"glGetAttribLocation", ctypes.c_int, ctypes.c_uint, ctypes.c_char_p
+        )
+        self.glEnableVertexAttribArray = self._proc(
+            b"glEnableVertexAttribArray", None, ctypes.c_uint
+        )
+        self.glDisableVertexAttribArray = self._proc(
+            b"glDisableVertexAttribArray", None, ctypes.c_uint
+        )
+        self.glVertexAttribPointer = self._proc(
+            b"glVertexAttribPointer",
+            None,
+            ctypes.c_uint,
+            ctypes.c_int,
+            ctypes.c_uint,
+            ctypes.c_ubyte,
+            ctypes.c_int,
+            ctypes.c_void_p,
+        )
+        self.glGenBuffers = self._proc(
+            b"glGenBuffers", None, ctypes.c_int, ctypes.POINTER(ctypes.c_uint)
+        )
         self.glBindBuffer = self._proc(b"glBindBuffer", None, ctypes.c_uint, ctypes.c_uint)
-        self.glBufferData = self._proc(b"glBufferData", None, ctypes.c_uint, ctypes.c_ssize_t, ctypes.c_void_p, ctypes.c_uint)
-        self.glDeleteBuffers = self._proc(b"glDeleteBuffers", None, ctypes.c_int, ctypes.POINTER(ctypes.c_uint))
+        self.glBufferData = self._proc(
+            b"glBufferData", None, ctypes.c_uint, ctypes.c_ssize_t, ctypes.c_void_p, ctypes.c_uint
+        )
+        self.glDeleteBuffers = self._proc(
+            b"glDeleteBuffers", None, ctypes.c_int, ctypes.POINTER(ctypes.c_uint)
+        )
 
         self.glMatrixMode = self._proc(b"glMatrixMode", None, ctypes.c_uint)
         self.glLoadMatrixf = self._proc(b"glLoadMatrixf", None, ctypes.POINTER(ctypes.c_float))
 
         self.glEnableClientState = self._proc(b"glEnableClientState", None, ctypes.c_uint)
         self.glDisableClientState = self._proc(b"glDisableClientState", None, ctypes.c_uint)
-        self.glVertexPointer = self._proc(b"glVertexPointer", None, ctypes.c_int, ctypes.c_uint, ctypes.c_int, ctypes.c_void_p)
-        self.glTexCoordPointer = self._proc(b"glTexCoordPointer", None, ctypes.c_int, ctypes.c_uint, ctypes.c_int, ctypes.c_void_p)
+        self.glVertexPointer = self._proc(
+            b"glVertexPointer", None, ctypes.c_int, ctypes.c_uint, ctypes.c_int, ctypes.c_void_p
+        )
+        self.glTexCoordPointer = self._proc(
+            b"glTexCoordPointer", None, ctypes.c_int, ctypes.c_uint, ctypes.c_int, ctypes.c_void_p
+        )
         self.glTexSubImage2D = self._proc(
-            b"glTexSubImage2D", None,
-            ctypes.c_uint, ctypes.c_int, ctypes.c_int, ctypes.c_int,
-            ctypes.c_int, ctypes.c_int, ctypes.c_uint, ctypes.c_uint, ctypes.c_void_p
+            b"glTexSubImage2D",
+            None,
+            ctypes.c_uint,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_uint,
+            ctypes.c_uint,
+            ctypes.c_void_p,
         )
         self.glPixelStorei = self._proc(b"glPixelStorei", None, ctypes.c_uint, ctypes.c_int)
 
@@ -566,7 +710,9 @@ class SDLGLFramebuffer:
             buf = ctypes.create_string_buffer(max(1, log_len.value))
             self.glGetShaderInfoLog(sh, len(buf), None, buf)
             self.glDeleteShader(sh)
-            raise RuntimeError(f"Shader compile error ({label}):\n{buf.value.decode('utf-8', errors='replace')}")
+            raise RuntimeError(
+                f"Shader compile error ({label}):\n{buf.value.decode('utf-8', errors='replace')}"
+            )
         return sh
 
     def _parse_glslp(self, preset_path: Path) -> list[dict]:
@@ -589,12 +735,16 @@ class SDLGLFramebuffer:
             if not rel:
                 raise ValueError(f"Missing shader{i} in {preset_path.name}")
             glsl_file = (preset_path.parent / rel).resolve()
-            passes.append({
-                "path": glsl_file,
-                "filter_linear": kv.get(f"filter_linear{i}", "").lower() == "true",
-                "scale_type": kv.get(f"scale_type{i}", kv.get(f"scale_type_x{i}", "source")).lower(),
-                "scale": float(kv.get(f"scale{i}", kv.get(f"scale_x{i}", "1.0"))),
-            })
+            passes.append(
+                {
+                    "path": glsl_file,
+                    "filter_linear": kv.get(f"filter_linear{i}", "").lower() == "true",
+                    "scale_type": kv.get(
+                        f"scale_type{i}", kv.get(f"scale_type_x{i}", "source")
+                    ).lower(),
+                    "scale": float(kv.get(f"scale{i}", kv.get(f"scale_x{i}", "1.0"))),
+                }
+            )
         return passes
 
     def _build_libretro_program(self, glsl_path: Path) -> tuple[int, dict[str, float]]:
@@ -634,18 +784,12 @@ class SDLGLFramebuffer:
                 legacy_decls += "#ifdef VERTEX\nattribute vec4 TexCoord;\n#endif\n"
             if "MVPMatrix" not in body and "gl_ModelViewProjectionMatrix" in body:
                 legacy_decls += "#ifdef VERTEX\nuniform mat4 MVPMatrix;\n#endif\n"
-            body = (
-                legacy_decls
-                + body.replace("gl_Vertex", "VertexCoord")
-                .replace("gl_MultiTexCoord0", "TexCoord")
-                .replace("gl_ModelViewProjectionMatrix", "MVPMatrix")
-            )
+            body = legacy_decls + body.replace("gl_Vertex", "VertexCoord").replace(
+                "gl_MultiTexCoord0", "TexCoord"
+            ).replace("gl_ModelViewProjectionMatrix", "MVPMatrix")
 
         # Compatibility shim so Libretro GLSL 1.20/1.30 shaders compile under GL 3.30
-        compat_header = (
-            "#version 330 compatibility\n"
-            "#define PARAMETER_UNIFORM\n"
-        )
+        compat_header = "#version 330 compatibility\n#define PARAMETER_UNIFORM\n"
         vs_src = (compat_header + "#define VERTEX\n" + body).encode("utf-8")
         fs_src = (compat_header + "#define FRAGMENT\n" + body).encode("utf-8")
 
@@ -671,7 +815,9 @@ class SDLGLFramebuffer:
             buf = ctypes.create_string_buffer(max(1, log_len.value))
             self.glGetProgramInfoLog(prog, len(buf), None, buf)
             self.glDeleteProgram(prog)
-            raise RuntimeError(f"Shader link error ({glsl_path.name}):\n{buf.value.decode('utf-8', errors='replace')}")
+            raise RuntimeError(
+                f"Shader link error ({glsl_path.name}):\n{buf.value.decode('utf-8', errors='replace')}"
+            )
 
         return prog, params
 
@@ -679,16 +825,56 @@ class SDLGLFramebuffer:
         if self._lr_vao:
             return
         verts_bl = (ctypes.c_float * 24)(
-            0.0, 0.0, 0.0, 1.0,  0.0, 0.0,
-            1.0, 0.0, 0.0, 1.0,  1.0, 0.0,
-            0.0, 1.0, 0.0, 1.0,  0.0, 1.0,
-            1.0, 1.0, 0.0, 1.0,  1.0, 1.0,
+            0.0,
+            0.0,
+            0.0,
+            1.0,
+            0.0,
+            0.0,
+            1.0,
+            0.0,
+            0.0,
+            1.0,
+            1.0,
+            0.0,
+            0.0,
+            1.0,
+            0.0,
+            1.0,
+            0.0,
+            1.0,
+            1.0,
+            1.0,
+            0.0,
+            1.0,
+            1.0,
+            1.0,
         )
         verts_tl = (ctypes.c_float * 24)(
-            0.0, 0.0, 0.0, 1.0,  0.0, 1.0,
-            1.0, 0.0, 0.0, 1.0,  1.0, 1.0,
-            0.0, 1.0, 0.0, 1.0,  0.0, 0.0,
-            1.0, 1.0, 0.0, 1.0,  1.0, 0.0,
+            0.0,
+            0.0,
+            0.0,
+            1.0,
+            0.0,
+            1.0,
+            1.0,
+            0.0,
+            0.0,
+            1.0,
+            1.0,
+            1.0,
+            0.0,
+            1.0,
+            0.0,
+            1.0,
+            0.0,
+            0.0,
+            1.0,
+            1.0,
+            0.0,
+            1.0,
+            1.0,
+            0.0,
         )
         vao = ctypes.c_uint(0)
         self.glGenVertexArrays(1, ctypes.byref(vao))
@@ -701,10 +887,14 @@ class SDLGLFramebuffer:
         self._lr_vbo_tl = int(vbos[1])
 
         self.glBindBuffer(self.GL_ARRAY_BUFFER, self._lr_vbo)
-        self.glBufferData(self.GL_ARRAY_BUFFER, ctypes.sizeof(verts_bl), verts_bl, self.GL_STATIC_DRAW)
+        self.glBufferData(
+            self.GL_ARRAY_BUFFER, ctypes.sizeof(verts_bl), verts_bl, self.GL_STATIC_DRAW
+        )
 
         self.glBindBuffer(self.GL_ARRAY_BUFFER, self._lr_vbo_tl)
-        self.glBufferData(self.GL_ARRAY_BUFFER, ctypes.sizeof(verts_tl), verts_tl, self.GL_STATIC_DRAW)
+        self.glBufferData(
+            self.GL_ARRAY_BUFFER, ctypes.sizeof(verts_tl), verts_tl, self.GL_STATIC_DRAW
+        )
         self.glBindVertexArray(0)
 
     def load_libretro_shader(self, shader_path: Path | None) -> None:
@@ -718,26 +908,30 @@ class SDLGLFramebuffer:
         if shader_path.suffix.lower() == ".glslp":
             pass_specs = self._parse_glslp(shader_path)
         else:
-            pass_specs = [{
-                "path": shader_path.resolve(),
-                "filter_linear": False,
-                "scale_type": "viewport",
-                "scale": 1.0,
-                "is_standalone": True,
-            }]
+            pass_specs = [
+                {
+                    "path": shader_path.resolve(),
+                    "filter_linear": False,
+                    "scale_type": "viewport",
+                    "scale": 1.0,
+                    "is_standalone": True,
+                }
+            ]
 
         try:
             for spec in pass_specs:
                 prog, params = self._build_libretro_program(spec["path"])
-                self._lr_passes.append({
-                    **spec,
-                    "prog": prog,
-                    "params": params,
-                    "fbo": 0,
-                    "tex": 0,
-                    "w": 0,
-                    "h": 0,
-                })
+                self._lr_passes.append(
+                    {
+                        **spec,
+                        "prog": prog,
+                        "params": params,
+                        "fbo": 0,
+                        "tex": 0,
+                        "w": 0,
+                        "h": 0,
+                    }
+                )
         except Exception:
             self._destroy_libretro_passes()
             raise
@@ -768,17 +962,29 @@ class SDLGLFramebuffer:
 
         # Column-major orthographic matrix mapping [0, 1] -> [-1, 1]
         mvp = (ctypes.c_float * 16)(
-             2.0,  0.0, 0.0, 0.0,
-             0.0,  2.0, 0.0, 0.0,
-             0.0,  0.0, 1.0, 0.0,
-            -1.0, -1.0, 0.0, 1.0,
+            2.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            2.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            1.0,
+            0.0,
+            -1.0,
+            -1.0,
+            0.0,
+            1.0,
         )
 
-        #self.glBindVertexArray(self._lr_vao)
-        #self.glBindBuffer(self.GL_ARRAY_BUFFER, self._lr_vbo)
+        # self.glBindVertexArray(self._lr_vao)
+        # self.glBindBuffer(self.GL_ARRAY_BUFFER, self._lr_vbo)
 
         for idx, p in enumerate(self._lr_passes):
-            is_last = (idx == num - 1)
+            is_last = idx == num - 1
             if is_last:
                 out_w, out_h = win_w, win_h
                 self.glBindFramebuffer(self.GL_FRAMEBUFFER, 0)
@@ -811,11 +1017,22 @@ class SDLGLFramebuffer:
                     p["tex"] = int(tid.value)
                     self.glBindTexture(self.GL_TEXTURE_2D, p["tex"])
                     self.glTexImage2D(
-                        self.GL_TEXTURE_2D, 0, self.GL_RGBA8, out_w, out_h,
-                        0, self.GL_RGBA, self.GL_UNSIGNED_BYTE, None
+                        self.GL_TEXTURE_2D,
+                        0,
+                        self.GL_RGBA8,
+                        out_w,
+                        out_h,
+                        0,
+                        self.GL_RGBA,
+                        self.GL_UNSIGNED_BYTE,
+                        None,
                     )
                     self.glFramebufferTexture2D(
-                        self.GL_FRAMEBUFFER, self.GL_COLOR_ATTACHMENT0, self.GL_TEXTURE_2D, p["tex"], 0
+                        self.GL_FRAMEBUFFER,
+                        self.GL_COLOR_ATTACHMENT0,
+                        self.GL_TEXTURE_2D,
+                        p["tex"],
+                        0,
                     )
                     p["w"], p["h"] = out_w, out_h
                 else:
@@ -837,10 +1054,30 @@ class SDLGLFramebuffer:
                 v0, v1 = (0.0, v_max) if bottom_left else (v_max, 0.0)
 
                 p0_verts = (ctypes.c_float * 24)(
-                    0.0, 0.0, 0.0, 1.0,  0.0,   v0,
-                    1.0, 0.0, 0.0, 1.0,  u_max, v0,
-                    0.0, 1.0, 0.0, 1.0,  0.0,   v1,
-                    1.0, 1.0, 0.0, 1.0,  u_max, v1,
+                    0.0,
+                    0.0,
+                    0.0,
+                    1.0,
+                    0.0,
+                    v0,
+                    1.0,
+                    0.0,
+                    0.0,
+                    1.0,
+                    u_max,
+                    v0,
+                    0.0,
+                    1.0,
+                    0.0,
+                    1.0,
+                    0.0,
+                    v1,
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0,
+                    u_max,
+                    v1,
                 )
                 if not self._lr_vbo_p0:
                     vbo_id = ctypes.c_uint(0)
@@ -848,7 +1085,9 @@ class SDLGLFramebuffer:
                     self._lr_vbo_p0 = int(vbo_id.value)
                 use_vbo = self._lr_vbo_p0
                 self.glBindBuffer(self.GL_ARRAY_BUFFER, use_vbo)
-                self.glBufferData(self.GL_ARRAY_BUFFER, ctypes.sizeof(p0_verts), p0_verts, 0x88E0)  # GL_STREAM_DRAW
+                self.glBufferData(
+                    self.GL_ARRAY_BUFFER, ctypes.sizeof(p0_verts), p0_verts, 0x88E0
+                )  # GL_STREAM_DRAW
             else:
                 use_vbo = self._lr_vbo
                 self.glBindBuffer(self.GL_ARRAY_BUFFER, use_vbo)
@@ -924,15 +1163,14 @@ class SDLGLFramebuffer:
                 loc = self.glGetUniformLocation(prog, name)
                 if loc >= 0:
                     self.glUniform2f(loc, *vals)
-            
+
             u_fc = self.glGetUniformLocation(prog, b"FrameCount")
             if u_fc >= 0:
-                 self.glUniform1i(u_fc, self._lr_frame_count)
+                self.glUniform1i(u_fc, self._lr_frame_count)
             u_fd = self.glGetUniformLocation(prog, b"FrameDirection")
             if u_fd >= 0:
                 self.glUniform1i(u_fd, 1)
-            
-            
+
             # Apply #pragma parameter defaults
             for param_name, param_val in p["params"].items():
                 loc = self.glGetUniformLocation(prog, param_name.encode("utf-8"))
@@ -1007,8 +1245,15 @@ class SDLGLFramebuffer:
         self.color_tex = int(tex_id.value)
         self.glBindTexture(self.GL_TEXTURE_2D, self.color_tex)
         self.glTexImage2D(
-            self.GL_TEXTURE_2D, 0, self.GL_RGBA8, self.width, self.height,
-            0, self.GL_RGBA, self.GL_UNSIGNED_BYTE, None
+            self.GL_TEXTURE_2D,
+            0,
+            self.GL_RGBA8,
+            self.width,
+            self.height,
+            0,
+            self.GL_RGBA,
+            self.GL_UNSIGNED_BYTE,
+            None,
         )
         self.glTexParameteri(self.GL_TEXTURE_2D, self.GL_TEXTURE_MIN_FILTER, self.GL_LINEAR)
         self.glTexParameteri(self.GL_TEXTURE_2D, self.GL_TEXTURE_MAG_FILTER, self.GL_LINEAR)
@@ -1024,7 +1269,9 @@ class SDLGLFramebuffer:
             internal_fmt = self.GL_DEPTH24_STENCIL8 if stencil else self.GL_DEPTH_COMPONENT24
             attach = self.GL_DEPTH_STENCIL_ATTACHMENT if stencil else self.GL_DEPTH_ATTACHMENT
             self.glRenderbufferStorage(self.GL_RENDERBUFFER, internal_fmt, self.width, self.height)
-            self.glFramebufferRenderbuffer(self.GL_FRAMEBUFFER, attach, self.GL_RENDERBUFFER, self.rbo)
+            self.glFramebufferRenderbuffer(
+                self.GL_FRAMEBUFFER, attach, self.GL_RENDERBUFFER, self.rbo
+            )
 
         status = self.glCheckFramebufferStatus(self.GL_FRAMEBUFFER)
         self.glBindFramebuffer(self.GL_FRAMEBUFFER, 0)
@@ -1045,7 +1292,9 @@ class SDLGLFramebuffer:
     ) -> None:
         if not self.fbo:
             return
-        self.glDisable(0x0C11)  # GL_SCISSOR_TEST — prevent SDL2/ImGui clip rect from masking the blit!
+        self.glDisable(
+            0x0C11
+        )  # GL_SCISSOR_TEST — prevent SDL2/ImGui clip rect from masking the blit!
         self.glDisable(0x0B71)  # GL_DEPTH_TEST
         self.glDisable(0x0B90)  # GL_STENCIL_TEST
         self.glDisable(0x0B44)  # GL_CULL_FACE
@@ -1055,7 +1304,7 @@ class SDLGLFramebuffer:
             self.color_tex, src_w, src_h, self.width, self.height, win_w, win_h, bottom_left
         ):
             return
-        
+
         self.glBindFramebuffer(self.GL_DRAW_FRAMEBUFFER, 0)
         self.glViewport(0, 0, win_w, win_h)
         self.glClearColor(0.0, 0.0, 0.0, 1.0)
@@ -1068,9 +1317,16 @@ class SDLGLFramebuffer:
             src_y1 = src_h if bottom_left else 0
             filt = self.GL_LINEAR if linear else self.GL_NEAREST
             self.glBlitFramebuffer(
-                0, src_y0, src_w, src_y1,
-                0, 0, win_w, win_h,
-                self.GL_COLOR_BUFFER_BIT, filt,
+                0,
+                src_y0,
+                src_w,
+                src_y1,
+                0,
+                0,
+                win_w,
+                win_h,
+                self.GL_COLOR_BUFFER_BIT,
+                filt,
             )
             self.glBindFramebuffer(self.GL_FRAMEBUFFER, 0)
             return
@@ -1101,7 +1357,6 @@ class SDLGLFramebuffer:
         self.glDrawArrays(self.GL_TRIANGLE_STRIP, 0, 4)
         self.glBindVertexArray(0)
         self.glUseProgram(0)
-
 
     def blit_external_texture(
         self,
@@ -1173,20 +1428,34 @@ class SDLGLFramebuffer:
             self.glTexParameteri(self.GL_TEXTURE_2D, self.GL_TEXTURE_WRAP_S, self.GL_CLAMP_TO_EDGE)
             self.glTexParameteri(self.GL_TEXTURE_2D, self.GL_TEXTURE_WRAP_T, self.GL_CLAMP_TO_EDGE)
             self.glTexImage2D(
-                self.GL_TEXTURE_2D, 0, self.GL_RGB, width, height,
-                0, self.GL_RGB, self.GL_UNSIGNED_BYTE, rgb_ptr
+                self.GL_TEXTURE_2D,
+                0,
+                self.GL_RGB,
+                width,
+                height,
+                0,
+                self.GL_RGB,
+                self.GL_UNSIGNED_BYTE,
+                rgb_ptr,
             )
         else:
             self.glBindTexture(self.GL_TEXTURE_2D, self._sw_tex)
             self.glTexSubImage2D(
-                self.GL_TEXTURE_2D, 0, 0, 0, width, height,
-                self.GL_RGB, self.GL_UNSIGNED_BYTE, rgb_ptr
+                self.GL_TEXTURE_2D,
+                0,
+                0,
+                0,
+                width,
+                height,
+                self.GL_RGB,
+                self.GL_UNSIGNED_BYTE,
+                rgb_ptr,
             )
         self.glBindTexture(self.GL_TEXTURE_2D, 0)
         return self._sw_tex
 
     def destroy(self) -> None:
-            
+
         if not self._loaded:
             return
         if self._vao:
@@ -1232,8 +1501,9 @@ class SDLGLFramebuffer:
             self.glDeleteVertexArrays(1, ctypes.byref(vao_id))
             self._lr_vao = 0
 
+
 def find_splash_image() -> Path | None:
-    
+
     here = Path(__file__).resolve().parent
     candidates = [
         here / "images" / "snakebit.png",
@@ -1241,19 +1511,19 @@ def find_splash_image() -> Path | None:
         here.parents[1] / "images" / "snakebit.png",
         Path.cwd() / "images" / "snakebit.png",
     ]
-    
+
     for c in candidates:
         if c.exists():
             return c
-    
+
     return None
 
 
-def run_core(rom_path: str | None = None,
-             core_path: str | None = None,
+def run_core(
+    rom_path: str | None = None,
+    core_path: str | None = None,
 ) -> None:
-    
-    
+
     current_rom: Path | None = Path(rom_path).expanduser().resolve() if rom_path else None
     default_rom_dir = current_rom.parent if current_rom is not None else Path.cwd()
 
@@ -1268,15 +1538,13 @@ def run_core(rom_path: str | None = None,
     if core is not None:
         core.hw_proc_resolver = sdl2.SDL_GL_GetProcAddress
 
-    #core = LibretroCore(core_path)
+    # core = LibretroCore(core_path)
 
     # TODO: The Neo-Geo's fps is different! Don't hard-code fps!!
     fps = 59.92274
     sample_rate = 44100
 
-    if sdl2.SDL_Init(
-        sdl2.SDL_INIT_VIDEO | sdl2.SDL_INIT_AUDIO | sdl2.SDL_INIT_GAMECONTROLLER
-    ) != 0:
+    if sdl2.SDL_Init(sdl2.SDL_INIT_VIDEO | sdl2.SDL_INIT_AUDIO | sdl2.SDL_INIT_GAMECONTROLLER) != 0:
         raise RuntimeError(f"SDL_Init failed: {sdl2.SDL_GetError().decode()}")
 
     sdl2.SDL_SetHint(sdl2.SDL_HINT_MOUSE_AUTO_CAPTURE, b"1")
@@ -1307,11 +1575,11 @@ def run_core(rom_path: str | None = None,
     if core is not None:
         core.hw_proc_resolver = sdl2.SDL_GL_GetProcAddress
 
-    desired_spec = sdl2.SDL_AudioSpec(freq=sample_rate,
-                                      aformat=sdl2.AUDIO_S16LSB,
-                                      channels=2,samples=512)
+    desired_spec = sdl2.SDL_AudioSpec(
+        freq=sample_rate, aformat=sdl2.AUDIO_S16LSB, channels=2, samples=512
+    )
     obtained_spec = sdl2.SDL_AudioSpec(0, 0, 0, 0)
-    
+
     audio_dev = sdl2.SDL_OpenAudioDevice(None, 0, desired_spec, obtained_spec, 0)
     if audio_dev > 0:
         sdl2.SDL_PauseAudioDevice(audio_dev, 0)
@@ -1319,15 +1587,14 @@ def run_core(rom_path: str | None = None,
     def calc_audio_limits(target_fps: float) -> int:
         rate = obtained_spec.freq if obtained_spec.freq > 0 else sample_rate
         bytes_per_sec = rate * 2 * 2
-        
+
         return int(bytes_per_sec * (5.0 / max(30.0, target_fps)))
 
     max_queued_bytes = calc_audio_limits(fps)
 
     # turn this off for now. needs work
-    #net_host = NetplayHost(bind_ip="0.0.0.0", port=27015, sample_rate=sample_rate)
-    #net_host.start()
-
+    # net_host = NetplayHost(bind_ip="0.0.0.0", port=27015, sample_rate=sample_rate)
+    # net_host.start()
 
     tex_w, tex_h = 320, 224
     tex_fmt = sdl2.SDL_PIXELFORMAT_RGB24
@@ -1344,7 +1611,7 @@ def run_core(rom_path: str | None = None,
 
     def sync_overlay_hw() -> None:
         if core is None:
-            overlay.set_hardware_context({"wram" : None, "sram" : None})
+            overlay.set_hardware_context({"wram": None, "sram": None})
             return
         overlay.set_hardware_context(
             {
@@ -1379,9 +1646,15 @@ def run_core(rom_path: str | None = None,
         core.set_pointer(0, nx, ny, pressed)
 
     def sram_path_for(rom: Path) -> Path:
-        base_save = Path(core.save_dir) if core is not None else (Path.home() / ".local" / "share" / "vyperdrive" / "saves")
+        base_save = (
+            Path(core.save_dir)
+            if core is not None
+            else (Path.home() / ".local" / "share" / "vyperdrive" / "saves")
+        )
         raw_name = getattr(core, "core_name", "") if core is not None else "default"
-        core_slug = "".join(c.lower() if c.isalnum() else "_" for c in raw_name).strip("_") or "default"
+        core_slug = (
+            "".join(c.lower() if c.isalnum() else "_" for c in raw_name).strip("_") or "default"
+        )
         save_root = base_save / core_slug
         save_root.mkdir(parents=True, exist_ok=True)
         return save_root / f"{rom.stem}.srm"
@@ -1389,13 +1662,27 @@ def run_core(rom_path: str | None = None,
     def state_path_for(rom: Path, slot: int) -> Path:
         base_states = Path.home() / ".local" / "share" / "vyperdrive" / "states"
         raw_name = getattr(core, "core_name", "") if core is not None else "default"
-        core_slug = "".join(c.lower() if c.isalnum() else "_" for c in raw_name).strip("_") or "default"
+        core_slug = (
+            "".join(c.lower() if c.isalnum() else "_" for c in raw_name).strip("_") or "default"
+        )
         state_root = base_states / core_slug
         state_root.mkdir(parents=True, exist_ok=True)
         return state_root / f"{rom.stem}.ss{slot}"
 
     def boot_rom(target_rom: Path) -> None:
-        nonlocal core, core_gl_ctx, fps, sample_rate, max_queued_bytes, tex_w, tex_h, tex_fmt, texture, scanline_tex, audio_dev, obtained_spec
+        nonlocal \
+            core, \
+            core_gl_ctx, \
+            fps, \
+            sample_rate, \
+            max_queued_bytes, \
+            tex_w, \
+            tex_h, \
+            tex_fmt, \
+            texture, \
+            scanline_tex, \
+            audio_dev, \
+            obtained_spec
         if core is None:
             print("[CORE] No libretro core loaded. Select one under Core -> Load Core (.so).")
             return
@@ -1407,7 +1694,7 @@ def run_core(rom_path: str | None = None,
         # BlastEm's libretro wrapper has broken retro_unload_game/retro_deinit cleanup (jumps to 0x0).
         # Replacing the process cleanly on ROM swap gives BlastEm a fresh JIT state in ~100ms.
         if core.game_loaded and "blastem" in str(core_path).lower():
-            #net_host.stop()
+            # net_host.stop()
             overlay.shutdown()
             sdl2.SDL_Quit()
             os.execv(
@@ -1418,19 +1705,24 @@ def run_core(rom_path: str | None = None,
         # cleanly cylce core & gl context when hot-swapping n64/hw-redered cores..
         if core.game_loaded and (
             core.hw_render_enabled
-            or any(k in str(core_path).lower() for k in ("mupen",
-                                                         "parallel",
-                                                         "flycast",
-                                                         "pcsx2",
-                                                         "pcsx",
-                                                         "melonds",
-                                                         "psx",
-                                                         "swanstation",
-                                                         "citra",
-                                                         "azahar",
-                                                         "dolphin",
-                                                         "lrps2",
-                                                         "pcee"))
+            or any(
+                k in str(core_path).lower()
+                for k in (
+                    "mupen",
+                    "parallel",
+                    "flycast",
+                    "pcsx2",
+                    "pcsx",
+                    "melonds",
+                    "psx",
+                    "swanstation",
+                    "citra",
+                    "azahar",
+                    "dolphin",
+                    "lrps2",
+                    "pcee",
+                )
+            )
         ):
             was_hw = core.hw_render_enabled
             if was_hw:
@@ -1459,7 +1751,6 @@ def run_core(rom_path: str | None = None,
             for k, v in overlay.dynamic_core_options.items():
                 core.set_core_option(k, v)
 
-
         saved_opt_path = overlay._core_options_path_for(core.core_name)
         if saved_opt_path.exists():
             try:
@@ -1474,7 +1765,6 @@ def run_core(rom_path: str | None = None,
         overlay.core_name = core.core_name
         overlay.set_core_options_schema(core.core_options, core.option_choices, core.option_labels)
 
-
         if core.hw_render_enabled:
             sdl2.SDL_GL_MakeCurrent(window, core_gl_ctx)
             if core.hw_context_type == RETRO_HW_CONTEXT_VULKAN:
@@ -1485,7 +1775,9 @@ def run_core(rom_path: str | None = None,
                 gl_fbo.destroy()
                 max_w = max(av_info.geometry.max_width, av_info.geometry.base_width, 1920)
                 max_h = max(av_info.geometry.max_height, av_info.geometry.base_height, 1440)
-                core.hw_fbo_id = gl_fbo.allocate(max_w, max_h, depth=core.hw_depth, stencil=core.hw_stencil)
+                core.hw_fbo_id = gl_fbo.allocate(
+                    max_w, max_h, depth=core.hw_depth, stencil=core.hw_stencil
+                )
                 core.trigger_hw_context_reset()
             sdl2.SDL_GL_MakeCurrent(window, gl_ctx)
             sdl2.SDL_RenderFlush(renderer)
@@ -1499,7 +1791,7 @@ def run_core(rom_path: str | None = None,
 
         fps = av_info.timing.fps if av_info.timing.fps > 0 else 59.92274
         sample_rate = int(av_info.timing.sample_rate) if av_info.timing.sample_rate > 0 else 48000
-        #net_host.sample_rate = sample_rate
+        # net_host.sample_rate = sample_rate
 
         if audio_dev > 0 and obtained_spec.freq != sample_rate:
             sdl2.SDL_CloseAudioDevice(audio_dev)
@@ -1540,14 +1832,15 @@ def run_core(rom_path: str | None = None,
             sdl2.SDL_RenderSetLogicalSize(renderer, 0, 0)
         else:
             apply_logical_aspect(av_info.geometry.aspect_ratio, tex_h)
-        
-        
+
         sync_overlay_hw()
         core_label = getattr(core, "core_name", None) or (
             Path(core_path).stem if core_path else "unknown"
         )
         overlay.set_core_input_descriptors(core_label, core.input_descriptors, port=0)
-        print(f"[{core_label}] Booted {target_rom.name} ({tex_w}x{tex_h} @ {fps:.2f} FPS, {sample_rate} Hz)")
+        print(
+            f"[{core_label}] Booted {target_rom.name} ({tex_w}x{tex_h} @ {fps:.2f} FPS, {sample_rate} Hz)"
+        )
         mapping_lines = format_controller_mappings(overlay, core_label)
         if mapping_lines:
             print(f"[{core_label}] P1 Control Mapping:")
@@ -1577,10 +1870,10 @@ def run_core(rom_path: str | None = None,
     #       when pkg'd for release!
     def handle_power_off() -> None:
         nonlocal current_rom, tex_w, tex_h, tex_fmt, texture, scanline_tex, fire_tex
-        
+
         if core is None or not core.game_loaded:
             return
-        
+
         if current_rom is not None and core.game_loaded:
             core.save_sram(sram_path_for(current_rom))
 
@@ -1600,7 +1893,7 @@ def run_core(rom_path: str | None = None,
             if core.vk_context is not None:
                 core.vk_context.destroy()
                 core.vk_context = None
-        
+
         core.unload_rom()
 
         # 2. Switch back to SDL2's gl_ctx and reset any leftover GL state
@@ -1636,26 +1929,22 @@ def run_core(rom_path: str | None = None,
             linear=False,
         )
         sdl2.SDL_SetTextureBlendMode(texture, sdl2.SDL_BLENDMODE_BLEND)
-        sdl2.SDL_UpdateTexture(texture,
-                               None,
-                               fg_rgba_base.ctypes.data_as(ctypes.c_void_p), tex_w * 4
+        sdl2.SDL_UpdateTexture(
+            texture, None, fg_rgba_base.ctypes.data_as(ctypes.c_void_p), tex_w * 4
         )
-        scanline_tex = build_scanline_texture(
-            renderer, tex_h, opacity=overlay.video.scanline_alpha
-        )
+        scanline_tex = build_scanline_texture(renderer, tex_h, opacity=overlay.video.scanline_alpha)
         sdl2.SDL_RenderSetLogicalSize(renderer, tex_w, tex_h)
         sync_overlay_hw()
 
         # remove gpgx!!!
         print(f"[{core.core_name}] Powered off -> returning to idle splash")
 
-
     def handle_load_rom(new_rom: Path) -> None:
-        
+
         nonlocal current_rom
         current_rom = new_rom
         boot_rom(current_rom)
-        #overlay.visible = False
+        # overlay.visible = False
 
     pending_core_path: Path | None = None
 
@@ -1664,7 +1953,7 @@ def run_core(rom_path: str | None = None,
         pending_core_path = new_core_path
 
     def handle_quit() -> None:
-        
+
         nonlocal running
         running = False
 
@@ -1672,12 +1961,12 @@ def run_core(rom_path: str | None = None,
 
         if core is None or not core.game_loaded:
             return
-        
+
         if not core.game_loaded or current_rom is None:
             return
-        
+
         s = overlay.state_slot if slot is None else slot
-        
+
         blob = core.serialize_state(compress_level=3)
         if blob:
             state_path = state_path_for(current_rom, s)
@@ -1688,14 +1977,14 @@ def run_core(rom_path: str | None = None,
 
         if core is None or not core.game_loaded or current_rom is None:
             return
-        
+
         s = overlay.state_slot if slot is None else slot
-        
+
         state_path = state_path_for(current_rom, s)
         if not state_path.exists():
             print(f"[STATE] No save state found: {state_path.name}")
             return
-        
+
         ok = core.deserialize_state(state_path.read_bytes())
         if ok:
             rewind_buffer.clear()
@@ -1710,7 +1999,7 @@ def run_core(rom_path: str | None = None,
             print(f"[SHADER] Failed to load {shader_path}: {exc}")
         finally:
             sdl2.SDL_GL_MakeCurrent(window, gl_ctx)
-        
+
     overlay = VyperOverlay(
         window=window,
         renderer=renderer,
@@ -1723,9 +2012,11 @@ def run_core(rom_path: str | None = None,
         on_quit=handle_quit,
         on_save_state=handle_save_state,
         on_load_state=handle_load_state,
-        on_core_option_changed=lambda k, v: core.set_core_option(k, v) if core is not None else None,
+        on_core_option_changed=lambda k, v: (
+            core.set_core_option(k, v) if core is not None else None
+        ),
         on_shader_changed=handle_shader_changed,
-        #net_host=net_host,
+        # net_host=net_host,
     )
     if core is not None:
         overlay.core_name = core.core_name
@@ -1739,8 +2030,8 @@ def run_core(rom_path: str | None = None,
         handle_shader_changed(overlay.video.shader_path)
 
     # TODO: these settings are supposed to be saved to the config file!
-    #overlay.video.scanlines = True
-    #overlay.video.linear_filter = False # doesn't get saved!
+    # overlay.video.scanlines = True
+    # overlay.video.linear_filter = False # doesn't get saved!
     # =================================================================
 
     def load_idle_splash(img_path: Path | None) -> np.ndarray | None:
@@ -1784,20 +2075,16 @@ def run_core(rom_path: str | None = None,
 
     splash_bg = load_idle_splash(find_splash_image())
     splash_w, splash_h = tex_w, tex_h
-    logo_base, logo_mask, logo_fire_mask = build_vyperdrive_boot_logo(
-        tex_w, tex_h, bg_fb=splash_bg
-    )
+    logo_base, logo_mask, logo_fire_mask = build_vyperdrive_boot_logo(tex_w, tex_h, bg_fb=splash_bg)
     yy, xx = np.indices((tex_h, tex_w), dtype=np.float32)
     logo_diag_grid = xx + yy * 0.85
     doom_fire = VyperDoomFire(tex_w, tex_h, pixel_scale=2)
     for _ in range(160):
         doom_fire.step()
 
-    fire_tex = create_stream_texture(renderer,
-                                     sdl2.SDL_PIXELFORMAT_RGB24,
-                                     doom_fire.fw,
-                                     doom_fire.fh,
-                                     linear=False)
+    fire_tex = create_stream_texture(
+        renderer, sdl2.SDL_PIXELFORMAT_RGB24, doom_fire.fw, doom_fire.fh, linear=False
+    )
 
     # Pre-built RGBA foreground mask (alpha=0 where Doom fire shows through)
     fg_rgba_base = np.zeros((tex_h, tex_w, 4), dtype=np.uint8)
@@ -1810,19 +2097,17 @@ def run_core(rom_path: str | None = None,
     fire_col_idx = (np.arange(tex_w) * doom_fire.fw) // tex_w
     fire_lookup = np.ix_(fire_row_idx, fire_col_idx)
 
-
     if current_rom is not None:
         boot_rom(current_rom)
-        #overlay.visible = False
+        # overlay.visible = False
     else:
         sdl2.SDL_DestroyTexture(texture)
         tex_fmt = sdl2.SDL_PIXELFORMAT_ABGR8888
         texture = create_stream_texture(renderer, tex_fmt, tex_w, tex_h, linear=False)
         sdl2.SDL_SetTextureBlendMode(texture, sdl2.SDL_BLENDMODE_BLEND)
         sdl2.SDL_RenderSetLogicalSize(renderer, tex_w, tex_h)
-        sdl2.SDL_UpdateTexture(texture,
-                               None,
-                               fg_rgba_base.ctypes.data_as(ctypes.c_void_p), tex_w * 4
+        sdl2.SDL_UpdateTexture(
+            texture, None, fg_rgba_base.ctypes.data_as(ctypes.c_void_p), tex_w * 4
         )
     controller = None
     for idx in range(sdl2.SDL_NumJoysticks()):
@@ -1879,16 +2164,22 @@ def run_core(rom_path: str | None = None,
                     core.set_core_option(k, v)
 
                 overlay.set_core_input_descriptors(core.core_name, core.input_descriptors, port=0)
-                overlay.set_core_options_schema(core.core_options, core.option_choices, core.option_labels)
+                overlay.set_core_options_schema(
+                    core.core_options, core.option_choices, core.option_labels
+                )
                 overlay.set_valid_extensions(core.valid_extensions)
 
                 sync_overlay_hw()
                 print(f"[CORE] Loaded {core.core_name} ({target_core.name})")
 
             touch_mode = (
-                (v.lower() for k, v in core.core_options.items() if "touch_mode" in k.lower()),
-                "touch",
-            ) if core is not None else "touch"
+                (
+                    (v.lower() for k, v in core.core_options.items() if "touch_mode" in k.lower()),
+                    "touch",
+                )
+                if core is not None
+                else "touch"
+            )
 
             want_rel_mouse = (
                 core is not None
@@ -1941,7 +2232,9 @@ def run_core(rom_path: str | None = None,
                 elif event.type == sdl2.SDL_CONTROLLERDEVICEADDED and controller is None:
                     controller = sdl2.SDL_GameControllerOpen(event.cdevice.which)
                     if controller:
-                        name = sdl2.SDL_GameControllerName(controller).decode("utf-8", errors="replace")
+                        name = sdl2.SDL_GameControllerName(controller).decode(
+                            "utf-8", errors="replace"
+                        )
                         print(f"Controller connected: {name}")
 
                 elif event.type == sdl2.SDL_CONTROLLERDEVICEREMOVED and controller is not None:
@@ -1954,11 +2247,18 @@ def run_core(rom_path: str | None = None,
                         pad_bits = 0
                         stick_bits = 0
                         if core is not None:
-                            for idx in (RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_INDEX_ANALOG_RIGHT):
+                            for idx in (
+                                RETRO_DEVICE_INDEX_ANALOG_LEFT,
+                                RETRO_DEVICE_INDEX_ANALOG_RIGHT,
+                            ):
                                 for ax in (RETRO_DEVICE_ID_ANALOG_X, RETRO_DEVICE_ID_ANALOG_Y):
                                     core.set_analog(0, idx, ax, 0)
-                            core.set_analog(0, RETRO_DEVICE_INDEX_ANALOG_BUTTON, RETRO_DEVICE_ID_JOYPAD_L2, 0)
-                            core.set_analog(0, RETRO_DEVICE_INDEX_ANALOG_BUTTON, RETRO_DEVICE_ID_JOYPAD_R2, 0)
+                            core.set_analog(
+                                0, RETRO_DEVICE_INDEX_ANALOG_BUTTON, RETRO_DEVICE_ID_JOYPAD_L2, 0
+                            )
+                            core.set_analog(
+                                0, RETRO_DEVICE_INDEX_ANALOG_BUTTON, RETRO_DEVICE_ID_JOYPAD_R2, 0
+                            )
                         print("Controller disconnected")
 
                 elif event.type == sdl2.SDL_CONTROLLERBUTTONDOWN:
@@ -1976,7 +2276,10 @@ def run_core(rom_path: str | None = None,
                     val = int(event.caxis.value)
                     norm_val = 0 if abs(val) < DEADZONE else max(-32767, min(32767, val))
 
-                    if axis in (sdl2.SDL_CONTROLLER_AXIS_TRIGGERLEFT, sdl2.SDL_CONTROLLER_AXIS_TRIGGERRIGHT):
+                    if axis in (
+                        sdl2.SDL_CONTROLLER_AXIS_TRIGGERLEFT,
+                        sdl2.SDL_CONTROLLER_AXIS_TRIGGERRIGHT,
+                    ):
                         trig_val = max(0, min(32767, val))
                         pressed = trig_val > 8000
                         virt_btn = -100 if axis == sdl2.SDL_CONTROLLER_AXIS_TRIGGERLEFT else -101
@@ -1998,34 +2301,54 @@ def run_core(rom_path: str | None = None,
                         is_ds_core = "melonds" in core.core_name.lower()
                         r_val = scale_stylus_axis(val) if is_ds_core else norm_val
                         if axis == sdl2.SDL_CONTROLLER_AXIS_LEFTX:
-                            core.set_analog(0, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_X, norm_val)
+                            core.set_analog(
+                                0,
+                                RETRO_DEVICE_INDEX_ANALOG_LEFT,
+                                RETRO_DEVICE_ID_ANALOG_X,
+                                norm_val,
+                            )
                         elif axis == sdl2.SDL_CONTROLLER_AXIS_LEFTY:
-                            core.set_analog(0, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_Y, norm_val)
+                            core.set_analog(
+                                0,
+                                RETRO_DEVICE_INDEX_ANALOG_LEFT,
+                                RETRO_DEVICE_ID_ANALOG_Y,
+                                norm_val,
+                            )
                         elif axis == sdl2.SDL_CONTROLLER_AXIS_RIGHTX:
-                            core.set_analog(0, RETRO_DEVICE_INDEX_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_X, r_val)
+                            core.set_analog(
+                                0, RETRO_DEVICE_INDEX_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_X, r_val
+                            )
                         elif axis == sdl2.SDL_CONTROLLER_AXIS_RIGHTY:
-                            core.set_analog(0, RETRO_DEVICE_INDEX_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_Y, r_val)
+                            core.set_analog(
+                                0, RETRO_DEVICE_INDEX_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_Y, r_val
+                            )
 
                     # Only mirror left stick to digital D-pad on 2D cores (keeps N64/3D analog sticks independent)
                     is_3d_core = core is not None and any(
                         k in core.core_name.lower()
-                        for k in ("mupen",
-                                  "parallel",
-                                  "flycast",
-                                  "pcsx",
-                                  "mednafen_psx",
-                                  "ppsspp",
-                                  "dolphin",
-                                  "lrps2",
-                                  "swanstation",
-                                  "azahar",
-                                  "citra",
-                                  "melonds",
-                                  "pcee")
+                        for k in (
+                            "mupen",
+                            "parallel",
+                            "flycast",
+                            "pcsx",
+                            "mednafen_psx",
+                            "ppsspp",
+                            "dolphin",
+                            "lrps2",
+                            "swanstation",
+                            "azahar",
+                            "citra",
+                            "melonds",
+                            "pcee",
+                        )
                     )
                     if not is_3d_core:
-                        lr_mask = (1 << RETRO_DEVICE_ID_JOYPAD_LEFT) | (1 << RETRO_DEVICE_ID_JOYPAD_RIGHT)
-                        ud_mask = (1 << RETRO_DEVICE_ID_JOYPAD_UP) | (1 << RETRO_DEVICE_ID_JOYPAD_DOWN)
+                        lr_mask = (1 << RETRO_DEVICE_ID_JOYPAD_LEFT) | (
+                            1 << RETRO_DEVICE_ID_JOYPAD_RIGHT
+                        )
+                        ud_mask = (1 << RETRO_DEVICE_ID_JOYPAD_UP) | (
+                            1 << RETRO_DEVICE_ID_JOYPAD_DOWN
+                        )
                         if axis == sdl2.SDL_CONTROLLER_AXIS_LEFTX:
                             stick_bits &= ~lr_mask
                             if val < -DEADZONE:
@@ -2044,7 +2367,9 @@ def run_core(rom_path: str | None = None,
                         core.add_mouse_motion(0, event.motion.xrel, event.motion.yrel)
                         mx, my = ctypes.c_int(0), ctypes.c_int(0)
                         btn_mask = sdl2.SDL_GetMouseState(ctypes.byref(mx), ctypes.byref(my))
-                        update_core_pointer(mx.value, my.value, bool(btn_mask & sdl2.SDL_BUTTON_LMASK))
+                        update_core_pointer(
+                            mx.value, my.value, bool(btn_mask & sdl2.SDL_BUTTON_LMASK)
+                        )
 
                 elif event.type in (sdl2.SDL_MOUSEBUTTONDOWN, sdl2.SDL_MOUSEBUTTONUP):
                     pressed = event.type == sdl2.SDL_MOUSEBUTTONDOWN
@@ -2067,42 +2392,53 @@ def run_core(rom_path: str | None = None,
 
             if not is_paused:
                 if core.hw_render_enabled:
-                    sdl2.SDL_GL_MakeCurrent(window, core_gl_ctx)                
+                    sdl2.SDL_GL_MakeCurrent(window, core_gl_ctx)
                 if is_rewinding:
                     if rewind_buffer and frame % 2 == 0:
                         if core.deserialize_state(rewind_buffer.pop()):
                             core.step_frame()
                 else:
                     apply_retro_bits(core, p1_retro_bits, port=0)
-                    
+
                     # no need since nethost is disabled atm
-                    #apply_retro_bits(core, net_host.get_p2_input() or 0, port=1)
-                    
+                    # apply_retro_bits(core, net_host.get_p2_input() or 0, port=1)
+
                     core.step_frame()
 
                     # Stream framebuffer + PCM audio to connected Guest Client
-                    #if net_host.client_addr is not None and core.frame_buffer:
-                        #pcm_bytes = bytes(core.audio_buffer) if core.audio_buffer else b""
-                        #net_host.push_raw_frame(
-                            #core.frame_buffer,
-                            #core.frame_width,
-                            #core.frame_height,
-                            #core.frame_pitch,
-                            #core.pixel_format == RETRO_PIXEL_FORMAT_XRGB8888,
-                            #pcm_bytes,
-                        #)
+                    # if net_host.client_addr is not None and core.frame_buffer:
+                    # pcm_bytes = bytes(core.audio_buffer) if core.audio_buffer else b""
+                    # net_host.push_raw_frame(
+                    # core.frame_buffer,
+                    # core.frame_width,
+                    # core.frame_height,
+                    # core.frame_pitch,
+                    # core.pixel_format == RETRO_PIXEL_FORMAT_XRGB8888,
+                    # pcm_bytes,
+                    # )
 
-                    #if net_host.client_addr is None and frame % 30 == 0:
-                        #snap = core.serialize_state(compress_level=1)
-                        #if snap:
-                            #rewind_buffer.append(snap)
-                    
+                    # if net_host.client_addr is None and frame % 30 == 0:
+                    # snap = core.serialize_state(compress_level=1)
+                    # if snap:
+                    # rewind_buffer.append(snap)
+
                     # uncommenting the above broke REWIND
 
                     # don't save 3d hw core snapshots which tanks the fps (unplayable on azahar)
                     is_heavy_3d = any(
                         k in core.core_name.lower()
-                        for k in ("pcee", "pcsx2", "lrps2", "parallel", "mupen", "flycast", "dolphin", "azahar", "citra"))
+                        for k in (
+                            "pcee",
+                            "pcsx2",
+                            "lrps2",
+                            "parallel",
+                            "mupen",
+                            "flycast",
+                            "dolphin",
+                            "azahar",
+                            "citra",
+                        )
+                    )
                     if (
                         not core.hw_render_enabled
                         and not is_heavy_3d
@@ -2115,7 +2451,9 @@ def run_core(rom_path: str | None = None,
                     # ===========================================================================
 
                 if core.hw_render_enabled:
-                    if core.vk_context is None and (core.frame_width > gl_fbo.width or core.frame_height > gl_fbo.height):
+                    if core.vk_context is None and (
+                        core.frame_width > gl_fbo.width or core.frame_height > gl_fbo.height
+                    ):
                         core.hw_fbo_id = gl_fbo.allocate(
                             core.frame_width,
                             core.frame_height,
@@ -2136,13 +2474,14 @@ def run_core(rom_path: str | None = None,
                 or abs(overlay.video.brightness) >= 1e-3
             )
 
-
             if is_idle:
                 # 1. Step tiny fire grid on CPU & upload small texture to GPU
                 fire_small = doom_fire.step()
                 cycle = frame % (165 + 125)
                 if cycle < 165:
-                    active_logo_rgb = render_boot_logo_frame(logo_base, logo_mask, logo_diag_grid, frame)
+                    active_logo_rgb = render_boot_logo_frame(
+                        logo_base, logo_mask, logo_diag_grid, frame
+                    )
                 else:
                     active_logo_rgb = logo_base
 
@@ -2185,21 +2524,22 @@ def run_core(rom_path: str | None = None,
                     scanline_tex = build_scanline_texture(
                         renderer, tex_h, opacity=cur_scanline_alpha
                     )
-                    #logical_h = tex_h // 2 if tex_h > 240 else tex_h
-                    #sdl2.SDL_RenderSetLogicalSize(renderer, tex_w, logical_h)
+                    # logical_h = tex_h // 2 if tex_h > 240 else tex_h
+                    # sdl2.SDL_RenderSetLogicalSize(renderer, tex_w, logical_h)
                     aspect = getattr(core, "aspect_ratio", 0.0)
                     apply_logical_aspect(aspect, tex_h)
 
                 if core.frame_buffer:
                     sdl2.SDL_UpdateTexture(texture, None, core.frame_buffer, core.frame_pitch)
 
-
             if not is_idle and core.hw_frame_rendered:
                 sdl2.SDL_GL_MakeCurrent(window, core_gl_ctx)
                 win_w, win_h = ctypes.c_int(0), ctypes.c_int(0)
                 sdl2.SDL_GetWindowSize(window, ctypes.byref(win_w), ctypes.byref(win_h))
                 if core.vk_context is not None:
-                    ext_tex = core.vk_context.submit_and_blit_to_gl_tex(core.frame_width, core.frame_height)
+                    ext_tex = core.vk_context.submit_and_blit_to_gl_tex(
+                        core.frame_width, core.frame_height
+                    )
                     gl_fbo.blit_external_texture(
                         ext_tex,
                         core.frame_width,
@@ -2245,7 +2585,7 @@ def run_core(rom_path: str | None = None,
                 )
                 sdl2.SDL_GL_MakeCurrent(window, gl_ctx)
                 sdl2.SDL_RenderFlush(renderer)
-            
+
             else:
                 sdl2.SDL_RenderClear(renderer)
                 if is_idle:
@@ -2254,7 +2594,6 @@ def run_core(rom_path: str | None = None,
 
             if overlay.video.scanlines:
                 sdl2.SDL_RenderCopy(renderer, scanline_tex, None, None)
-
 
             rom_label = current_rom.name if current_rom is not None else "No ROM Loaded"
             overlay.render(rom_label, last_fps, rewinding=is_rewinding)
@@ -2267,21 +2606,20 @@ def run_core(rom_path: str | None = None,
             if audio_dev > 0:
                 if is_paused or is_rewinding or fast_forward:
                     sdl2.SDL_ClearQueuedAudio(audio_dev)
-                    
+
                     if core is not None:
                         core.report_audio_buffer_status(False, 0, False)
-                
+
                 elif core is not None:
-                    
                     if core.audio_buffer:
                         audio_bytes = bytes(core.audio_buffer)
                         sdl2.SDL_QueueAudio(audio_dev, audio_bytes, len(audio_bytes))
-                    
+
                     queued = sdl2.SDL_GetQueuedAudioSize(audio_dev)
                     occupancy = int((queued * 100) / max(1, max_queued_bytes))
                     underrun = queued < (max_queued_bytes // 5)
                     core.report_audio_buffer_status(True, occupancy, underrun)
-                    
+
                     # Keep audio buffer near ~55% so PCEE2 doesn't throttle/hold frames
                     if is_ps2:
                         target_bytes = int(max_queued_bytes * 0.55)
@@ -2311,7 +2649,7 @@ def run_core(rom_path: str | None = None,
                     core.save_sram(sram_path_for(current_rom))
 
     finally:
-        #net_host.stop()
+        # net_host.stop()
         if current_rom is not None and core is not None and core.game_loaded:
             core.save_sram(sram_path_for(current_rom))
 
@@ -2357,4 +2695,4 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-    #run_core(rom_arg, core_arg)
+    # run_core(rom_arg, core_arg)

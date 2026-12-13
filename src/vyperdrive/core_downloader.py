@@ -1,10 +1,10 @@
 import io
 import json
-from pathlib import Path
 import re
 import subprocess
 import threading
 import zipfile
+from pathlib import Path
 
 from imgui_bundle import hello_imgui, imgui
 
@@ -37,8 +37,7 @@ def _fetch_bytes(url: str, timeout: int = 30) -> bytes:
 class CoreDownloaderPanel:
     def __init__(self, default_core_dir: str | Path | None = None) -> None:
         self.core_dir: str = str(
-            default_core_dir
-            or (Path.home() / ".local" / "share" / "vyperdrive" / "cores")
+            default_core_dir or (Path.home() / ".local" / "share" / "vyperdrive" / "cores")
         )
         self._load_config()
 
@@ -57,7 +56,7 @@ class CoreDownloaderPanel:
         if CONFIG_PATH.exists():
             try:
                 data = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
-                if "core_dir" in data and data["core_dir"]:
+                if data.get("core_dir"):
                     self.core_dir = data["core_dir"]
             except Exception:
                 pass
@@ -86,9 +85,7 @@ class CoreDownloaderPanel:
 
         def _worker() -> None:
             try:
-                html = _fetch_bytes(BUILDBOT_URL, timeout=15).decode(
-                    "utf-8", errors="ignore"
-                )
+                html = _fetch_bytes(BUILDBOT_URL, timeout=15).decode("utf-8", errors="ignore")
 
                 # Parse all *_libretro.so.zip links from the h5ai directory index
                 matches = re.findall(
@@ -170,9 +167,7 @@ class CoreDownloaderPanel:
             "##filter", "Filter cores (e.g. mesen, flycast)...", self.search_query
         )
         imgui.same_line()
-        _, self.show_installed_only = imgui.checkbox(
-            "Installed only", self.show_installed_only
-        )
+        _, self.show_installed_only = imgui.checkbox("Installed only", self.show_installed_only)
         imgui.same_line()
         imgui.begin_disabled(self.is_fetching_list)
         if imgui.button("Refresh List"):
