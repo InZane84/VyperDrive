@@ -613,6 +613,7 @@ class VyperOverlay:
         on_toggle_fullscreen: Callable[[], None] | None = None,
     ) -> None:
         self.ui = SDL2ImGuiRenderer(window, renderer)
+        self.show_hidden_dirs: bool = False
         self.on_toggle_fullscreen = on_toggle_fullscreen
         self.rom_dir = rom_dir
 
