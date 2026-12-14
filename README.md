@@ -56,7 +56,7 @@ I haven't tested it on X11. It should work?
 
 3. **Optional — Launch directly with a ROM and Core:**
    ```bash
-   uv run vyperdrive /path/to/game.md /path/to/genesis_plus_gx_libretro.so
+   uv run vyperdrive /path/to/game.md /path/to/system_core_libretro.so
    ```
 
 ### Using `pip`
