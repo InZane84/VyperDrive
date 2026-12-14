@@ -2054,6 +2054,11 @@ def run_core(
         nonlocal running
         running = False
 
+    def toggle_fullscreen() -> None:
+        flags = sdl2.SDL_GetWindowFlags(window)
+        is_fs = bool(flags & sdl2.SDL_WINDOW_FULLSCREEN_DESKTOP)
+        sdl2.SDL_SetWindowFullscreen(window, 0 if is_fs else sdl2.SDL_WINDOW_FULLSCREEN_DESKTOP)
+
     def handle_save_state(slot: int | None = None) -> None:
 
         if core is None or not core.game_loaded:
@@ -2107,6 +2112,7 @@ def run_core(
         on_load_rom=handle_load_rom,
         on_load_core=handle_load_core,
         on_quit=handle_quit,
+        on_toggle_fullscreen=toggle_fullscreen,
         on_save_state=handle_save_state,
         on_load_state=handle_load_state,
         on_core_option_changed=lambda k, v: (
@@ -2332,6 +2338,10 @@ def run_core(
                         handle_save_state()
                     elif sym == sdl2.SDLK_F8:
                         handle_load_state()
+                    elif sym == sdl2.SDLK_F11 or (
+                        sym == sdl2.SDLK_RETURN and (event.key.keysym.mod & sdl2.KMOD_ALT)
+                    ):
+                        toggle_fullscreen()
 
                 elif event.type == sdl2.SDL_KEYUP:
                     sym = event.key.keysym.sym
@@ -2491,6 +2501,14 @@ def run_core(
 
                 elif event.type in (sdl2.SDL_MOUSEBUTTONDOWN, sdl2.SDL_MOUSEBUTTONUP):
                     pressed = event.type == sdl2.SDL_MOUSEBUTTONDOWN
+                    if (
+                        pressed
+                        and event.button.button == sdl2.SDL_BUTTON_LEFT
+                        and event.button.clicks == 2
+                        and not want_rel_mouse
+                    ):
+                        toggle_fullscreen()
+                        continue
                     if core is not None:
                         btn = event.button.button
                         if btn == sdl2.SDL_BUTTON_LEFT:

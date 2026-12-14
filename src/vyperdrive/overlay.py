@@ -610,8 +610,10 @@ class VyperOverlay:
         core_dir: Path | None = None,
         on_load_core: Callable[[Path], None] | None = None,
         on_shader_changed: Callable[[Path | None], None] | None = None,
+        on_toggle_fullscreen: Callable[[], None] | None = None,
     ) -> None:
         self.ui = SDL2ImGuiRenderer(window, renderer)
+        self.on_toggle_fullscreen = on_toggle_fullscreen
         self.rom_dir = rom_dir
 
         default_core_dirs = [
@@ -1469,6 +1471,13 @@ class VyperOverlay:
 
             # --- Video Dropdown ---
             if imgui.begin_menu("Video"):
+                is_fs = bool(
+                    sdl2.SDL_GetWindowFlags(self.ui.window) & sdl2.SDL_WINDOW_FULLSCREEN_DESKTOP
+                )
+                if imgui.menu_item("Fullscreen", "F11 / Alt+Enter", is_fs, True)[0]:
+                    if self.on_toggle_fullscreen is not None:
+                        self.on_toggle_fullscreen()
+                imgui.separator()
                 active_shader = self.video.shader_path.name if self.video.shader_path else "None"
                 if imgui.begin_menu(f"Shaders ({active_shader})###ShadersMenu"):
                     if imgui.button("Up (..)##ShaderUp"):

@@ -12,6 +12,9 @@ Cores which have had the most testing and well are:
 Azahar - Flycast - PCEE2 - MelonDS - Mupen64Plus_Next
 Genesis_Plus_GX - SNES9x - SwanStaion - PCSX_ReArmed
 
+Developed and tested on a KDE Plasma (Wayland), archlinux system.
+I haven't tested it on X11. It should work?
+
 ## Features
 
 * **Multi-System Libretro Support:** Run 2D and 3D Libretro cores across your favorite retro systems.
