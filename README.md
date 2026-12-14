@@ -9,7 +9,7 @@ on emulators and their associated LibRetro cores!!!!
 
 Cores which have had the most testing and run well are:
 
-Azahar - Flycast - PCEE2 - MelonDS - Mupen64Plus_Next
+Azahar - Flycast - PCEE2 - MelonDS - Mupen64Plus_Next -
 Genesis_Plus_GX - SNES9x - SwanStaion - PCSX_ReArmed
 
 Developed and tested on a KDE Plasma (Wayland), archlinux system.
