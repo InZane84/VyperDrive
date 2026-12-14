@@ -2,20 +2,39 @@
 
 ![VyperDrive Idle Splash](images/idle_splash.png)
 
-**VyperDrive** is a lightweight, hardware-accelerated Libretro frontend written in Python, powered by SDL2, OpenGL, Vulkan, and Dear ImGui.
+This project is powered by LibRetro and the amazing people who work
+on emulators and their associated LibRetro cores!!!!
+
+**VyperDrive** is Libretro frontend written in Python, powered by SDL2, OpenGL, Vulkan, and Dear ImGui. Currently targetting Linux systems. Some shaders are bugged. Not all cores have been thoroughly tested. Windows(win86_64) support is in the works.
+
+Cores which have had the most testing and well are:
+
+Azahar - Flycast - PCEE2 - MelonDS - Mupen64Plus_Next
+Genesis_Plus_GX - SNES9x - SwanStaion - PCSX_ReArmed
 
 ## Features
 
-* **Multi-System Libretro Support:** Run 2D and 3D Libretro cores across Sega, Nintendo, Sony, and Arcade platforms (`.md`, `.bin`, `.gen`, `.sms`, `.nes`, `.sfc`, `.z64`, `.nds`, `.3ds`, `.cue`, `.chd`, `.iso`, `.zip`, and more).
+* **Multi-System Libretro Support:** Run 2D and 3D Libretro cores across your favorite retro systems.
+
 * **OpenGL & Vulkan Hardware Rendering:** Supports native `RETRO_HW_CONTEXT_OPENGL` and `RETRO_HW_CONTEXT_VULKAN` cores alongside software-rendered cores.
+
 * **Libretro Shaders & Post-Processing:** Load single-pass `.glsl` and multi-pass `.glslp` shader presets, toggle CRT scanlines, and adjust live gamma and brightness across both 3D hardware and 2D software cores.
+
 * **Modern Dear ImGui Overlay:** Press `Esc` at any time to browse ROMs, swap cores, configure per-core input mappings, manage 10 save-state slots, and tweak live core options.
+
 * **Built-In Core Downloader:** Fetch and extract Libretro cores directly from the `Core -> Core Downloader...` menu.
-* **Quality-of-Life Tools:**
-  * Per-core battery-backed `.srm` SRAM persistence
-  * `lz4`-compressed save states and real-time rewind buffer (`Backspace`)
-  * Local box art, title screen, and snap previewing in the ROM browser
-  * Automatic USB/Bluetooth gamepad detection via SDL2 GameController mappings
+
+## Notes
+
+Feel free to post in Issues and/or contribute a PR
+
+NETPLAY is still a wip and will be released more than likely
+in a few months due to wild animals recently destroying the
+internet line running from my house to the junction box by the road...
+
+Thus, my testing of the NETPLAY has been interrupted.
+I can't test this on a 4gLTE tethered connection.
+There's just too much latency.
 
 ## Requirements
 
@@ -55,21 +74,6 @@ pip install .
 vyperdrive
 ```
 
-## Default Controls
-
-All keyboard and controller bindings can be customized per core under **Controls** in the `Esc` menu.
-
-| Action / Function | Default Keyboard | Default Controller |
-| :--- | :--- | :--- |
-| **Toggle Overlay Menu** | `Esc` | — |
-| **D-Pad** | `Arrow Keys` | `D-Pad` / `Left Stick` (2D cores) |
-| **RetroPad B / A / Y / X** | `X` / `C` / `Z` / `S` | `Cross` / `Circle` / `Square` / `Triangle` |
-| **RetroPad L / R** | `A` / `D` | `L1` / `R1` |
-| **RetroPad L2 / R2** | `Q` / `E` | `L2` / `R2` Triggers |
-| **RetroPad L3 / R3** | `1` / `2` | `L3` / `R3` |
-| **Select / Start** | `Right Shift` / `Enter` | `Share` / `Options` |
-| **Save / Load State** | `F5` / `F8` | — |
-| **Rewind / Fast-Forward** | `Backspace` (hold) / `Tab` (hold) | — |
 
 ## Local Box Art & Thumbnails
 
@@ -93,3 +97,17 @@ VyperDrive does not bundle or automatically download copyrighted artwork. To dis
 ## License
 
 This project is licensed under the **GNU General Public License v2.0 (GPL-2.0)** — see the [LICENSE](LICENSE) file for details.
+
+## Credits
+All those who have/are contributing to:
+
+* LibRetro/RetroArch
+* Python
+* NumPy
+* PySDL2
+* ImGui
+* lz4
+* uv
+* ipython
+* nuitka
+* pysocks
