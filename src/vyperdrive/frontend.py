@@ -15,8 +15,6 @@
 # 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 
 
-# TODO: Change this module's name to 'run_core'
-
 import ctypes
 import json
 import os
@@ -1822,8 +1820,8 @@ def run_core(
         if current_rom is not None and core is not None and core.game_loaded:
             core.save_sram(sram_path_for(current_rom))
 
-        if controller is not None:
-            sdl2.SDL_GameControllerClose(controller)
+        for ctrl in controllers.values():
+            sdl2.SDL_GameControllerClose(ctrl)
         if audio_dev > 0:
             sdl2.SDL_CloseAudioDevice(audio_dev)
 
@@ -2208,18 +2206,32 @@ def run_core(
         sdl2.SDL_UpdateTexture(
             texture, None, fg_rgba_base.ctypes.data_as(ctypes.c_void_p), tex_w * 4
         )
-    controller = None
+    controllers: dict[int, ctypes.c_void_p] = {}
+    inst_to_port: dict[int, int] = {}
+
+    def open_controller_for_slot(device_index: int) -> None:
+        if len(controllers) >= 2 or not sdl2.SDL_IsGameController(device_index):
+            return
+        ctrl = sdl2.SDL_GameControllerOpen(device_index)
+        if not ctrl:
+            return
+        joy = sdl2.SDL_GameControllerGetJoystick(ctrl)
+        inst_id = int(sdl2.SDL_JoystickInstanceID(joy))
+        if inst_id in inst_to_port:
+            sdl2.SDL_GameControllerClose(ctrl)
+            return
+        port = 0 if 0 not in controllers else 1
+        controllers[port] = ctrl
+        inst_to_port[inst_id] = port
+        name = sdl2.SDL_GameControllerName(ctrl).decode("utf-8", errors="replace")
+        print(f"Player {port + 1} Controller connected: {name}")
+
     for idx in range(sdl2.SDL_NumJoysticks()):
-        if sdl2.SDL_IsGameController(idx):
-            controller = sdl2.SDL_GameControllerOpen(idx)
-            if controller:
-                name = sdl2.SDL_GameControllerName(controller).decode("utf-8", errors="replace")
-                print(f"Controller connected: {name}")
-                break
+        open_controller_for_slot(idx)
 
     kb_bits = 0
-    pad_bits = 0
-    stick_bits = 0
+    pad_bits: dict[int, int] = {0: 0, 1: 0}
+    stick_bits: dict[int, int] = {0: 0, 1: 0}
     DEADZONE = 12000
 
     kb_rewind = False
@@ -2330,49 +2342,54 @@ def run_core(
                     elif sym == sdl2.SDLK_TAB:
                         fast_forward = False
 
-                elif event.type == sdl2.SDL_CONTROLLERDEVICEADDED and controller is None:
-                    controller = sdl2.SDL_GameControllerOpen(event.cdevice.which)
-                    if controller:
-                        name = sdl2.SDL_GameControllerName(controller).decode(
-                            "utf-8", errors="replace"
-                        )
-                        print(f"Controller connected: {name}")
+                elif event.type == sdl2.SDL_CONTROLLERDEVICEADDED:
+                    open_controller_for_slot(event.cdevice.which)
 
-                elif event.type == sdl2.SDL_CONTROLLERDEVICEREMOVED and controller is not None:
-                    inst_id = sdl2.SDL_JoystickInstanceID(
-                        sdl2.SDL_GameControllerGetJoystick(controller)
-                    )
-                    if event.cdevice.which == inst_id:
-                        sdl2.SDL_GameControllerClose(controller)
-                        controller = None
-                        pad_bits = 0
-                        stick_bits = 0
+                elif event.type == sdl2.SDL_CONTROLLERDEVICEREMOVED:
+                    inst_id = int(event.cdevice.which)
+                    port = inst_to_port.pop(inst_id, None)
+                    if port is not None:
+                        ctrl = controllers.pop(port, None)
+                        if ctrl is not None:
+                            sdl2.SDL_GameControllerClose(ctrl)
+                        pad_bits[port] = 0
+                        stick_bits[port] = 0
                         if core is not None:
                             for idx in (
                                 RETRO_DEVICE_INDEX_ANALOG_LEFT,
                                 RETRO_DEVICE_INDEX_ANALOG_RIGHT,
                             ):
                                 for ax in (RETRO_DEVICE_ID_ANALOG_X, RETRO_DEVICE_ID_ANALOG_Y):
-                                    core.set_analog(0, idx, ax, 0)
+                                    core.set_analog(port, idx, ax, 0)
                             core.set_analog(
-                                0, RETRO_DEVICE_INDEX_ANALOG_BUTTON, RETRO_DEVICE_ID_JOYPAD_L2, 0
+                                port, RETRO_DEVICE_INDEX_ANALOG_BUTTON, RETRO_DEVICE_ID_JOYPAD_L2, 0
                             )
                             core.set_analog(
-                                0, RETRO_DEVICE_INDEX_ANALOG_BUTTON, RETRO_DEVICE_ID_JOYPAD_R2, 0
+                                port, RETRO_DEVICE_INDEX_ANALOG_BUTTON, RETRO_DEVICE_ID_JOYPAD_R2, 0
                             )
-                        print("Controller disconnected")
+                        print(f"Player {port + 1} Controller disconnected")
 
                 elif event.type == sdl2.SDL_CONTROLLERBUTTONDOWN:
-                    btn = event.cbutton.button
-                    if btn in pad_btn_map:
-                        pad_bits |= 1 << pad_btn_map[btn]
+                    port = inst_to_port.get(int(event.cbutton.which))
+                    if port is not None:
+                        p_map = overlay.bindings_for_port(port).pad_btn_map
+                        btn = event.cbutton.button
+                        if btn in p_map:
+                            pad_bits[port] |= 1 << p_map[btn]
 
                 elif event.type == sdl2.SDL_CONTROLLERBUTTONUP:
-                    btn = event.cbutton.button
-                    if btn in pad_btn_map:
-                        pad_bits &= ~(1 << pad_btn_map[btn])
+                    port = inst_to_port.get(int(event.cbutton.which))
+                    if port is not None:
+                        p_map = overlay.bindings_for_port(port).pad_btn_map
+                        btn = event.cbutton.button
+                        if btn in p_map:
+                            pad_bits[port] &= ~(1 << p_map[btn])
 
                 elif event.type == sdl2.SDL_CONTROLLERAXISMOTION:
+                    port = inst_to_port.get(int(event.caxis.which))
+                    if port is None:
+                        continue
+                    p_map = overlay.bindings_for_port(port).pad_btn_map
                     axis = event.caxis.axis
                     val = int(event.caxis.value)
                     norm_val = 0 if abs(val) < DEADZONE else max(-32767, min(32767, val))
@@ -2384,44 +2401,44 @@ def run_core(
                         trig_val = max(0, min(32767, val))
                         pressed = trig_val > 8000
                         virt_btn = -100 if axis == sdl2.SDL_CONTROLLER_AXIS_TRIGGERLEFT else -101
-                        retro_id = pad_btn_map.get(
+                        retro_id = p_map.get(
                             virt_btn,
                             RETRO_DEVICE_ID_JOYPAD_L2
                             if axis == sdl2.SDL_CONTROLLER_AXIS_TRIGGERLEFT
                             else RETRO_DEVICE_ID_JOYPAD_R2,
                         )
                         if pressed:
-                            pad_bits |= 1 << retro_id
+                            pad_bits[port] |= 1 << retro_id
                         else:
-                            pad_bits &= ~(1 << retro_id)
+                            pad_bits[port] &= ~(1 << retro_id)
 
                         if core is not None:
-                            core.set_analog(0, RETRO_DEVICE_INDEX_ANALOG_BUTTON, retro_id, trig_val)
+                            core.set_analog(port, RETRO_DEVICE_INDEX_ANALOG_BUTTON, retro_id, trig_val)
 
                     if core is not None:
                         is_ds_core = "melonds" in core.core_name.lower()
                         r_val = scale_stylus_axis(val) if is_ds_core else norm_val
                         if axis == sdl2.SDL_CONTROLLER_AXIS_LEFTX:
                             core.set_analog(
-                                0,
+                                port,
                                 RETRO_DEVICE_INDEX_ANALOG_LEFT,
                                 RETRO_DEVICE_ID_ANALOG_X,
                                 norm_val,
                             )
                         elif axis == sdl2.SDL_CONTROLLER_AXIS_LEFTY:
                             core.set_analog(
-                                0,
+                                port,
                                 RETRO_DEVICE_INDEX_ANALOG_LEFT,
                                 RETRO_DEVICE_ID_ANALOG_Y,
                                 norm_val,
                             )
                         elif axis == sdl2.SDL_CONTROLLER_AXIS_RIGHTX:
                             core.set_analog(
-                                0, RETRO_DEVICE_INDEX_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_X, r_val
+                                port, RETRO_DEVICE_INDEX_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_X, r_val
                             )
                         elif axis == sdl2.SDL_CONTROLLER_AXIS_RIGHTY:
                             core.set_analog(
-                                0, RETRO_DEVICE_INDEX_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_Y, r_val
+                                port, RETRO_DEVICE_INDEX_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_Y, r_val
                             )
 
                     # Only mirror left stick to digital D-pad on 2D cores (keeps N64/3D analog sticks independent)
@@ -2451,17 +2468,17 @@ def run_core(
                             1 << RETRO_DEVICE_ID_JOYPAD_DOWN
                         )
                         if axis == sdl2.SDL_CONTROLLER_AXIS_LEFTX:
-                            stick_bits &= ~lr_mask
+                            stick_bits[port] &= ~lr_mask
                             if val < -DEADZONE:
-                                stick_bits |= 1 << RETRO_DEVICE_ID_JOYPAD_LEFT
+                                stick_bits[port] |= 1 << RETRO_DEVICE_ID_JOYPAD_LEFT
                             elif val > DEADZONE:
-                                stick_bits |= 1 << RETRO_DEVICE_ID_JOYPAD_RIGHT
+                                stick_bits[port] |= 1 << RETRO_DEVICE_ID_JOYPAD_RIGHT
                         elif axis == sdl2.SDL_CONTROLLER_AXIS_LEFTY:
-                            stick_bits &= ~ud_mask
+                            stick_bits[port] &= ~ud_mask
                             if val < -DEADZONE:
-                                stick_bits |= 1 << RETRO_DEVICE_ID_JOYPAD_UP
+                                stick_bits[port] |= 1 << RETRO_DEVICE_ID_JOYPAD_UP
                             elif val > DEADZONE:
-                                stick_bits |= 1 << RETRO_DEVICE_ID_JOYPAD_DOWN
+                                stick_bits[port] |= 1 << RETRO_DEVICE_ID_JOYPAD_DOWN
 
                 elif event.type == sdl2.SDL_MOUSEMOTION:
                     if core is not None and core.game_loaded and not overlay.paused:
@@ -2486,7 +2503,8 @@ def run_core(
                         elif btn == sdl2.SDL_BUTTON_MIDDLE:
                             core.set_mouse_button(0, RETRO_DEVICE_ID_MOUSE_MIDDLE, pressed)
 
-            p1_retro_bits = kb_bits | pad_bits | stick_bits
+            p1_retro_bits = kb_bits | pad_bits[0] | stick_bits[0]
+            p2_retro_bits = pad_bits[1] | stick_bits[1]
             is_idle = core is None or not core.game_loaded
             is_paused = overlay.paused or is_idle
             is_rewinding = kb_rewind and not is_paused
@@ -2500,9 +2518,7 @@ def run_core(
                             core.step_frame()
                 else:
                     apply_retro_bits(core, p1_retro_bits, port=0)
-
-                    # no need since nethost is disabled atm
-                    # apply_retro_bits(core, net_host.get_p2_input() or 0, port=1)
+                    apply_retro_bits(core, p2_retro_bits, port=1)
 
                     core.step_frame()
 
@@ -2806,8 +2822,8 @@ def run_core(
             sdl2.SDL_GL_MakeCurrent(window, gl_ctx)
 
         overlay.shutdown()
-        if controller is not None:
-            sdl2.SDL_GameControllerClose(controller)
+        for ctrl in controllers.values():
+            sdl2.SDL_GameControllerClose(ctrl)
         if audio_dev > 0:
             sdl2.SDL_CloseAudioDevice(audio_dev)
         sdl2.SDL_DestroyTexture(fire_tex)

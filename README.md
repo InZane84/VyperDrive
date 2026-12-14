@@ -26,15 +26,8 @@ Genesis_Plus_GX - SNES9x - SwanStaion - PCSX_ReArmed
 
 ## Notes
 
-Feel free to post in Issues and/or contribute a PR
-
-NETPLAY is still a wip and will be released more than likely
-in a few months due to wild animals recently destroying the
-internet line running from my house to the junction box by the road...
-
-Thus, my testing of the NETPLAY has been interrupted.
-I can't test this on a 4gLTE tethered connection.
-There's just too much latency.
+* Feel free to open an Issue or submit a PR.
+* Netplay (WIP): Delayed by a few months. Wild animals recently destroyed the internet line to my house, and a 4G LTE tether has too much latency to properly test it.
 
 ## Requirements
 

@@ -15,7 +15,6 @@
 # 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 
 
-"""Lightweight Dear ImGui overlay rendered via native SDL2 SDL_RenderGeometry (no OpenGL)."""
 
 from __future__ import annotations
 
@@ -694,8 +693,12 @@ class VyperOverlay:
         self.visible = True
         self.paused = False
         self.core_name: str = "default"
-        self.core_descriptors: dict[int, str] = {}
-        self.bindings = ControlBindings.load(self._bindings_path_for("default"))
+        self.active_port: int = 0  # 0 = Player 1, 1 = Player 2
+        self.core_descriptors: dict[tuple[int, int], str] = {}
+        self.bindings_by_port: dict[int, ControlBindings] = {
+            0: ControlBindings.load(self._bindings_path_for("default", 0)),
+            1: ControlBindings.load(self._bindings_path_for("default", 1)),
+        }
 
         self.net_host = net_host
         self._puid_copied_until: float = 0.0
@@ -759,9 +762,23 @@ class VyperOverlay:
         self.core_files: list[Path] = []
         self.refresh_core_list()
 
-    def _bindings_path_for(self, core_name: str) -> Path:
+    @property
+    def bindings(self) -> ControlBindings:
+        return self.bindings_by_port[self.active_port]
+
+    @bindings.setter
+    def bindings(self, value: ControlBindings) -> None:
+        self.bindings_by_port[self.active_port] = value
+
+    def bindings_for_port(self, port: int) -> ControlBindings:
+        return self.bindings_by_port.setdefault(
+            port, ControlBindings.load(self._bindings_path_for(self.core_name, port))
+        )
+
+    def _bindings_path_for(self, core_name: str, port: int = 0) -> Path:
         slug = "".join(c.lower() if c.isalnum() else "_" for c in core_name).strip("_") or "default"
-        return Path.home() / ".config" / "vyperdrive" / f"controls_{slug}.json"
+        suffix = "" if port == 0 else f"_p{port + 1}"
+        return Path.home() / ".config" / "vyperdrive" / f"controls_{slug}{suffix}.json"
 
     def _core_options_path_for(self, core_name: str) -> Path:
         slug = "".join(c.lower() if c.isalnum() else "_" for c in core_name).strip("_") or "default"
@@ -770,12 +787,11 @@ class VyperOverlay:
     def set_core_input_descriptors(
         self, core_name: str, descriptors: dict[tuple[int, int], str], port: int = 0
     ) -> None:
-        """Updates the Controls menu with the active core's button labels and loads its profile."""
+        """Updates the Controls menu with the active core's button labels and loads P1/P2 profiles."""
         self.core_name = core_name or "default"
-        self.core_descriptors = {
-            btn_id: label for (p, btn_id), label in descriptors.items() if p == port
-        }
-        self.bindings = ControlBindings.load(self._bindings_path_for(self.core_name))
+        self.core_descriptors = dict(descriptors)
+        self.bindings_by_port[0] = ControlBindings.load(self._bindings_path_for(self.core_name, 0))
+        self.bindings_by_port[1] = ControlBindings.load(self._bindings_path_for(self.core_name, 1))
         self.listening_for = None
 
     def set_valid_extensions(self, extensions: list[str] | set[str]) -> None:
@@ -810,22 +826,26 @@ class VyperOverlay:
             except Exception:
                 pass
 
-    def get_control_mapping_rows(self) -> list[tuple[int, str, str, str, str]]:
+    def get_control_mapping_rows(self, port: int | None = None) -> list[tuple[int, str, str, str, str]]:
         """Returns (retro_id, Core Action, RetroPad Name, Keyboard Label, Controller Label)."""
-        if self.core_descriptors:
-            ordered_ids = [r_id for r_id in DEFAULT_RETROPAD_ORDER if r_id in self.core_descriptors]
-            for r_id in sorted(self.core_descriptors):
+        p = self.active_port if port is None else port
+        port_descs = {btn_id: label for (pt, btn_id), label in self.core_descriptors.items() if pt == p}
+        target_bindings = self.bindings_for_port(p)
+
+        if port_descs:
+            ordered_ids = [r_id for r_id in DEFAULT_RETROPAD_ORDER if r_id in port_descs]
+            for r_id in sorted(port_descs):
                 if r_id not in ordered_ids:
                     ordered_ids.append(r_id)
-            items = [(r_id, self.core_descriptors[r_id]) for r_id in ordered_ids]
+            items = [(r_id, port_descs[r_id]) for r_id in ordered_ids]
         else:
             items = [(r_id, f"RetroPad {RETROPAD_NAMES[r_id]}") for r_id in DEFAULT_RETROPAD_ORDER]
 
         rows: list[tuple[int, str, str, str, str]] = []
         for retro_id, action_label in items:
             rp_name = RETROPAD_NAMES.get(retro_id, f"ID_{retro_id}")
-            key_txt = format_key_sym(self.bindings.key_for_retro.get(retro_id))
-            pad_txt = format_pad_btn(self.bindings.pad_for_retro.get(retro_id))
+            key_txt = format_key_sym(target_bindings.key_for_retro.get(retro_id))
+            pad_txt = format_pad_btn(target_bindings.pad_for_retro.get(retro_id))
             rows.append((retro_id, action_label, rp_name, key_txt, pad_txt))
         return rows
 
@@ -984,7 +1004,7 @@ class VyperOverlay:
                     self.bindings.pad_for_retro.pop(retro_id, None)
                 else:
                     self.bindings.key_for_retro.pop(retro_id, None)
-                self.bindings.save(self._bindings_path_for(self.core_name))
+                self.bindings.save(self._bindings_path_for(self.core_name, self.active_port))
                 self.listening_for = None
                 return True
 
@@ -1003,7 +1023,7 @@ class VyperOverlay:
                         if b == btn and r_id != retro_id:
                             del self.bindings.pad_for_retro[r_id]
                     self.bindings.pad_for_retro[retro_id] = btn
-                    self.bindings.save(self._bindings_path_for(self.core_name))
+                    self.bindings.save(self._bindings_path_for(self.core_name, self.active_port))
                     self.listening_for = None
                     return True
 
@@ -1013,7 +1033,7 @@ class VyperOverlay:
                     if k == sym and r_id != retro_id:
                         del self.bindings.key_for_retro[r_id]
                 self.bindings.key_for_retro[retro_id] = sym
-                self.bindings.save(self._bindings_path_for(self.core_name))
+                self.bindings.save(self._bindings_path_for(self.core_name, self.active_port))
                 self.listening_for = None
                 return True
 
@@ -1382,11 +1402,23 @@ class VyperOverlay:
 
             # --- Controls Dropdown ---
             if imgui.begin_menu("Controls"):
+                imgui.text("Player Port:")
+                imgui.same_line()
+                if imgui.radio_button("Port 1 (P1)", self.active_port == 0):
+                    self.active_port = 0
+                    self.listening_for = None
+                imgui.same_line()
+                if imgui.radio_button("Port 2 (P2)", self.active_port == 1):
+                    self.active_port = 1
+                    self.listening_for = None
+                imgui.separator()
+
                 rows = self.get_control_mapping_rows()
                 if self.listening_for is not None:
                     mode, target_retro_id = self.listening_for
                     btn_label = self.core_descriptors.get(
-                        target_retro_id, RETROPAD_NAMES.get(target_retro_id, str(target_retro_id))
+                        (self.active_port, target_retro_id),
+                        RETROPAD_NAMES.get(target_retro_id, str(target_retro_id)),
                     )
                     dev_label = "Controller button" if mode == "pad" else "Keyboard key"
                     imgui.text_colored(
@@ -1431,7 +1463,7 @@ class VyperOverlay:
                 imgui.separator()
                 if imgui.button("Reset to Defaults"):
                     self.bindings = ControlBindings()
-                    self.bindings.save(self._bindings_path_for(self.core_name))
+                    self.bindings.save(self._bindings_path_for(self.core_name, self.active_port))
                     self.listening_for = None
                 imgui.end_menu()
 
