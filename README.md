@@ -17,7 +17,7 @@ I haven't tested it on X11. It should work?
 
 ## Features
 
-* **Multi-System Libretro Support:** Run 2D and 3D Libretro cores across your favorite retro systems.
+* **Multi-System Libretro Support:** Run 2D and 3D Libretro cores.
 
 * **OpenGL & Vulkan Hardware Rendering:** Supports native `RETRO_HW_CONTEXT_OPENGL` and `RETRO_HW_CONTEXT_VULKAN` cores alongside software-rendered cores.
 
