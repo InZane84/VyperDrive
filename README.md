@@ -5,9 +5,9 @@
 This project is powered by LibRetro and the amazing people who work
 on emulators and their associated LibRetro cores!!!!
 
-**VyperDrive** is Libretro frontend written in Python, powered by SDL2, OpenGL, Vulkan, and Dear ImGui. Currently targetting Linux systems. Some shaders are bugged. Not all cores have been thoroughly tested. Windows(win86_64) support is in the works.
+**VyperDrive** is a Libretro frontend written in Python, powered by SDL2, OpenGL, Vulkan, and Dear ImGui. Currently targetting Linux systems. Some shaders are bugged. Not all cores have been thoroughly tested. Windows(win86_64) support is in the works.
 
-Cores which have had the most testing and well are:
+Cores which have had the most testing and run well are:
 
 Azahar - Flycast - PCEE2 - MelonDS - Mupen64Plus_Next
 Genesis_Plus_GX - SNES9x - SwanStaion - PCSX_ReArmed
@@ -29,7 +29,7 @@ I haven't tested it on X11. It should work?
 
 ## Notes
 
-* Feel free to open an Issue or submit a PR.
+* Found a bug or have an idea? Feel free to open an [Issue](https://github.com/InZane84/VyperDrive/issues)
 * Netplay (WIP): Delayed by a few months. Wild animals recently destroyed the internet line to my house, and a 4G LTE tether has too much latency to properly test it.
 
 ## Requirements
@@ -107,3 +107,11 @@ All those who have/are contributing to:
 * ipython
 * nuitka
 * pysocks
+
+
+---
+<br>
+
+100+ hours of work went into getting VyperDrive to it's current state. If you enjoy it and want to help fund continued development and upcoming server (for network/netplay features) costs, consider blessing me with some needed caffeine...
+
+<a href='https://ko-fi.com/F4S32CFJJN' target='_blank'><img height='36' style='border:0px;height:36px;' src='https://storage.ko-fi.com/cdn/kofi6.png?v=6' border='0' alt='Buy Me a Coffee at ko-fi.com' /></a>
