@@ -618,6 +618,7 @@ class VyperOverlay:
 
         default_core_dirs = [
             core_dir,
+            Path.home() / ".local" / "share" / "vyperdrive" / "cores",
             Path.home() / "emu" / "libretro_cores" / "RetroArch-Linux-x86_64" / "cores",
             Path.home() / "emu",
             # Path("/usr/lib/libretro"),
@@ -757,6 +758,7 @@ class VyperOverlay:
             self.set_hardware_context(hw)
 
         self.listening_for: tuple[str, int] | None = None
+        self.show_hidden_dirs: bool = False
         self.sub_dirs: list[Path] = []
         self.rom_files: list[Path] = []
         self.refresh_rom_list()
@@ -945,7 +947,7 @@ class VyperOverlay:
         self.rom_files = []
         if self.rom_dir.is_dir():
             for p in sorted(self.rom_dir.iterdir(), key=lambda x: x.name.lower()):
-                if p.name.startswith("."):
+                if not self.show_hidden_dirs and p.name.startswith("."):
                     continue
                 if p.is_dir():
                     self.sub_dirs.append(p)
@@ -957,7 +959,7 @@ class VyperOverlay:
         self.core_files = []
         if self.core_dir.is_dir():
             for p in sorted(self.core_dir.iterdir(), key=lambda x: x.name.lower()):
-                if p.name.startswith("."):
+                if not self.show_hidden_dirs and p.name.startswith("."):
                     continue
                 if p.is_dir():
                     self.core_sub_dirs.append(p)
@@ -970,7 +972,7 @@ class VyperOverlay:
         self._shader_dir_input = str(self.video.shader_dir)
         if self.video.shader_dir.is_dir():
             for p in sorted(self.video.shader_dir.iterdir(), key=lambda x: x.name.lower()):
-                if p.name.startswith("."):
+                if not self.show_hidden_dirs and p.name.startswith("."):
                     continue
                 if p.is_dir():
                     self.shader_sub_dirs.append(p)
@@ -1130,7 +1132,19 @@ class VyperOverlay:
                             self.core_dir = sys_cores
                             self.refresh_core_list()
                     imgui.same_line()
+                    if imgui.button("VyperDrive##CoreVD"):
+                        vd_cores = Path.home() / ".local" / "share" / "vyperdrive" / "cores"
+                        vd_cores.mkdir(parents=True, exist_ok=True)
+                        self.core_dir = vd_cores
+                        self.refresh_core_list()
+                    imgui.same_line()
                     if imgui.button("Refresh##CoreRefresh"):
+                        self.refresh_core_list()
+                    imgui.same_line()
+                    changed_h, self.show_hidden_dirs = imgui.checkbox(
+                        "Hidden##CoreHidden", self.show_hidden_dirs
+                    )
+                    if changed_h:
                         self.refresh_core_list()
 
                     imgui.text_disabled(f"Folder: {self.core_dir}")
@@ -1272,6 +1286,12 @@ class VyperOverlay:
                     self.refresh_rom_list()
                 imgui.same_line()
                 if imgui.button("Refresh"):
+                    self.refresh_rom_list()
+                imgui.same_line()
+                changed_rh, self.show_hidden_dirs = imgui.checkbox(
+                    "Hidden##RomHidden", self.show_hidden_dirs
+                )
+                if changed_rh:
                     self.refresh_rom_list()
 
                 imgui.text_disabled(f"Folder: {self.rom_dir}")
@@ -1499,6 +1519,12 @@ class VyperOverlay:
                         self.refresh_shader_list()
                     imgui.same_line()
                     if imgui.button("Refresh##ShaderRefresh"):
+                        self.refresh_shader_list()
+                    imgui.same_line()
+                    changed_sh, self.show_hidden_dirs = imgui.checkbox(
+                        "Hidden##ShaderHidden", self.show_hidden_dirs
+                    )
+                    if changed_sh:
                         self.refresh_shader_list()
 
                     # Editable directory input so any folder path can be entered
