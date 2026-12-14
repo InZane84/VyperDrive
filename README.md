@@ -62,7 +62,7 @@ I haven't tested it on X11. It should work?
 ### Using `pip`
 
 ```bash
-git clone https://github.com](https://github.com/InZane84/VyperDrive.git
+git clone https://github.com/InZane84/VyperDrive.git
 cd vyperdrive
 python -m venv .venv
 source .venv/bin/activate
