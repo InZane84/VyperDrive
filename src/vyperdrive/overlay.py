@@ -613,21 +613,13 @@ class VyperOverlay:
         on_toggle_fullscreen: Callable[[], None] | None = None,
     ) -> None:
         self.ui = SDL2ImGuiRenderer(window, renderer)
-        self.show_hidden_dirs: bool = False
+        self.show_hidden_dirs: bool = True
         self.on_toggle_fullscreen = on_toggle_fullscreen
         self.rom_dir = rom_dir
 
-        default_core_dirs = [
-            core_dir,
-            Path.home() / ".local" / "share" / "vyperdrive" / "cores",
-            Path.home() / "emu" / "libretro_cores" / "RetroArch-Linux-x86_64" / "cores",
-            Path.home() / "emu",
-            # Path("/usr/lib/libretro"),
-            Path.cwd(),
-        ]
-        self.core_dir = next(
-            (d for d in default_core_dirs if d is not None and d.is_dir()), Path.cwd()
-        )
+        vd_cores = Path.home() / ".local" / "share" / "vyperdrive" / "cores"
+        vd_cores.mkdir(parents=True, exist_ok=True)
+        self.core_dir = core_dir if (core_dir is not None and core_dir.is_dir()) else vd_cores
         self.on_load_core = on_load_core
 
         self.start_dir = Path.cwd()
