@@ -107,9 +107,8 @@ All those who have/are contributing to:
 * ipython
 * nuitka
 * pysocks
-
-
 ---
+* Google's Gemini assisted with the development of VyperDrive
 <br>
 
 100+ hours of work went into getting VyperDrive to it's current state. If you enjoy it and want to help fund continued development and upcoming server (for network/netplay features) costs, consider blessing me with some needed caffeine...
