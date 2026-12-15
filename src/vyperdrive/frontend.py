@@ -1656,6 +1656,8 @@ def run_core(
     fps = 59.92274
     sample_rate = 44100
 
+    os.environ.setdefault("RADV_PERFTEST", "gpl")
+
     if sdl2.SDL_Init(sdl2.SDL_INIT_VIDEO | sdl2.SDL_INIT_AUDIO | sdl2.SDL_INIT_GAMECONTROLLER) != 0:
         raise RuntimeError(f"SDL_Init failed: {sdl2.SDL_GetError().decode()}")
 
@@ -1862,6 +1864,11 @@ def run_core(
 
         if core.game_loaded and (core.hw_render_enabled or is_fragile_core(core_path)):
             cleanup_and_respawn(next_rom=target_rom, next_core=core_path)
+
+        if "xemu" in f"{core.core_name} {core_path or ''}".lower():
+            for opt_k, opt_v in core.core_options.items():
+                if "shader_cache" in opt_k.lower() and opt_v.lower() in ("disabled", "false", "off"):
+                    core.set_core_option(opt_k, "enabled")
 
         saved_opt_path = overlay._core_options_path_for(core.core_name)
         if saved_opt_path.exists():
@@ -2678,12 +2685,16 @@ def run_core(
                 sdl2.SDL_GL_MakeCurrent(window, core_gl_ctx)
                 win_w, win_h = ctypes.c_int(0), ctypes.c_int(0)
                 sdl2.SDL_GetWindowSize(window, ctypes.byref(win_w), ctypes.byref(win_h))
-                is_xemu = "xemu" in f"{core.core_name} {core_path or ''}".lower()
-                eff_bottom_left = (not core.hw_bottom_left_origin) if is_xemu else core.hw_bottom_left_origin
+                is_xemu = any(k in f"{core.core_name} {core_path or ''}".lower() for k in ("xemu", "xbox"))
+                eff_bottom_left = True if (is_xemu and core.vk_context is not None) else core.hw_bottom_left_origin
                 if core.vk_context is not None:
                     ext_tex = core.vk_context.submit_and_blit_to_gl_tex(
                         core.frame_width, core.frame_height
                     )
+                    if ext_tex:
+                        self_last_vk_tex = ext_tex
+                    else:
+                        ext_tex = locals().get("self_last_vk_tex", 0)
                     gl_fbo.blit_external_texture(
                         ext_tex,
                         core.frame_width,
@@ -2784,6 +2795,7 @@ def run_core(
             is_ps2 = core is not None and any(
                 k in core.core_name.lower() for k in ("pcee", "pcsx2", "lrps2")
             )
+            is_xbox = core is not None and "xemu" in f"{core.core_name} {core_path or ''}".lower()
 
             if audio_dev > 0:
                 if is_paused or is_rewinding or fast_forward:
@@ -2835,6 +2847,7 @@ def run_core(
         if current_rom is not None and core is not None and core.game_loaded:
             core.save_sram(sram_path_for(current_rom))
 
+        is_xemu = core is not None and "xemu" in f"{core.core_name} {core_path or ''}".lower()
         vk_ctx_to_destroy = core.vk_context if core is not None else None
         if core is not None and core.hw_render_enabled and core_gl_ctx:
             sdl2.SDL_GL_MakeCurrent(window, core_gl_ctx)
@@ -2856,8 +2869,17 @@ def run_core(
             sdl2.SDL_GL_MakeCurrent(window, gl_ctx)
         sdl2.SDL_DestroyRenderer(renderer)
         used_vulkan = core is not None and core.hw_context_type == RETRO_HW_CONTEXT_VULKAN
+        if is_xemu:
+            sdl2.SDL_DestroyWindow(window)
+            sys.stdout.flush()
+            sys.stderr.flush()
+            os._exit(0)
         if core is not None:
+            if core_gl_ctx:
+                sdl2.SDL_GL_MakeCurrent(window, core_gl_ctx)
             core.close()
+            if core_gl_ctx:
+                sdl2.SDL_GL_MakeCurrent(window, gl_ctx)
         if vk_ctx_to_destroy is not None:
             if core_gl_ctx:
                 sdl2.SDL_GL_MakeCurrent(window, core_gl_ctx)
