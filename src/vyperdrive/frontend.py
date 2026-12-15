@@ -1825,16 +1825,14 @@ def run_core(
         next_core: Path | str | None = None,
     ) -> None:
         """Flushes SRAM and releases audio before replacing the process via os.execv."""
-        if current_rom is not None and core is not None and core.game_loaded:
+        is_xemu = core is not None and "xemu" in f"{core.core_name} {core_path or ''}".lower()
+        if current_rom is not None and core is not None and core.game_loaded and not is_xemu:
             core.save_sram(sram_path_for(current_rom))
 
         for ctrl in controllers.values():
             sdl2.SDL_GameControllerClose(ctrl)
-        if audio_dev > 0:
+        if audio_dev > 0 and not is_xemu:
             sdl2.SDL_CloseAudioDevice(audio_dev)
-
-        sys.stdout.flush()
-        sys.stderr.flush()
 
         if getattr(sys, "frozen", False) or "__compiled__" in globals():
             cmd = [sys.argv[0]]
@@ -1844,10 +1842,16 @@ def run_core(
             cmd.extend(["--rom", str(next_rom)])
         if next_core is not None:
             cmd.extend(["--core", str(next_core)])
-        if core is not None and "xemu" in f"{core.core_name} {core_path or ''}".lower():
+        if is_xemu:
             import subprocess
-            subprocess.Popen(cmd)
-            os._exit(0)
+            print(f"[POWER OFF] Terminating xemu process (PID {os.getpid()}) and respawning clean frontend...", flush=True)
+            sdl2.SDL_DestroyWindow(window)
+            sys.stdout.flush()
+            sys.stderr.flush()
+            child = subprocess.Popen(cmd)
+            os._exit(child.wait())
+        sys.stdout.flush()
+        sys.stderr.flush()
         os.execv(cmd[0], cmd)
 
     def boot_rom(target_rom: Path) -> None:
