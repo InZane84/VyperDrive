@@ -159,6 +159,7 @@ class VideoSettings:
     linear_filter: bool = False
     gamma: float = 1.0
     brightness: float = 0.0
+    radv_gpl: bool = False
 
     shader_dir: Path = field(
         default_factory=lambda: (
@@ -177,6 +178,7 @@ class VideoSettings:
             "linear_filter": self.linear_filter,
             "gamma": self.gamma,
             "brightness": self.brightness,
+            "radv_gpl": self.radv_gpl,
             "shader_dir": str(self.shader_dir),
             "shader_path": str(self.shader_path) if self.shader_path else None,
         }
@@ -194,6 +196,7 @@ class VideoSettings:
             cfg.linear_filter = bool(data.get("linear_filter", cfg.linear_filter))
             cfg.gamma = float(data.get("gamma", cfg.gamma))
             cfg.brightness = float(data.get("brightness", cfg.brightness))
+            cfg.radv_gpl = bool(data.get("radv_gpl", cfg.radv_gpl))
             if data.get("shader_dir"):
                 p = Path(data["shader_dir"]).expanduser()
                 if p.is_dir():
@@ -1619,6 +1622,17 @@ class VyperOverlay:
                 if imgui.button("Reset Gamma/Brightness"):
                     self.video.gamma = 1.0
                     self.video.brightness = 0.0
+                    self.video.save()
+                imgui.separator()
+                changed, self.video.radv_gpl = imgui.menu_item(
+                    "AMD GPU: Fast Vulkan Shader Link (RADV GPL)", "", self.video.radv_gpl, True
+                )
+                if imgui.is_item_hovered():
+                    imgui.set_tooltip(
+                        "AMD GPUs only (Mesa RADV driver). Sets RADV_PERFTEST=gpl\n"
+                        "to reduce Vulkan shader compilation stutter (requires restart)."
+                    )
+                if changed:
                     self.video.save()
                 imgui.end_menu()
 

@@ -1656,7 +1656,12 @@ def run_core(
     fps = 59.92274
     sample_rate = 44100
 
-    os.environ.setdefault("RADV_PERFTEST", "gpl")
+    try:
+        _vcfg_path = Path.home() / ".config" / "vyperdrive" / "video.json"
+        if _vcfg_path.exists() and json.loads(_vcfg_path.read_text()).get("radv_gpl", False):
+            os.environ.setdefault("RADV_PERFTEST", "gpl")
+    except Exception:
+        pass
 
     if sdl2.SDL_Init(sdl2.SDL_INIT_VIDEO | sdl2.SDL_INIT_AUDIO | sdl2.SDL_INIT_GAMECONTROLLER) != 0:
         raise RuntimeError(f"SDL_Init failed: {sdl2.SDL_GetError().decode()}")
@@ -1806,6 +1811,7 @@ def run_core(
         "pcsx_rearmed_libretro",
         "ppsspp",
         "swanstation",
+        "xemu",
     )
 
     def is_fragile_core(path_or_name: str | None) -> bool:
@@ -1838,6 +1844,10 @@ def run_core(
             cmd.extend(["--rom", str(next_rom)])
         if next_core is not None:
             cmd.extend(["--core", str(next_core)])
+        if core is not None and "xemu" in f"{core.core_name} {core_path or ''}".lower():
+            import subprocess
+            subprocess.Popen(cmd)
+            os._exit(0)
         os.execv(cmd[0], cmd)
 
     def boot_rom(target_rom: Path) -> None:
@@ -2822,6 +2832,10 @@ def run_core(
                             sdl2.SDL_GetQueuedAudioSize(audio_dev) > target_bytes
                             and (time.perf_counter() - wait_start) < 0.016
                         ):
+                            time.sleep(0.0005)
+                    elif is_xbox:
+                        xbox_max_bytes = int(max_queued_bytes * 0.30)
+                        while sdl2.SDL_GetQueuedAudioSize(audio_dev) > xbox_max_bytes:
                             time.sleep(0.0005)
                     else:
                         while sdl2.SDL_GetQueuedAudioSize(audio_dev) > max_queued_bytes:
