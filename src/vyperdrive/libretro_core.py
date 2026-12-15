@@ -370,7 +370,8 @@ class LibretroCore:
         # self._var_val_bufs: dict[str, bytes] = {}
 
         base_data_dir = Path.home() / ".local" / "share" / "vyperdrive"
-        resolved_sys = Path(system_dir) if system_dir is not None else (base_data_dir / "system")
+        env_sys = os.environ.get("VYPERDRIVE_SYSTEM_DIR")
+        resolved_sys = Path(env_sys) if env_sys else (Path(system_dir) if system_dir is not None else (base_data_dir / "system"))
         resolved_save = Path(save_dir) if save_dir is not None else (base_data_dir / "saves")
 
         self.core_path = str(Path(core_path).resolve())
