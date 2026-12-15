@@ -2489,6 +2489,7 @@ def run_core(
                             "citra",
                             "melonds",
                             "pcee",
+                            "xemu",
                         )
                     )
                     if not is_3d_core:
