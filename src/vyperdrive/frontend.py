@@ -56,7 +56,7 @@ from .libretro_core import (
     RETRO_PIXEL_FORMAT_XRGB8888,
     LibretroCore,
 )
-from .overlay import VyperOverlay
+from .overlay import NetworkSettings, VyperOverlay
 from .vulkan_hw import VulkanHWContext
 
 DEFAULT_WINDOW_WIDTH = 1500
@@ -1631,11 +1631,98 @@ def find_splash_image() -> Path | None:
     return None
 
 
+def _resolve_host_port(addr: str) -> str:
+    """Resolves hostname:port to ipv4:port (using system DNS or curl DoH over ALL_PROXY)."""
+    import ipaddress
+    import json
+    import socket
+    import subprocess
+
+    s = addr.strip()
+    if ":" not in s:
+        return s
+    host, port = s.rsplit(":", 1)
+    if not host:
+        return s
+    try:
+        ipaddress.ip_address(host)
+        return s
+    except ValueError:
+        pass
+
+    # 1. Try system DNS first
+    try:
+        ip = socket.gethostbyname(host)
+        print(f"[NET] Resolved {host} -> {ip}")
+        return f"{ip}:{port}"
+    except Exception:
+        pass
+
+    # 2. Fallback: curl DoH (automatically honors ALL_PROXY=socks5h://...)
+    import urllib.parse
+    qs = urllib.parse.urlencode({"name": host, "type": "A"})
+    for doh_host in ("1.1.1.1", "8.8.8.8"):
+        doh_url = f"https://{doh_host}/dns-query?{qs}"
+        try:
+            out = subprocess.check_output(
+                ["curl", "-fsSL", "--max-time", "4", "-H", "Accept: application/dns-json", doh_url],
+                stderr=subprocess.DEVNULL,
+            )
+            payload = json.loads(out.decode("utf-8"))
+            for ans in payload.get("Answer", []):
+                if ans.get("type") == 1 and ans.get("data"):
+                    ip = ans["data"].strip()
+                    print(f"[NET] Resolved {host} -> {ip} (via DoH)")
+                    return f"{ip}:{port}"
+        except Exception:
+            pass
+
+    print(f"[NET] Warning: could not resolve {host}")
+    return s
+
+
+def apply_network_env(net_cfg: NetworkSettings, force: bool = False) -> None:
+    """Applies saved XEMU_NET_* and VYPERDRIVE_SYSTEM_DIR settings to os.environ."""
+    mapping = {
+        "XEMU_NET_UDP_LOCAL": _resolve_host_port(net_cfg.udp_local),
+        "XEMU_NET_UDP_REMOTE": _resolve_host_port(net_cfg.udp_remote),
+        "XEMU_NET_PCAP_IFACE": net_cfg.pcap_iface.strip(),
+        "VYPERDRIVE_SYSTEM_DIR": net_cfg.system_dir_override.strip(),
+    }
+    for key, val in mapping.items():
+        if not val:
+            continue
+        if force or key not in os.environ:
+            os.environ[key] = val
+
+
+def prepare_p2_system_dir() -> Path:
+    """Clones base system dir to system_p2 and randomizes xbox_eeprom.bin MAC to avoid System Link collisions."""
+    import shutil
+
+    base_sys = Path.home() / ".local" / "share" / "vyperdrive" / "system"
+    p2_sys = Path.home() / ".local" / "share" / "vyperdrive" / "system_p2"
+    p2_sys.mkdir(parents=True, exist_ok=True)
+    if base_sys.is_dir():
+        for item in base_sys.iterdir():
+            dst = p2_sys / item.name
+            if item.is_file() and not dst.exists():
+                shutil.copy2(item, dst)
+    eeprom = p2_sys / "xbox_eeprom.bin"
+    if eeprom.is_file() and eeprom.stat().st_size >= 0x46:
+        data = bytearray(eeprom.read_bytes())
+        rand_mac = os.urandom(3)
+        data[0x40:0x46] = bytes([0x00, 0x50, 0xF2, rand_mac[0], rand_mac[1], rand_mac[2]])
+        eeprom.write_bytes(data)
+    return p2_sys
+
+
 def run_core(
     rom_path: str | None = None,
     core_path: str | None = None,
 ) -> None:
 
+    apply_network_env(NetworkSettings.load(), force=False)
     current_rom: Path | None = Path(rom_path).expanduser().resolve() if rom_path else None
     default_rom_dir = current_rom.parent if current_rom is not None else Path.cwd()
 
@@ -1880,6 +1967,7 @@ def run_core(
             cleanup_and_respawn(next_rom=target_rom, next_core=core_path)
 
         if "xemu" in f"{core.core_name} {core_path or ''}".lower():
+            apply_network_env(overlay.net_settings, force=True)
             for opt_k, opt_v in core.core_options.items():
                 if "shader_cache" in opt_k.lower() and opt_v.lower() in ("disabled", "false", "off"):
                     core.set_core_option(opt_k, "enabled")
@@ -2113,6 +2201,28 @@ def run_core(
             rewind_buffer.clear()
             print(f"[STATE] Loaded <- {state_path.name}")
 
+    def handle_launch_p2_instance() -> str:
+        import subprocess
+
+        try:
+            p2_sys = prepare_p2_system_dir()
+            env = os.environ.copy()
+            env["VYPERDRIVE_SYSTEM_DIR"] = str(p2_sys)
+            env["XEMU_NET_UDP_LOCAL"] = "127.0.0.1:9998"
+            env["XEMU_NET_UDP_REMOTE"] = "127.0.0.1:9999"
+            if getattr(sys, "frozen", False) or "__compiled__" in globals():
+                cmd = [sys.argv[0]]
+            else:
+                cmd = [sys.executable, "-m", "vyperdrive.frontend"]
+            if current_rom is not None:
+                cmd.extend(["--rom", str(current_rom)])
+            if core_path is not None:
+                cmd.extend(["--core", str(core_path)])
+            subprocess.Popen(cmd, env=env)
+            return f"Launched P2 instance (sys={p2_sys.name}, 9998 <-> 9999)"
+        except Exception as exc:
+            return f"Failed to launch P2: {exc}"
+
     def handle_shader_changed(shader_path: Path | None) -> None:
         sdl2.SDL_GL_MakeCurrent(window, core_gl_ctx)
         try:
@@ -2140,6 +2250,7 @@ def run_core(
             core.set_core_option(k, v) if core is not None else None
         ),
         on_shader_changed=handle_shader_changed,
+        on_launch_p2_instance=handle_launch_p2_instance,
         # net_host=net_host,
     )
     if core is not None:

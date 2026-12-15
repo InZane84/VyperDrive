@@ -211,6 +211,43 @@ class VideoSettings:
 
 
 @dataclass
+class NetworkSettings:
+    """Persistent Xbox System Link (UDP / Bridged) and system directory settings."""
+
+    CONFIG_PATH = Path.home() / ".config" / "vyperdrive" / "network.json"
+
+    udp_local: str = "0.0.0.0:9999"
+    udp_remote: str = "127.0.0.1:1337"
+    pcap_iface: str = "eth0"
+    system_dir_override: str = ""
+
+    def save(self) -> None:
+        self.CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "udp_local": self.udp_local,
+            "udp_remote": self.udp_remote,
+            "pcap_iface": self.pcap_iface,
+            "system_dir_override": self.system_dir_override,
+        }
+        self.CONFIG_PATH.write_text(json.dumps(payload, indent=2))
+
+    @classmethod
+    def load(cls) -> NetworkSettings:
+        cfg = cls()
+        if not cfg.CONFIG_PATH.exists():
+            return cfg
+        try:
+            data = json.loads(cfg.CONFIG_PATH.read_text())
+            cfg.udp_local = str(data.get("udp_local", cfg.udp_local))
+            cfg.udp_remote = str(data.get("udp_remote", cfg.udp_remote))
+            cfg.pcap_iface = str(data.get("pcap_iface", cfg.pcap_iface))
+            cfg.system_dir_override = str(data.get("system_dir_override", cfg.system_dir_override))
+        except Exception:
+            pass
+        return cfg
+
+
+@dataclass
 class CoreSettings:
     """Live Genesis Plus GX libretro core options persisted to disk."""
 
@@ -614,6 +651,7 @@ class VyperOverlay:
         on_load_core: Callable[[Path], None] | None = None,
         on_shader_changed: Callable[[Path | None], None] | None = None,
         on_toggle_fullscreen: Callable[[], None] | None = None,
+        on_launch_p2_instance: Callable[[], str] | None = None,
     ) -> None:
         self.ui = SDL2ImGuiRenderer(window, renderer)
         self.show_hidden_dirs: bool = True
@@ -700,6 +738,9 @@ class VyperOverlay:
         }
 
         self.net_host = net_host
+        self.on_launch_p2_instance = on_launch_p2_instance
+        self.net_settings = NetworkSettings.load()
+        self._net_status_msg: str = ""
         self._puid_copied_until: float = 0.0
 
         self.video = VideoSettings.load()
@@ -1636,10 +1677,76 @@ class VyperOverlay:
                     self.video.save()
                 imgui.end_menu()
 
-            # --- Network (VyperSync EOS P2P) Dropdown ---
+            # --- Network (Xbox System Link & VyperSync EOS P2P) Dropdown ---
             if imgui.begin_menu("Network"):
+                imgui.text_colored((0.45, 0.92, 1.0, 1.0), "Xbox System Link (UDP Tunnel)")
+
+                imgui.set_next_item_width(210.0)
+                ch_loc, val_loc = imgui.input_text("Local Bind", self.net_settings.udp_local)
+                if ch_loc:
+                    self.net_settings.udp_local = val_loc
+                    self.net_settings.save()
+                if imgui.is_item_hovered():
+                    imgui.set_tooltip("Sets XEMU_NET_UDP_LOCAL (ip:port) before core boot.")
+
+                imgui.set_next_item_width(210.0)
+                ch_rem, val_rem = imgui.input_text("Remote Peer", self.net_settings.udp_remote)
+                if ch_rem:
+                    self.net_settings.udp_remote = val_rem
+                    self.net_settings.save()
+                if imgui.is_item_hovered():
+                    imgui.set_tooltip("Sets XEMU_NET_UDP_REMOTE (ip:port) before core boot.")
+
+                imgui.set_next_item_width(210.0)
+                ch_sys, val_sys = imgui.input_text_with_hint(
+                    "System Dir", "Default (~/.local/share/vyperdrive/system)", self.net_settings.system_dir_override
+                )
+                if ch_sys:
+                    self.net_settings.system_dir_override = val_sys
+                    self.net_settings.save()
+                if imgui.is_item_hovered():
+                    imgui.set_tooltip("Sets VYPERDRIVE_SYSTEM_DIR so multiple instances do not share xbox_hdd.qcow2 locks.")
+
+                if imgui.button("Preset: P1 (9999 -> 9998)"):
+                    self.net_settings.udp_local = "127.0.0.1:9999"
+                    self.net_settings.udp_remote = "127.0.0.1:9998"
+                    self.net_settings.save()
+                    self._net_status_msg = "Saved P1 local UDP preset (9999 -> 9998)"
+                imgui.same_line()
+                if imgui.button("Preset: P2 (9998 -> 9999)"):
+                    self.net_settings.udp_local = "127.0.0.1:9998"
+                    self.net_settings.udp_remote = "127.0.0.1:9999"
+                    self.net_settings.save()
+                    self._net_status_msg = "Saved P2 local UDP preset (9998 -> 9999)"
+
+                if imgui.button("Preset: xemu US-East Hub (9938)"):
+                    self.net_settings.udp_local = "0.0.0.0:9938"
+                    self.net_settings.udp_remote = "us-east-1.lan.xemu.app:9938"
+                    self.net_settings.save()
+                    self._net_status_msg = "Saved xemu US-East preset (auto-resolves IP on boot)"
+                imgui.same_line()
+                if imgui.button("Preset: XLink Kai (1337)"):
+                    self.net_settings.udp_local = "0.0.0.0:9999"
+                    self.net_settings.udp_remote = "127.0.0.1:1337"
+                    self.net_settings.save()
+                    self._net_status_msg = "Saved XLink Kai preset"
+
+                if self.on_launch_p2_instance is not None:
+                    if imgui.button("Launch 2nd Instance (Isolated P2 Link)"):
+                        self._net_status_msg = self.on_launch_p2_instance()
+                    if imgui.is_item_hovered():
+                        imgui.set_tooltip(
+                            "Clones BIOS/HDD into ~/.local/share/vyperdrive/system_p2 with a unique MAC address\n"
+                            "and spawns a second VyperDrive window bound to 127.0.0.1:9998 <-> 127.0.0.1:9999."
+                        )
+
+                if self._net_status_msg:
+                    imgui.text_colored((0.4, 0.95, 0.55, 1.0), self._net_status_msg)
+                imgui.text_disabled("Tip: Set Core -> xemu_network_backend = udp, then reboot ROM.")
+                imgui.separator()
+
                 if self.net_host is None:
-                    imgui.text_disabled("NetplayHost not attached.")
+                    imgui.text_disabled("VyperSync EOS P2P: NetplayHost not attached.")
                 else:
                     stats = self.net_host.stats
                     local_puid = stats.get("local_puid", "")
