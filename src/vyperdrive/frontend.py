@@ -1968,6 +1968,7 @@ def run_core(
 
         if "xemu" in f"{core.core_name} {core_path or ''}".lower():
             apply_network_env(overlay.net_settings, force=True)
+            overlay.resolved_udp_remote = os.environ.get("XEMU_NET_UDP_REMOTE", "")
             for opt_k, opt_v in core.core_options.items():
                 if "shader_cache" in opt_k.lower() and opt_v.lower() in ("disabled", "false", "off"):
                     core.set_core_option(opt_k, "enabled")
@@ -2253,6 +2254,7 @@ def run_core(
         on_launch_p2_instance=handle_launch_p2_instance,
         # net_host=net_host,
     )
+    overlay.resolved_udp_remote = os.environ.get("XEMU_NET_UDP_REMOTE", "")
     if core is not None:
         overlay.core_name = core.core_name
         overlay.set_valid_extensions(core.valid_extensions)

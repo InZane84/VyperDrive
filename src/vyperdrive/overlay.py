@@ -741,6 +741,7 @@ class VyperOverlay:
         self.on_launch_p2_instance = on_launch_p2_instance
         self.net_settings = NetworkSettings.load()
         self._net_status_msg: str = ""
+        self.resolved_udp_remote: str = ""
         self._puid_copied_until: float = 0.0
 
         self.video = VideoSettings.load()
@@ -917,6 +918,33 @@ class VyperOverlay:
                 else "No CORE loaded"
             )
             imgui.text(f"  {core_label}")
+
+            net_backend = self.dynamic_core_options.get("xemu_network_backend", "").lower()
+            if net_backend == "udp" and self.net_settings.udp_remote.strip():
+                raw_remote = self.net_settings.udp_remote.strip()
+                resolved_ip = (
+                    self.resolved_udp_remote.split(":", 1)[0]
+                    if ":" in self.resolved_udp_remote
+                    else ""
+                )
+                raw_host = raw_remote.split(":", 1)[0] if ":" in raw_remote else raw_remote
+                label = (
+                    f"{raw_remote} ({resolved_ip})"
+                    if (resolved_ip and resolved_ip != raw_host)
+                    else raw_remote
+                )
+                imgui.same_line()
+                imgui.text_colored(
+                    (0.45, 0.92, 1.0, 1.0),
+                    f"  |  Connected to: {label}",
+                )
+            elif net_backend == "bridged":
+                iface = self.net_settings.pcap_iface.strip() or "eth0"
+                imgui.same_line()
+                imgui.text_colored(
+                    (0.45, 0.92, 1.0, 1.0),
+                    f"  |  Connected to: bridged ({iface})",
+                )
 
             right_txt = f"Slot {self.state_slot} (.ss{self.state_slot})  |  {fps:.1f} FPS"
             text_w = imgui.calc_text_size(right_txt).x
