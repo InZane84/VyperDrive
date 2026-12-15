@@ -2678,6 +2678,8 @@ def run_core(
                 sdl2.SDL_GL_MakeCurrent(window, core_gl_ctx)
                 win_w, win_h = ctypes.c_int(0), ctypes.c_int(0)
                 sdl2.SDL_GetWindowSize(window, ctypes.byref(win_w), ctypes.byref(win_h))
+                is_xemu = "xemu" in f"{core.core_name} {core_path or ''}".lower()
+                eff_bottom_left = (not core.hw_bottom_left_origin) if is_xemu else core.hw_bottom_left_origin
                 if core.vk_context is not None:
                     ext_tex = core.vk_context.submit_and_blit_to_gl_tex(
                         core.frame_width, core.frame_height
@@ -2688,7 +2690,7 @@ def run_core(
                         core.frame_height,
                         win_w.value,
                         win_h.value,
-                        bottom_left=core.hw_bottom_left_origin,
+                        bottom_left=eff_bottom_left,
                         linear=overlay.video.linear_filter,
                         gamma=overlay.video.gamma,
                         brightness=overlay.video.brightness,
@@ -2699,7 +2701,7 @@ def run_core(
                         win_h.value,
                         core.frame_width,
                         core.frame_height,
-                        bottom_left=core.hw_bottom_left_origin,
+                        bottom_left=eff_bottom_left,
                         linear=overlay.video.linear_filter,
                         gamma=overlay.video.gamma,
                         brightness=overlay.video.brightness,
