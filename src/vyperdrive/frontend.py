@@ -1672,7 +1672,7 @@ def run_core(
     )
 
     window = sdl2.SDL_CreateWindow(
-        b"VyperDrive - version 0.5.1",
+        b"VyperDrive - version 0.5.2",
         sdl2.SDL_WINDOWPOS_CENTERED,
         sdl2.SDL_WINDOWPOS_CENTERED,
         DEFAULT_WINDOW_WIDTH,

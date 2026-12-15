@@ -1,7 +1,11 @@
 # VyperDrive
 
-![VyperDrive Idle Splash](images/idle_splash.png)
 
+<p align="center">
+  <img src="images/core_options_menu.png" width="32%" alt="Core Options Menu">
+  <img src="images/rom_selection_menu.png" width="32%" alt="ROM Selection Menu">
+  <img src="images/shaders_menu.png" width="32%" alt="Shaders Menu">
+</p>
 This project is powered by LibRetro and the amazing people who work
 on emulators and their associated LibRetro cores!!!!
 
