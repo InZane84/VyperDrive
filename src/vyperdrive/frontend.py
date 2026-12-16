@@ -1930,13 +1930,8 @@ def run_core(
         if next_core is not None:
             cmd.extend(["--core", str(next_core)])
         if is_xemu:
-            import subprocess
-            print(f"[POWER OFF] Terminating xemu process (PID {os.getpid()}) and respawning clean frontend...", flush=True)
+            print(f"[POWER OFF] Replacing xemu process (PID {os.getpid()}) via execv to release qcow2 lock...", flush=True)
             sdl2.SDL_DestroyWindow(window)
-            sys.stdout.flush()
-            sys.stderr.flush()
-            child = subprocess.Popen(cmd)
-            os._exit(child.wait())
         sys.stdout.flush()
         sys.stderr.flush()
         os.execv(cmd[0], cmd)
