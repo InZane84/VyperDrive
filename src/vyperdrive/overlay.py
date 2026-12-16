@@ -17,6 +17,7 @@
 
 
 from __future__ import annotations
+from .vxor_replay import VxorReplaySession
 
 import contextlib
 import ctypes
@@ -778,6 +779,10 @@ class VyperOverlay:
         self.show_mem_viewer: bool = False
         self.show_py_console: bool = False
         self.show_coop_script: bool = False
+        self.core = None
+        self.show_vxor_window: bool = False
+        self.vxor_session = VxorReplaySession(keyframe_interval=120)
+        self.vxor_path: str = "replays/session.vxor"
         self.script_engine = LiveScriptEngine()
         self._script_path_input: str = "scripts/enemy_possession.py"
         self._script_lang_idx: int = 0
@@ -1059,7 +1064,7 @@ class VyperOverlay:
 
     @property
     def _has_open_windows(self) -> bool:
-        return self.show_cpu_vdp or self.show_mem_viewer or self.show_py_console or self.show_coop_script
+        return self.show_cpu_vdp or self.show_mem_viewer or self.show_py_console or self.show_coop_script or self.show_vxor_window
 
     def handle_event(self, event: sdl2.SDL_Event) -> bool:
         """Intercepts Esc toggle and active button-remapping capture. Returns True if consumed."""
@@ -1158,6 +1163,8 @@ class VyperOverlay:
             self._render_python_console_window()
         if self.show_coop_script:
             self._render_coop_script_window()
+        if self.show_vxor_window:
+            self._render_vxor_window(self.core)
 
         self.ui.render()
 
@@ -1854,6 +1861,9 @@ class VyperOverlay:
                 _, self.show_coop_script = imgui.menu_item(
                     "Co-Op / Live Script Injector", "", self.show_coop_script, True
                 )
+                _, self.show_vxor_window = imgui.menu_item(
+                    "Time-Travel Replay (.vxor)", "", self.show_vxor_window, True
+                )
                 imgui.end_menu()
 
             # --- Right-aligned ROM Name & Live FPS ---
@@ -2364,3 +2374,62 @@ class VyperOverlay:
 
     def shutdown(self) -> None:
         self.ui.shutdown()
+
+
+    def _render_vxor_window(self, core) -> None:
+        imgui.set_next_window_size((460.0, 290.0), imgui.Cond_.first_use_ever)
+        expanded, self.show_vxor_window = imgui.begin("Time-Travel Replay (.vxor)", self.show_vxor_window)
+        if expanded:
+            s = self.vxor_session
+            if core is None:
+                imgui.text_colored((1.0, 0.75, 0.35, 1.0), "Boot a ROM to record or scrub .vxor replays.")
+            else:
+                if not s.recording:
+                    if imgui.button("Record .vxor"):
+                        s.start_recording()
+                else:
+                    if imgui.button("Stop Recording"):
+                        s.stop_recording()
+                imgui.same_line()
+                if imgui.button("Clear") and not s.recording:
+                    s.clear()
+                    s.scrubbing = False
+                imgui.same_line()
+                ch_kf, new_kf = imgui.input_int("KF Interval", s.keyframe_interval)
+                if ch_kf and not s.recording:
+                    s.keyframe_interval = max(10, min(600, new_kf))
+
+                total = len(s.frames)
+                imgui.separator()
+                if total > 0:
+                    ch_cur, new_cur = imgui.slider_int("Timeline Frame", s.cursor, 0, total - 1)
+                    if ch_cur:
+                        s.seek_preview(core, new_cur)
+                    if imgui.button("< -1f"):
+                        s.seek_preview(core, s.cursor - 1)
+                    imgui.same_line()
+                    if imgui.button("+1f >"):
+                        s.seek_preview(core, s.cursor + 1)
+                    imgui.same_line()
+                    if s.scrubbing and imgui.button("Take Over Live"):
+                        s.take_over_live(core)
+                else:
+                    imgui.text("No frames captured yet.")
+
+                imgui.separator()
+                avg_d = (s.delta_bytes / s.delta_count) if s.delta_count else 0.0
+                imgui.text(f"Size: {s.total_bytes / 1024:.1f} KB | Keyframes: {s.keyframe_count} | Avg XOR Delta: {avg_d:.0f} B/f")
+                _, self.vxor_path = imgui.input_text("File", self.vxor_path)
+                if imgui.button("Save .vxor") and total > 0:
+                    try:
+                        s.save_file(self.vxor_path)
+                    except Exception as exc:
+                        s.status_msg = f"Save err: {exc}"
+                imgui.same_line()
+                if imgui.button("Load .vxor") and not s.recording:
+                    try:
+                        s.load_file(self.vxor_path)
+                    except Exception as exc:
+                        s.status_msg = f"Load err: {exc}"
+                imgui.text_colored((0.55, 0.9, 0.65, 1.0), s.status_msg)
+        imgui.end()

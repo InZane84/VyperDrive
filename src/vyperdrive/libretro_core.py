@@ -978,6 +978,17 @@ class LibretroCore:
         arr_type = ctypes.c_uint8 * size
         return memoryview(arr_type.from_address(ptr))
 
+    def read_wram(self) -> bytes:
+        view = self.get_memory_view(RETRO_MEMORY_SYSTEM_RAM)
+        return bytes(view) if view is not None else b""
+
+    def write_wram(self, data: bytes) -> None:
+        view = self.get_memory_view(RETRO_MEMORY_SYSTEM_RAM)
+        if view is not None and data:
+            bview = view.cast("B")
+            n = min(len(bview), len(data))
+            bview[:n] = data[:n]
+
     def close(self) -> None:
         self.unload_rom()
         if getattr(self, "_initialized", False):

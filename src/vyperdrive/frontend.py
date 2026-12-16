@@ -1848,6 +1848,7 @@ def run_core(
     last_fps = 60.0
 
     def sync_overlay_hw() -> None:
+        overlay.core = core
         if core is None:
             overlay.set_hardware_context({"wram": None, "sram": None})
             return
@@ -2703,12 +2704,15 @@ def run_core(
             p2_retro_bits = pad_bits[1] | stick_bits[1]
             is_idle = core is None or not core.game_loaded
             is_paused = overlay.paused or is_idle
-            is_rewinding = kb_rewind and not is_paused
+            is_vxor_scrubbing = not is_paused and bool(getattr(overlay, "vxor_session", None) and overlay.vxor_session.scrubbing)
+            is_rewinding = kb_rewind and not is_paused and not is_vxor_scrubbing
 
             if not is_paused:
                 if core.hw_render_enabled:
                     sdl2.SDL_GL_MakeCurrent(window, core_gl_ctx)
-                if is_rewinding:
+                if is_vxor_scrubbing:
+                    pass
+                elif is_rewinding:
                     if rewind_buffer and frame % 2 == 0:
                         if core.deserialize_state(rewind_buffer.pop()):
                             core.step_frame()
@@ -2764,6 +2768,8 @@ def run_core(
                         snap = core.serialize_state(compress_level=1)
                         if snap:
                             rewind_buffer.append(snap)
+                    if getattr(overlay, "vxor_session", None) and overlay.vxor_session.recording:
+                        overlay.vxor_session.capture_frame(core)
                     # ===========================================================================
 
                 if core.hw_render_enabled:
@@ -2972,7 +2978,7 @@ def run_core(
             is_xbox = core is not None and "xemu" in f"{core.core_name} {core_path or ''}".lower()
 
             if audio_dev > 0:
-                if is_paused or is_rewinding or fast_forward:
+                if is_paused or is_rewinding or is_vxor_scrubbing or fast_forward:
                     sdl2.SDL_ClearQueuedAudio(audio_dev)
 
                     if core is not None:
@@ -3005,8 +3011,8 @@ def run_core(
                         while sdl2.SDL_GetQueuedAudioSize(audio_dev) > max_queued_bytes:
                             time.sleep(0.001)
 
-            if not fast_forward and (is_paused or is_rewinding or is_ps2):
-                target_fps = 60.0 if (is_paused or is_rewinding) else max(30.0, fps)
+            if not fast_forward and (is_paused or is_rewinding or is_vxor_scrubbing or is_ps2):
+                target_fps = 60.0 if (is_paused or is_rewinding or is_vxor_scrubbing) else max(30.0, fps)
                 target_dt = 1.0 / target_fps
                 elapsed = time.perf_counter() - frame_start
                 if elapsed < target_dt - 0.001:
