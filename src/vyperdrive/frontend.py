@@ -2980,6 +2980,10 @@ def run_core(
             is_xbox = core is not None and "xemu" in f"{core.core_name} {core_path or ''}".lower()
 
             if audio_dev > 0:
+                vxor_s = getattr(overlay, "vxor_session", None)
+                if getattr(vxor_s, "just_took_over", False):
+                    sdl2.SDL_ClearQueuedAudio(audio_dev)
+                    vxor_s.just_took_over = False
                 if is_paused or is_rewinding or is_vxor_scrubbing or fast_forward:
                     sdl2.SDL_ClearQueuedAudio(audio_dev)
 
@@ -3013,7 +3017,7 @@ def run_core(
                         while sdl2.SDL_GetQueuedAudioSize(audio_dev) > max_queued_bytes:
                             time.sleep(0.001)
 
-            if not fast_forward and (is_paused or is_rewinding or is_vxor_scrubbing or is_ps2):
+            if not fast_forward:
                 target_fps = 60.0 if (is_paused or is_rewinding or is_vxor_scrubbing) else max(30.0, fps)
                 target_dt = 1.0 / target_fps
                 elapsed = time.perf_counter() - frame_start

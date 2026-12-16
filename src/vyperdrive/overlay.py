@@ -2402,21 +2402,32 @@ class VyperOverlay:
                 total = len(s.frames)
                 imgui.separator()
                 if total > 0:
-                    ch_cur, new_cur = imgui.slider_int("Timeline Frame", s.cursor, 0, total - 1)
+                    slider_w = imgui.get_content_region_avail().x
+                    imgui.set_next_item_width(slider_w)
+                    ch_cur, new_cur = imgui.slider_int("##VxorTimeline", s.cursor, 0, total - 1, f"Frame %d / {total - 1}")
                     if ch_cur:
                         s.seek_preview(core, new_cur)
+                    play_label = "||" if s.playing_live else ">"
+                    sp = imgui.get_style().item_spacing.x
+                    pad_x = imgui.get_style().frame_padding.x * 2.0
+                    row_w = (
+                        imgui.calc_text_size("< -1f").x + pad_x
+                        + imgui.calc_text_size(play_label).x + pad_x
+                        + imgui.calc_text_size("+1f >").x + pad_x
+                        + sp * 2.0
+                    )
+                    imgui.set_cursor_pos_x(imgui.get_cursor_pos_x() + max(0.0, (slider_w - row_w) * 0.5))
                     if imgui.button("< -1f"):
                         s.seek_preview(core, s.cursor - 1)
                     imgui.same_line()
-                    if imgui.button("+1f >"):
-                        s.seek_preview(core, s.cursor + 1)
-                    imgui.same_line()
-                    play_label = "||" if s.playing_live else ">"
                     if imgui.button(play_label):
                         if s.playing_live:
                             s.pause_at_current()
                         else:
                             s.take_over_live(core)
+                    imgui.same_line()
+                    if imgui.button("+1f >"):
+                        s.seek_preview(core, s.cursor + 1)
                 else:
                     imgui.text("No frames captured yet.")
 
