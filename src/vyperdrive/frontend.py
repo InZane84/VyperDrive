@@ -1857,6 +1857,9 @@ def run_core(
                 "sram": core.get_memory_view(RETRO_MEMORY_SAVE_RAM),
             }
         )
+        wram_view = core.get_memory_view(RETRO_MEMORY_SYSTEM_RAM)
+        is_le = any(k in core.core_name.lower() for k in ("snes", "snes9x", "bsnes", "mgba", "gba", "nes", "fceumm", "mesen", "pcsx", "mednafen_psx"))
+        overlay.script_engine.bind_wram(wram_view, endian="<" if is_le else ">")
 
     def apply_logical_aspect(aspect: float, height: int) -> None:
         base_h = height // 2 if height > 240 else height
@@ -2710,9 +2713,12 @@ def run_core(
                         if core.deserialize_state(rewind_buffer.pop()):
                             core.step_frame()
                 else:
+                    overlay.script_engine.update_bits(p1_retro_bits, p2_retro_bits)
+                    eff_p2_bits = (p1_retro_bits & ~(1 << RETRO_DEVICE_ID_JOYPAD_START)) if overlay.script_engine.solo_route_p1_to_p2 else p2_retro_bits
                     apply_retro_bits(core, p1_retro_bits, port=0)
-                    apply_retro_bits(core, p2_retro_bits, port=1)
+                    apply_retro_bits(core, eff_p2_bits, port=1)
 
+                    overlay.script_engine.step_frame()
                     core.step_frame()
 
                     # Stream framebuffer + PCM audio to connected Guest Client

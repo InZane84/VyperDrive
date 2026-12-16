@@ -36,6 +36,7 @@ import sdl2
 from imgui_bundle import imgui
 
 from .artwork import ArtworkManager
+from .script_engine import LiveScriptEngine
 from .libretro_core import (
     RETRO_DEVICE_ID_JOYPAD_A,
     RETRO_DEVICE_ID_JOYPAD_B,
@@ -454,6 +455,10 @@ class SDL2ImGuiRenderer:
                 sdl2.SDLK_y: imgui.Key.y,
                 sdl2.SDLK_z: imgui.Key.z,
             }
+            mod = event.key.keysym.mod
+            io.add_key_event(imgui.Key.mod_ctrl, bool(mod & sdl2.KMOD_CTRL))
+            io.add_key_event(imgui.Key.mod_shift, bool(mod & sdl2.KMOD_SHIFT))
+            io.add_key_event(imgui.Key.mod_alt, bool(mod & sdl2.KMOD_ALT))
             if sym in key_lookup:
                 io.add_key_event(key_lookup[sym], down)
             return io.want_capture_keyboard
@@ -621,6 +626,7 @@ class SDL2ImGuiRenderer:
             tex.set_tex_id(0)
             tex.set_status(imgui.ImTextureStatus.want_create)
 
+
     def shutdown(self) -> None:
         for tex in self._textures.values():
             sdl2.SDL_DestroyTexture(tex)
@@ -771,6 +777,11 @@ class VyperOverlay:
         self.show_cpu_vdp: bool = False
         self.show_mem_viewer: bool = False
         self.show_py_console: bool = False
+        self.show_coop_script: bool = False
+        self.script_engine = LiveScriptEngine()
+        self._script_path_input: str = "scripts/enemy_possession.py"
+        self._script_lang_idx: int = 0
+        self._live_script_buf: str = "def on_frame():\n    p2 = get_input(2)\n    if p2.get('a'):\n        log('P2 pressed A @ frame', frame())\n"
 
         # Memory viewer state
         self._mem_region: int = 0
@@ -1048,7 +1059,7 @@ class VyperOverlay:
 
     @property
     def _has_open_windows(self) -> bool:
-        return self.show_cpu_vdp or self.show_mem_viewer or self.show_py_console
+        return self.show_cpu_vdp or self.show_mem_viewer or self.show_py_console or self.show_coop_script
 
     def handle_event(self, event: sdl2.SDL_Event) -> bool:
         """Intercepts Esc toggle and active button-remapping capture. Returns True if consumed."""
@@ -1145,6 +1156,8 @@ class VyperOverlay:
             self._render_memory_viewer_window()
         if self.show_py_console:
             self._render_python_console_window()
+        if self.show_coop_script:
+            self._render_coop_script_window()
 
         self.ui.render()
 
@@ -1838,6 +1851,9 @@ class VyperOverlay:
                 _, self.show_py_console = imgui.menu_item(
                     "Python Hardware Console", "", self.show_py_console, True
                 )
+                _, self.show_coop_script = imgui.menu_item(
+                    "Co-Op / Live Script Injector", "", self.show_coop_script, True
+                )
                 imgui.end_menu()
 
             # --- Right-aligned ROM Name & Live FPS ---
@@ -2286,6 +2302,64 @@ class VyperOverlay:
                 cmd = self._py_input
                 self._py_input = ""
                 self._exec_python_cmd(cmd)
+        imgui.end()
+
+    def _render_coop_script_window(self) -> None:
+        imgui.set_next_window_size((640.0, 460.0), imgui.Cond_.first_use_ever)
+        opened, self.show_coop_script = imgui.begin("Co-Op / Live Script Injector", self.show_coop_script)
+        if opened:
+            se = self.script_engine
+            wram_ok = se.wram is not None and se.wram.view is not None
+            imgui.text_colored((0.4, 0.95, 0.55, 1.0) if wram_ok else (1.0, 0.45, 0.45, 1.0), f"WRAM: {se.wram.size} bytes bound" if wram_ok else "WRAM: Not bound")
+            imgui.same_line()
+            _, se.solo_route_p1_to_p2 = imgui.checkbox("Solo Test: Route P1 -> P2", se.solo_route_p1_to_p2)
+            imgui.separator()
+            imgui.set_next_item_width(320.0)
+            _, self._script_path_input = imgui.input_text("##ScriptFilePath", self._script_path_input)
+            imgui.same_line()
+            if imgui.button("Load File"): se.load_script(self._script_path_input.strip())
+            imgui.same_line()
+            if imgui.button("Possess Preset"):
+                self._script_path_input = "scripts/enemy_possession.py"
+                se.load_script(self._script_path_input)
+            imgui.same_line()
+            if imgui.button("Unload"): se.unload_script()
+            if imgui.button("Next Enemy"):
+                fn = se.active_ns.get("next_candidate") or se.active_ns.get("cycle_slot")
+                if callable(fn): fn()
+            imgui.same_line()
+            if imgui.button("Auto-Scan"):
+                fn = se.active_ns.get("scan_moving")
+                if callable(fn): fn()
+            imgui.same_line()
+            if imgui.button("Freeze P1"):
+                fn = se.active_ns.get("toggle_freeze_p1")
+                if callable(fn): fn()
+            imgui.separator()
+            imgui.text("Live Script Injection (on_frame):")
+            imgui.same_line()
+            imgui.set_next_item_width(105.0)
+            _, self._script_lang_idx = imgui.combo("##ScriptLang", self._script_lang_idx, ["Python", "Lua"])
+            imgui.same_line()
+            if imgui.button("Paste"):
+                if sdl2.SDL_HasClipboardText():
+                    clip = sdl2.SDL_GetClipboardText()
+                    if clip:
+                        self._live_script_buf = clip.decode("utf-8", errors="replace")
+            imgui.same_line()
+            if imgui.button("Inject Live"):
+                se.script_path = ""
+                lang = "lua" if self._script_lang_idx == 1 else "python"
+                if se.inject_code(self._live_script_buf, lang=lang): se.log(f"[Live] Injected {lang} hook!")
+            _, self._live_script_buf = imgui.input_text_multiline("##LiveScriptEditor", self._live_script_buf, imgui.ImVec2(-1.0, 175.0))
+            if se.last_error: imgui.text_colored((1.0, 0.4, 0.4, 1.0), se.last_error)
+            imgui.separator()
+            if imgui.begin_child("CoopScriptLog", imgui.ImVec2(0.0, 0.0), True):
+                for line in se.logs[-80:]: imgui.text_unformatted(line)
+                if imgui.get_scroll_y() >= imgui.get_scroll_max_y() - 12.0 or getattr(self, "_coop_log_len", 0) != len(se.logs):
+                    imgui.set_scroll_here_y(1.0)
+                    self._coop_log_len = len(se.logs)
+            imgui.end_child()
         imgui.end()
 
     def shutdown(self) -> None:
