@@ -33,13 +33,15 @@ I haven't tested it on X11. It should work?
 
 ## Xbox System Link Multiplayer (xemu_libretro)
 
-      Play original Xbox System Link games locally, over LAN, or via external UDP hubs using the xemu libretro core:
+* Play original Xbox System Link games locally, over LAN, or via external UDP hubs using the xemu libretro core:
       
-      Enable UDP Tunneling: Open Core → Network Backend (xemu_network_backend) and set it to udp (UDP Tunnel).
+* Enable UDP Tunneling: Open Core → Network Backend (xemu_network_backend) and set it to udp (UDP Tunnel).
       
-      Configure Endpoints: Open Network in the top menu bar to set your Local Bind (bind_addr) and Remote Peer (remote_addr) addresses (or pick a built-in preset for local P1/P2, XLink Kai, or xemu public hubs). VyperDrive automatically writes these to system/xemu/net.cfg on boot.
-      
-      Single-PC Two-Player Testing: Click Network → Launch 2nd Instance (Isolated P2 Link) to automatically clone your Xbox BIOS/HDD into an isolated system_p2 directory with a randomized xbox_eeprom.bin MAC address and pre-configured local UDP ports (9998 ↔ 9999).
+* Configure Endpoints: Open Network in the top menu bar to set your Local Bind (bind_addr) and Remote Peer (remote_addr)   
+  addresses (or pick a built-in preset for local P1/P2, XLink Kai, or xemu public hubs). VyperDrive automatically writes these to system/xemu/net.cfg on boot.
+
+* Single-PC Two-Player Testing: Click Network → Launch 2nd Instance (Isolated P2 Link) to automatically clone your Xbox  
+  BIOS/HDD into an isolated system_p2 directory with a randomized xbox_eeprom.bin MAC address and pre-configured local UDP ports (9998 ↔ 9999).
 
 ## Notes
 
