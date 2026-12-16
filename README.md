@@ -9,7 +9,11 @@
 This project is powered by LibRetro and the amazing people who work
 on emulators and their associated LibRetro cores!!!!
 
-**VyperDrive** is a Libretro frontend written in Python, powered by SDL2, OpenGL, Vulkan, and Dear ImGui. Currently targetting Linux systems. Some shaders are bugged. Not all cores have been thoroughly tested. Windows(win86_64) support is in the works.
+
+**VyperDrive** is a Libretro frontend written in Python, powered by SDL2, OpenGL, Vulkan, and Dear ImGui.
+
+Currently targetting Linux systems. Some shaders are bugged. Not all cores have been thoroughly tested.
+Windows(win86_64) support is in the works.
 
 Cores which have had the most testing and run well are:
 
@@ -29,7 +33,7 @@ I haven't tested it on X11. It should work?
 
 * **Modern Dear ImGui Overlay:** Press `Esc` at any time to browse ROMs, swap cores, configure per-core input mappings, manage 10 save-state slots, and tweak live core options.
 
-### Xbox System Link Multiplayer (`xemu_libretro`)
+### Xbox System Link Multiplayer (xemu_libretro)
 
 Play original Xbox System Link games locally, over LAN, or via external UDP hubs using the `xemu` libretro core:
 
