@@ -920,7 +920,8 @@ class VyperOverlay:
             imgui.text(f"  {core_label}")
 
             net_backend = self.dynamic_core_options.get("xemu_network_backend", "").lower()
-            if net_backend == "udp" and self.net_settings.udp_remote.strip():
+            active_remote = self.resolved_udp_remote.strip() or self.net_settings.udp_remote.strip()
+            if net_backend == "udp" and active_remote:
                 raw_remote = self.net_settings.udp_remote.strip()
                 resolved_ip = (
                     self.resolved_udp_remote.split(":", 1)[0]
@@ -928,23 +929,18 @@ class VyperOverlay:
                     else ""
                 )
                 raw_host = raw_remote.split(":", 1)[0] if ":" in raw_remote else raw_remote
-                label = (
-                    f"{raw_remote} ({resolved_ip})"
-                    if (resolved_ip and resolved_ip != raw_host)
-                    else raw_remote
-                )
+                if self.resolved_udp_remote.strip() and self.resolved_udp_remote.strip() != raw_remote and resolved_ip == raw_host:
+                    label = self.resolved_udp_remote.strip()
+                elif resolved_ip and resolved_ip != raw_host:
+                    label = f"{raw_remote} ({resolved_ip})"
+                else:
+                    label = active_remote
                 imgui.same_line()
                 imgui.text_colored(
                     (0.45, 0.92, 1.0, 1.0),
                     f"  |  Connected to: {label}",
                 )
-            elif net_backend == "bridged":
-                iface = self.net_settings.pcap_iface.strip() or "eth0"
-                imgui.same_line()
-                imgui.text_colored(
-                    (0.45, 0.92, 1.0, 1.0),
-                    f"  |  Connected to: bridged ({iface})",
-                )
+
 
             right_txt = f"Slot {self.state_slot} (.ss{self.state_slot})  |  {fps:.1f} FPS"
             text_w = imgui.calc_text_size(right_txt).x
@@ -1715,7 +1711,7 @@ class VyperOverlay:
                     self.net_settings.udp_local = val_loc
                     self.net_settings.save()
                 if imgui.is_item_hovered():
-                    imgui.set_tooltip("Sets XEMU_NET_UDP_LOCAL (ip:port) before core boot.")
+                    imgui.set_tooltip("Writes bind_addr (ip:port) to system/xemu/net.cfg before core boot.")
 
                 imgui.set_next_item_width(210.0)
                 ch_rem, val_rem = imgui.input_text("Remote Peer", self.net_settings.udp_remote)
@@ -1723,7 +1719,7 @@ class VyperOverlay:
                     self.net_settings.udp_remote = val_rem
                     self.net_settings.save()
                 if imgui.is_item_hovered():
-                    imgui.set_tooltip("Sets XEMU_NET_UDP_REMOTE (ip:port) before core boot.")
+                    imgui.set_tooltip("Writes remote_addr (ip:port) to system/xemu/net.cfg before core boot.")
 
                 imgui.set_next_item_width(210.0)
                 ch_sys, val_sys = imgui.input_text_with_hint(

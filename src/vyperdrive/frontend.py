@@ -1681,34 +1681,66 @@ def _resolve_host_port(addr: str) -> str:
     return s
 
 
-def apply_network_env(net_cfg: NetworkSettings, force: bool = False) -> None:
-    """Applies saved XEMU_NET_* and VYPERDRIVE_SYSTEM_DIR settings to os.environ."""
-    mapping = {
-        "XEMU_NET_UDP_LOCAL": _resolve_host_port(net_cfg.udp_local),
-        "XEMU_NET_UDP_REMOTE": _resolve_host_port(net_cfg.udp_remote),
-        "XEMU_NET_PCAP_IFACE": net_cfg.pcap_iface.strip(),
-        "VYPERDRIVE_SYSTEM_DIR": net_cfg.system_dir_override.strip(),
-    }
-    for key, val in mapping.items():
-        if not val:
-            continue
-        if force or key not in os.environ:
-            os.environ[key] = val
+def write_xemu_net_cfg(sys_dir: Path, bind_addr: str, remote_addr: str) -> Path:
+    """Writes <sys_dir>/xemu/net.cfg for xemu_libretro UDP Tunnel."""
+    xemu_dir = sys_dir / "xemu"
+    xemu_dir.mkdir(parents=True, exist_ok=True)
+    cfg_path = xemu_dir / "net.cfg"
+    cfg_path.write_text(
+        "# xemu libretro UDP Tunnel configuration\n"
+        f"bind_addr={bind_addr}\n"
+        f"remote_addr={remote_addr}\n"
+    )
+    print(f"[NET] Wrote {cfg_path} (bind={bind_addr}, remote={remote_addr})")
+    return cfg_path
+
+
+def apply_network_env(net_cfg: NetworkSettings, force: bool = False) -> str:
+    """Resolves UDP endpoints, sets VYPERDRIVE_SYSTEM_DIR, and writes system/xemu/net.cfg."""
+    sys_override = net_cfg.system_dir_override.strip()
+    if sys_override and (force or "VYPERDRIVE_SYSTEM_DIR" not in os.environ):
+        os.environ["VYPERDRIVE_SYSTEM_DIR"] = sys_override
+
+    env_local = os.environ.get("XEMU_NET_UDP_LOCAL", "").strip()
+    env_remote = os.environ.get("XEMU_NET_UDP_REMOTE", "").strip()
+    bind_addr = _resolve_host_port(env_local if (env_local and not force) else net_cfg.udp_local)
+    remote_addr = _resolve_host_port(env_remote if (env_remote and not force) else net_cfg.udp_remote)
+
+    eff_sys = Path(os.environ["VYPERDRIVE_SYSTEM_DIR"]) if os.environ.get("VYPERDRIVE_SYSTEM_DIR") else (
+        Path.home() / ".local" / "share" / "vyperdrive" / "system"
+    )
+    if bind_addr and remote_addr:
+        write_xemu_net_cfg(eff_sys, bind_addr, remote_addr)
+    return remote_addr
 
 
 def prepare_p2_system_dir() -> Path:
-    """Clones base system dir to system_p2 and randomizes xbox_eeprom.bin MAC to avoid System Link collisions."""
+    """Clones system/xemu to system_p2/xemu using a fast QCOW2 overlay and unique MAC address."""
     import shutil
+    import subprocess
 
-    base_sys = Path.home() / ".local" / "share" / "vyperdrive" / "system"
+    base_xemu = (Path.home() / ".local" / "share" / "vyperdrive" / "system" / "xemu").resolve()
     p2_sys = Path.home() / ".local" / "share" / "vyperdrive" / "system_p2"
-    p2_sys.mkdir(parents=True, exist_ok=True)
-    if base_sys.is_dir():
-        for item in base_sys.iterdir():
-            dst = p2_sys / item.name
-            if item.is_file() and not dst.exists():
+    p2_xemu = p2_sys / "xemu"
+    p2_xemu.mkdir(parents=True, exist_ok=True)
+    if base_xemu.is_dir():
+        for item in base_xemu.iterdir():
+            dst = p2_xemu / item.name
+            if item.name == "xbox_hdd.qcow2":
+                if not dst.exists():
+                    try:
+                        subprocess.run(
+                            ["cp", "--sparse=always", str(item), str(dst)],
+                            check=True,
+                        )
+                    except Exception:
+                        shutil.copy2(item, dst)
+            elif item.name in ("mcpx_1.0.bin", "Complex_4627v1.03.bin", "Complex_4627.bin"):
+                if not dst.exists():
+                    dst.symlink_to(item)
+            elif item.is_file() and not dst.exists():
                 shutil.copy2(item, dst)
-    eeprom = p2_sys / "xbox_eeprom.bin"
+    eeprom = p2_xemu / "xbox_eeprom.bin"
     if eeprom.is_file() and eeprom.stat().st_size >= 0x46:
         data = bytearray(eeprom.read_bytes())
         rand_mac = os.urandom(3)
@@ -1722,7 +1754,7 @@ def run_core(
     core_path: str | None = None,
 ) -> None:
 
-    apply_network_env(NetworkSettings.load(), force=False)
+    initial_resolved_remote = apply_network_env(NetworkSettings.load(), force=False)
     current_rom: Path | None = Path(rom_path).expanduser().resolve() if rom_path else None
     default_rom_dir = current_rom.parent if current_rom is not None else Path.cwd()
 
@@ -1962,8 +1994,14 @@ def run_core(
             cleanup_and_respawn(next_rom=target_rom, next_core=core_path)
 
         if "xemu" in f"{core.core_name} {core_path or ''}".lower():
-            apply_network_env(overlay.net_settings, force=True)
-            overlay.resolved_udp_remote = os.environ.get("XEMU_NET_UDP_REMOTE", "")
+            if os.environ.get("VYPERDRIVE_SYSTEM_DIR"):
+                overlay.net_settings.system_dir_override = os.environ["VYPERDRIVE_SYSTEM_DIR"]
+                if os.environ.get("XEMU_NET_UDP_LOCAL"):
+                    overlay.net_settings.udp_local = os.environ["XEMU_NET_UDP_LOCAL"]
+                if os.environ.get("XEMU_NET_UDP_REMOTE"):
+                    overlay.net_settings.udp_remote = os.environ["XEMU_NET_UDP_REMOTE"]
+            use_force = not bool(os.environ.get("VYPERDRIVE_SYSTEM_DIR"))
+            overlay.resolved_udp_remote = apply_network_env(overlay.net_settings, force=use_force)
             for opt_k, opt_v in core.core_options.items():
                 if "shader_cache" in opt_k.lower() and opt_v.lower() in ("disabled", "false", "off"):
                     core.set_core_option(opt_k, "enabled")
@@ -2202,6 +2240,7 @@ def run_core(
 
         try:
             p2_sys = prepare_p2_system_dir()
+            write_xemu_net_cfg(p2_sys, "127.0.0.1:9998", "127.0.0.1:9999")
             env = os.environ.copy()
             env["VYPERDRIVE_SYSTEM_DIR"] = str(p2_sys)
             env["XEMU_NET_UDP_LOCAL"] = "127.0.0.1:9998"
@@ -2214,7 +2253,7 @@ def run_core(
                 cmd.extend(["--rom", str(current_rom)])
             if core_path is not None:
                 cmd.extend(["--core", str(core_path)])
-            subprocess.Popen(cmd, env=env)
+            subprocess.Popen(cmd, env=env, close_fds=True, start_new_session=True)
             return f"Launched P2 instance (sys={p2_sys.name}, 9998 <-> 9999)"
         except Exception as exc:
             return f"Failed to launch P2: {exc}"
@@ -2249,7 +2288,13 @@ def run_core(
         on_launch_p2_instance=handle_launch_p2_instance,
         # net_host=net_host,
     )
-    overlay.resolved_udp_remote = os.environ.get("XEMU_NET_UDP_REMOTE", "")
+    overlay.resolved_udp_remote = initial_resolved_remote
+    if os.environ.get("VYPERDRIVE_SYSTEM_DIR"):
+        overlay.net_settings.system_dir_override = os.environ["VYPERDRIVE_SYSTEM_DIR"]
+        if os.environ.get("XEMU_NET_UDP_LOCAL"):
+            overlay.net_settings.udp_local = os.environ["XEMU_NET_UDP_LOCAL"]
+        if os.environ.get("XEMU_NET_UDP_REMOTE"):
+            overlay.net_settings.udp_remote = os.environ["XEMU_NET_UDP_REMOTE"]
     if core is not None:
         overlay.core_name = core.core_name
         overlay.set_valid_extensions(core.valid_extensions)
