@@ -2411,7 +2411,7 @@ class VyperOverlay:
                     if imgui.button("+1f >"):
                         s.seek_preview(core, s.cursor + 1)
                     imgui.same_line()
-                    if s.scrubbing and imgui.button("Take Over Live"):
+                    if imgui.button("Take Over Live"):
                         s.take_over_live(core)
                 else:
                     imgui.text("No frames captured yet.")
