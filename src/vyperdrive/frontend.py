@@ -2770,6 +2770,8 @@ def run_core(
                             rewind_buffer.append(snap)
                     if getattr(overlay, "vxor_session", None) and overlay.vxor_session.recording:
                         overlay.vxor_session.capture_frame(core)
+                    elif getattr(overlay, "vxor_session", None) and overlay.vxor_session.playing_live:
+                        overlay.vxor_session.tick_live()
                     # ===========================================================================
 
                 if core.hw_render_enabled:
