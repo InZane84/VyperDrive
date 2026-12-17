@@ -56,7 +56,7 @@ from .libretro_core import (
     RETRO_PIXEL_FORMAT_XRGB8888,
     LibretroCore,
 )
-from .overlay import NetworkSettings, VyperOverlay
+from .overlay import THEME_PRESETS, NetworkSettings, VyperOverlay
 from .vulkan_hw import VulkanHWContext
 
 DEFAULT_WINDOW_WIDTH = 1500
@@ -158,8 +158,49 @@ def format_controller_mappings(overlay: VyperOverlay, core_label: str) -> list[s
     ]
 
 
+def theme_splash_image(
+    bg_fb: np.ndarray | None, preset_name: str | None = None
+) -> np.ndarray | None:
+    """Shifts saturated armor/venom tones in snakebit.png to match the active theme while preserving neutral metals/whites."""
+    if bg_fb is None:
+        return None
+    pal = THEME_PRESETS.get(preset_name or "")
+    if not pal or "accent" not in pal:
+        return bg_fb
+
+    rgb = bg_fb.astype(np.float32) / 255.0
+    cmax = rgb.max(axis=2)
+    cmin = rgb.min(axis=2)
+    delta = cmax - cmin
+    sat = np.where(cmax > 1e-4, delta / np.maximum(cmax, 1e-4), 0.0)
+
+    # Preserve dark outlines and neutral silver/white fangs; tint saturated regions
+    tint_mask = np.clip((sat - 0.16) / 0.34, 0.0, 1.0) * np.clip((cmax - 0.06) / 0.18, 0.0, 1.0)
+    if not np.any(tint_mask > 0.01):
+        return bg_fb
+
+    luma = 0.299 * rgb[:, :, 0] + 0.587 * rgb[:, :, 1] + 0.114 * rgb[:, :, 2]
+    acc = np.array(pal["accent"][:3], dtype=np.float32)
+    hov = np.array(pal.get("btn_hover", pal["accent"])[:3], dtype=np.float32)
+
+    # Map green-dominant venom pixels toward bright accent highlights, crimson armor toward rich theme tone
+    is_green = (rgb[:, :, 1] > rgb[:, :, 0] * 1.12) & (rgb[:, :, 1] > rgb[:, :, 2] * 1.12)
+    target_col = np.where(
+        is_green[:, :, None],
+        np.minimum(1.0, acc * 0.85 + 0.25),
+        acc * 0.75 + hov * 0.35,
+    )
+
+    tinted = luma[:, :, None] * (target_col * 1.45)
+    out = rgb * (1.0 - tint_mask[:, :, None]) + np.clip(tinted, 0.0, 1.0) * tint_mask[:, :, None]
+    return np.ascontiguousarray((np.clip(out, 0.0, 1.0) * 255.0).astype(np.uint8))
+
+
 def build_vyperdrive_boot_logo(
-    width: int = 320, height: int = 224, bg_fb: np.ndarray | None = None
+    width: int = 320,
+    height: int = 224,
+    bg_fb: np.ndarray | None = None,
+    accent_rgb: tuple[int, int, int] = (255, 62, 66),
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Composites the procedural 16-bit VYPERDRIVE logo onto bg_fb (or a dark gradient)."""
 
@@ -204,18 +245,21 @@ def build_vyperdrive_boot_logo(
                     x0 = cx + c_idx * scale
                     mask[y0 : y0 + scale, x0 : x0 + scale] = True
 
+    ar, ag, ab = accent_rgb
     sh_off = max(2, scale // 2)
     shadow = np.zeros_like(mask)
     shadow[sh_off:, sh_off:] = mask[:-sh_off, :-sh_off]
-    fb[shadow] = (14, 4, 6)
+    fb[shadow] = (max(4, ar // 18), max(4, ag // 18), max(4, ab // 18))
 
     for row in range(char_h):
         y = start_y + row
         t = row / max(1, char_h - 1)
         highlight = max(0.0, 1.0 - abs(t - 0.28) * 1.45)
-        r = int(145 + 110 * highlight)
-        g = int(16 + 46 * (highlight**1.6))
-        b = int(24 + 42 * (highlight**1.6))
+        shade = 0.56 + 0.44 * highlight
+        spec = 42.0 * (highlight**2.2)
+        r = int(ar * shade + spec)
+        g = int(ag * shade + spec)
+        b = int(ab * shade + spec)
         fb[y, mask[y]] = (np.clip(r, 0, 255), np.clip(g, 0, 255), np.clip(b, 0, 255))
 
     if bg_fb is not None:
@@ -229,19 +273,34 @@ def build_vyperdrive_boot_logo(
     return np.ascontiguousarray(fb), sheen_mask, bg_fire_mask
 
 
-def build_vyper_fire_palette() -> np.ndarray:
-    """37-color PSX Doom fire LUT tuned to VyperDrive's obsidian-crimson & venom palette."""
+def build_vyper_fire_palette(preset_name: str | None = None) -> np.ndarray:
+    """37-color PSX Doom fire LUT tuned to the active VyperDrive theme."""
 
-    stops = [
-        (0, (6, 2, 4)),
-        (6, (38, 4, 10)),
-        (13, (115, 10, 22)),
-        (20, (195, 22, 38)),
-        (27, (245, 55, 52)),
-        (32, (255, 130, 85)),
-        (35, (180, 240, 140)),
-        (36, (240, 255, 235)),
-    ]
+    pal = THEME_PRESETS.get(preset_name or "")
+    if pal and "accent" in pal:
+        ar, ag, ab = (int(pal["accent"][i] * 255) for i in range(3))
+        hr, hg, hb = (int(pal.get("btn_hover", pal["accent"])[i] * 255) for i in range(3))
+        stops = [
+            (0, (max(2, ar // 45), max(2, ag // 45), max(2, ab // 45))),
+            (6, (max(4, hr // 6), max(4, hg // 6), max(4, hb // 6))),
+            (13, (int(hr * 0.45), int(hg * 0.45), int(hb * 0.45))),
+            (20, (int(ar * 0.72), int(ag * 0.72), int(ab * 0.72))),
+            (27, (ar, ag, ab)),
+            (32, (min(255, int(ar * 0.85 + 75)), min(255, int(ag * 0.85 + 75)), min(255, int(ab * 0.85 + 75)))),
+            (35, (min(255, int(ar * 0.55 + 145)), min(255, int(ag * 0.55 + 145)), min(255, int(ab * 0.55 + 145)))),
+            (36, (245, 252, 255)),
+        ]
+    else:
+        stops = [
+            (0, (6, 2, 4)),
+            (6, (38, 4, 10)),
+            (13, (115, 10, 22)),
+            (20, (195, 22, 38)),
+            (27, (245, 55, 52)),
+            (32, (255, 130, 85)),
+            (35, (180, 240, 140)),
+            (36, (240, 255, 235)),
+        ]
     lut = np.zeros((37, 3), dtype=np.uint8)
     for i in range(len(stops) - 1):
         idx0, c0 = stops[i]
@@ -260,7 +319,7 @@ def build_vyper_fire_palette() -> np.ndarray:
 class VyperDoomFire:
     """Vectorized PSX Doom cellular-automaton fire rendered at crisp 16-bit resolution."""
 
-    def __init__(self, out_w: int, out_h: int, pixel_scale: int = 2) -> None:
+    def __init__(self, out_w: int, out_h: int, pixel_scale: int = 2, preset_name: str | None = None) -> None:
         self.out_w = out_w
         self.out_h = out_h
         self.scale = pixel_scale
@@ -268,8 +327,11 @@ class VyperDoomFire:
         self.fh = max(16, out_h // pixel_scale)
         self.heat = np.zeros((self.fh, self.fw), dtype=np.int16)
         self.heat[-1, :] = 36
-        self.palette = build_vyper_fire_palette()
+        self.palette = build_vyper_fire_palette(preset_name)
         self.rng = np.random.default_rng()
+
+    def set_theme(self, preset_name: str | None) -> None:
+        self.palette = build_vyper_fire_palette(preset_name)
 
     def step(self) -> np.ndarray:
         src = self.heat[1:, :]
@@ -2354,12 +2416,45 @@ def run_core(
             print(f"[SPLASH] Could not load {img_path}: {exc}")
             return None
 
+    def _accent_for_preset(preset_name: str) -> tuple[int, int, int]:
+        pal = THEME_PRESETS.get(preset_name)
+        if pal and "accent" in pal:
+            a = pal["accent"]
+            return (int(a[0] * 255), int(a[1] * 255), int(a[2] * 255))
+        return (255, 62, 66)
+
     splash_bg = load_idle_splash(find_splash_image())
     splash_w, splash_h = tex_w, tex_h
-    logo_base, logo_mask, logo_fire_mask = build_vyperdrive_boot_logo(tex_w, tex_h, bg_fb=splash_bg)
+    logo_base, logo_mask, logo_fire_mask = build_vyperdrive_boot_logo(
+        tex_w,
+        tex_h,
+        bg_fb=theme_splash_image(splash_bg, overlay.theme.preset),
+        accent_rgb=_accent_for_preset(overlay.theme.preset),
+    )
+
+    def handle_theme_changed(preset_name: str) -> None:
+        nonlocal logo_base, logo_mask, logo_fire_mask
+        if "fg_rgba_base" not in locals():
+            return
+        logo_base, logo_mask, logo_fire_mask = build_vyperdrive_boot_logo(
+            splash_w,
+            splash_h,
+            bg_fb=theme_splash_image(splash_bg, preset_name),
+            accent_rgb=_accent_for_preset(preset_name),
+        )
+        fg_rgba_base[:, :, :3] = logo_base
+        fg_rgba_work[:, :, :3] = logo_base
+        if "doom_fire" in locals():
+            doom_fire.set_theme(preset_name)
+        if core is None or not core.game_loaded:
+            sdl2.SDL_UpdateTexture(
+                texture, None, fg_rgba_base.ctypes.data_as(ctypes.c_void_p), splash_w * 4
+            )
+
+    overlay.on_theme_changed = handle_theme_changed
     yy, xx = np.indices((tex_h, tex_w), dtype=np.float32)
     logo_diag_grid = xx + yy * 0.85
-    doom_fire = VyperDoomFire(tex_w, tex_h, pixel_scale=2)
+    doom_fire = VyperDoomFire(tex_w, tex_h, pixel_scale=2, preset_name=overlay.theme.preset)
     for _ in range(160):
         doom_fire.step()
 
@@ -2806,8 +2901,8 @@ def run_core(
             )
 
             if is_idle:
-                # 1. Step tiny fire grid on CPU & upload small texture to GPU
-                fire_small = doom_fire.step()
+                fire_enabled = overlay.theme.doom_fire
+                fire_small = doom_fire.step() if fire_enabled else None
                 cycle = frame % (165 + 125)
                 if cycle < 165:
                     active_logo_rgb = render_boot_logo_frame(
@@ -2819,12 +2914,16 @@ def run_core(
                 if use_idle_gl:
                     # Composite logo + fire into RGB24 buffer for OpenGL shader pass
                     splash_composite_rgb[:] = active_logo_rgb
-                    fire_up = fire_small[fire_lookup]
-                    splash_composite_rgb[logo_fire_mask] = fire_up[logo_fire_mask]
+                    if fire_small is not None:
+                        fire_up = fire_small[fire_lookup]
+                        splash_composite_rgb[logo_fire_mask] = fire_up[logo_fire_mask]
+                    else:
+                        splash_composite_rgb[logo_fire_mask] = (6, 6, 10)
                 else:
-                    sdl2.SDL_UpdateTexture(
-                        fire_tex, None, fire_small.ctypes.data_as(ctypes.c_void_p), doom_fire.fw * 3
-                    )
+                    if fire_small is not None:
+                        sdl2.SDL_UpdateTexture(
+                            fire_tex, None, fire_small.ctypes.data_as(ctypes.c_void_p), doom_fire.fw * 3
+                        )
                     if cycle < 165:
                         fg_rgba_work[:, :, :3] = active_logo_rgb
                         sdl2.SDL_UpdateTexture(
@@ -2963,7 +3062,7 @@ def run_core(
 
             else:
                 sdl2.SDL_RenderClear(renderer)
-                if is_idle:
+                if is_idle and overlay.theme.doom_fire:
                     sdl2.SDL_RenderCopy(renderer, fire_tex, None, None)
                 sdl2.SDL_RenderCopy(renderer, texture, None, None)
 
