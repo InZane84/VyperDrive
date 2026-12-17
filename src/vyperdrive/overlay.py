@@ -209,6 +209,201 @@ class VideoSettings:
             pass
         return cfg
 
+THEME_PRESETS: dict[str, dict[str, tuple[float, float, float, float]]] = {
+    "Vyper Cyber": {
+        "bg": (0.07, 0.08, 0.11, 0.96),
+        "popup": (0.09, 0.10, 0.14, 0.98),
+        "menubar": (0.05, 0.06, 0.09, 1.00),
+        "btn": (0.14, 0.22, 0.30, 1.00),
+        "btn_hover": (0.18, 0.42, 0.55, 1.00),
+        "btn_active": (0.10, 0.65, 0.78, 1.00),
+        "header": (0.16, 0.34, 0.46, 0.85),
+        "accent": (0.20, 0.80, 0.95, 1.00),
+        "border": (0.22, 0.45, 0.58, 0.60),
+        "text": (0.45, 0.93, 1.00, 1.00),
+        "text_disabled": (0.28, 0.56, 0.65, 1.00),
+    },
+    "Sega Genesis": {
+        "bg": (0.06, 0.06, 0.08, 0.96),
+        "popup": (0.09, 0.09, 0.12, 0.98),
+        "menubar": (0.04, 0.04, 0.06, 1.00),
+        "btn": (0.12, 0.24, 0.58, 1.00),
+        "btn_hover": (0.18, 0.36, 0.82, 1.00),
+        "btn_active": (0.78, 0.14, 0.18, 1.00),
+        "header": (0.15, 0.30, 0.70, 0.85),
+        "accent": (0.25, 0.52, 1.00, 1.00),
+        "border": (0.30, 0.45, 0.85, 0.65),
+        "text": (0.58, 0.78, 1.00, 1.00),
+        "text_disabled": (0.36, 0.48, 0.70, 1.00),
+    },
+    "SNES Classic": {
+        "bg": (0.16, 0.15, 0.19, 0.96),
+        "popup": (0.20, 0.19, 0.24, 0.98),
+        "menubar": (0.12, 0.11, 0.15, 1.00),
+        "btn": (0.33, 0.27, 0.52, 1.00),
+        "btn_hover": (0.45, 0.37, 0.70, 1.00),
+        "btn_active": (0.58, 0.48, 0.85, 1.00),
+        "header": (0.38, 0.31, 0.60, 0.85),
+        "accent": (0.64, 0.54, 0.92, 1.00),
+        "border": (0.50, 0.44, 0.68, 0.60),
+        "text": (0.84, 0.76, 1.00, 1.00),
+        "text_disabled": (0.54, 0.48, 0.68, 1.00),
+    },
+    "Dracula": {
+        "bg": (0.11, 0.12, 0.16, 0.96),
+        "popup": (0.15, 0.16, 0.21, 0.98),
+        "menubar": (0.09, 0.10, 0.13, 1.00),
+        "btn": (0.27, 0.28, 0.35, 1.00),
+        "btn_hover": (0.38, 0.45, 0.64, 1.00),
+        "btn_active": (0.74, 0.58, 0.98, 1.00),
+        "header": (0.30, 0.33, 0.45, 0.85),
+        "accent": (1.00, 0.47, 0.78, 1.00),
+        "border": (0.38, 0.45, 0.64, 0.60),
+        "text": (0.98, 0.64, 0.86, 1.00),
+        "text_disabled": (0.56, 0.44, 0.64, 1.00),
+    },
+    "Nord": {
+        "bg": (0.18, 0.20, 0.25, 0.96),
+        "popup": (0.21, 0.24, 0.30, 0.98),
+        "menubar": (0.14, 0.16, 0.20, 1.00),
+        "btn": (0.26, 0.30, 0.37, 1.00),
+        "btn_hover": (0.37, 0.51, 0.67, 1.00),
+        "btn_active": (0.53, 0.75, 0.82, 1.00),
+        "header": (0.30, 0.34, 0.42, 0.85),
+        "accent": (0.53, 0.75, 0.82, 1.00),
+        "border": (0.37, 0.51, 0.67, 0.55),
+        "text": (0.64, 0.86, 0.92, 1.00),
+        "text_disabled": (0.44, 0.56, 0.64, 1.00),
+    },
+    "Catppuccin Mocha": {
+        "bg": (0.12, 0.12, 0.18, 0.96),
+        "popup": (0.15, 0.15, 0.22, 0.98),
+        "menubar": (0.09, 0.09, 0.15, 1.00),
+        "btn": (0.27, 0.28, 0.35, 1.00),
+        "btn_hover": (0.45, 0.48, 0.65, 1.00),
+        "btn_active": (0.71, 0.75, 1.00, 1.00),
+        "header": (0.35, 0.36, 0.47, 0.85),
+        "accent": (0.80, 0.65, 0.97, 1.00),
+        "border": (0.42, 0.44, 0.58, 0.60),
+        "text": (0.84, 0.74, 0.98, 1.00),
+        "text_disabled": (0.50, 0.46, 0.64, 1.00),
+    },
+    "Gruvbox Dark": {
+        "bg": (0.16, 0.16, 0.16, 0.96),
+        "popup": (0.20, 0.19, 0.18, 0.98),
+        "menubar": (0.11, 0.12, 0.13, 1.00),
+        "btn": (0.31, 0.29, 0.27, 1.00),
+        "btn_hover": (0.49, 0.44, 0.39, 1.00),
+        "btn_active": (0.84, 0.60, 0.13, 1.00),
+        "header": (0.36, 0.33, 0.30, 0.85),
+        "accent": (0.98, 0.74, 0.18, 1.00),
+        "border": (0.49, 0.44, 0.39, 0.60),
+        "text": (0.98, 0.80, 0.34, 1.00),
+        "text_disabled": (0.64, 0.53, 0.28, 1.00),
+    },
+    "Tokyo Night": {
+        "bg": (0.10, 0.11, 0.15, 0.96),
+        "popup": (0.13, 0.14, 0.20, 0.98),
+        "menubar": (0.08, 0.08, 0.12, 1.00),
+        "btn": (0.20, 0.23, 0.35, 1.00),
+        "btn_hover": (0.28, 0.34, 0.54, 1.00),
+        "btn_active": (0.48, 0.64, 0.97, 1.00),
+        "header": (0.24, 0.27, 0.42, 0.85),
+        "accent": (0.48, 0.64, 0.97, 1.00),
+        "border": (0.34, 0.37, 0.54, 0.60),
+        "text": (0.58, 0.73, 1.00, 1.00),
+        "text_disabled": (0.36, 0.45, 0.66, 1.00),
+    },
+    "PlayStation XMB": {
+        "bg": (0.04, 0.08, 0.18, 0.96),
+        "popup": (0.06, 0.11, 0.24, 0.98),
+        "menubar": (0.03, 0.06, 0.14, 1.00),
+        "btn": (0.09, 0.20, 0.44, 1.00),
+        "btn_hover": (0.14, 0.34, 0.72, 1.00),
+        "btn_active": (0.22, 0.52, 0.96, 1.00),
+        "header": (0.11, 0.26, 0.56, 0.85),
+        "accent": (0.40, 0.72, 1.00, 1.00),
+        "border": (0.25, 0.48, 0.85, 0.60),
+        "text": (0.54, 0.84, 1.00, 1.00),
+        "text_disabled": (0.34, 0.54, 0.76, 1.00),
+    },
+    "Green CRT": {
+        "bg": (0.02, 0.08, 0.03, 0.96),
+        "popup": (0.03, 0.11, 0.04, 0.98),
+        "menubar": (0.01, 0.05, 0.02, 1.00),
+        "btn": (0.05, 0.24, 0.08, 1.00),
+        "btn_hover": (0.08, 0.42, 0.14, 1.00),
+        "btn_active": (0.14, 0.68, 0.22, 1.00),
+        "header": (0.06, 0.32, 0.10, 0.85),
+        "accent": (0.22, 1.00, 0.38, 1.00),
+        "border": (0.12, 0.56, 0.20, 0.65),
+        "text": (0.26, 1.00, 0.42, 1.00),
+        "text_disabled": (0.15, 0.62, 0.25, 1.00),
+    },
+    "Amber CRT": {
+        "bg": (0.09, 0.06, 0.02, 0.96),
+        "popup": (0.12, 0.08, 0.03, 0.98),
+        "menubar": (0.06, 0.04, 0.01, 1.00),
+        "btn": (0.26, 0.16, 0.04, 1.00),
+        "btn_hover": (0.44, 0.27, 0.06, 1.00),
+        "btn_active": (0.72, 0.45, 0.08, 1.00),
+        "header": (0.34, 0.21, 0.05, 0.85),
+        "accent": (1.00, 0.68, 0.14, 1.00),
+        "border": (0.58, 0.36, 0.08, 0.65),
+        "text": (1.00, 0.76, 0.24, 1.00),
+        "text_disabled": (0.64, 0.45, 0.14, 1.00),
+    },
+    "ImGui Dark (Default)": {},
+}
+
+@dataclass
+class ThemeSettings:
+    """Persistent ImGui theme & custom button sprite settings."""
+
+    CONFIG_PATH = Path.home() / ".config" / "vyperdrive" / "theme.json"
+
+    preset: str = "Vyper Cyber"
+    rounding: float = 4.0
+    border_size: float = 1.0
+    button_sprite_path: Path | None = None
+    sprite_slice_px: int = 6
+    pixel_art_sprites: bool = True
+    doom_fire: bool = True
+
+    def save(self) -> None:
+        self.CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "preset": self.preset,
+            "rounding": self.rounding,
+            "border_size": self.border_size,
+            "button_sprite_path": str(self.button_sprite_path) if self.button_sprite_path else None,
+            "sprite_slice_px": self.sprite_slice_px,
+            "pixel_art_sprites": self.pixel_art_sprites,
+            "doom_fire": self.doom_fire,
+        }
+        self.CONFIG_PATH.write_text(json.dumps(payload, indent=2))
+
+    @classmethod
+    def load(cls) -> ThemeSettings:
+        cfg = cls()
+        if not cfg.CONFIG_PATH.exists():
+            return cfg
+        try:
+            data = json.loads(cfg.CONFIG_PATH.read_text())
+            if data.get("preset") in THEME_PRESETS:
+                cfg.preset = data["preset"]
+            cfg.rounding = float(data.get("rounding", cfg.rounding))
+            cfg.border_size = float(data.get("border_size", cfg.border_size))
+            cfg.sprite_slice_px = int(data.get("sprite_slice_px", cfg.sprite_slice_px))
+            cfg.pixel_art_sprites = bool(data.get("pixel_art_sprites", cfg.pixel_art_sprites))
+            cfg.doom_fire = bool(data.get("doom_fire", cfg.doom_fire))
+            if data.get("button_sprite_path"):
+                sp = Path(data["button_sprite_path"]).expanduser()
+                if sp.is_file():
+                    cfg.button_sprite_path = sp
+        except Exception:
+            pass
+        return cfg
 
 @dataclass
 class NetworkSettings:
@@ -562,9 +757,9 @@ class SDL2ImGuiRenderer:
         if orig_w.value > 0 and orig_h.value > 0:
             sdl2.SDL_RenderSetLogicalSize(self.renderer, orig_w.value, orig_h.value)
 
-    def load_image_texture(self, img_path: Path) -> tuple[int, int, int] | None:
+    def load_image_texture(self, img_path: Path, nearest: bool = False) -> tuple[int, int, int] | None:
         """Loads an image file into an SDL_Texture registered for imgui.image(). Returns (tex_id, w, h)."""
-        key = str(img_path)
+        key = f"{img_path}|{'nearest' if nearest else 'linear'}"
         if key in self._img_textures:
             tid = self._img_textures[key]
             sdl_tex = self._textures.get(tid)
@@ -589,7 +784,8 @@ class SDL2ImGuiRenderer:
                 return None
             try:
                 w, h = int(rgba_surf.contents.w), int(rgba_surf.contents.h)
-                sdl2.SDL_SetHint(sdl2.SDL_HINT_RENDER_SCALE_QUALITY, b"linear")
+                hint = b"nearest" if nearest else b"linear"
+                sdl2.SDL_SetHint(sdl2.SDL_HINT_RENDER_SCALE_QUALITY, hint)
                 sdl_tex = sdl2.SDL_CreateTextureFromSurface(self.renderer, rgba_surf)
                 if not sdl_tex:
                     return None
@@ -652,7 +848,9 @@ class VyperOverlay:
         on_shader_changed: Callable[[Path | None], None] | None = None,
         on_toggle_fullscreen: Callable[[], None] | None = None,
         on_launch_p2_instance: Callable[[], str] | None = None,
+        on_theme_changed: Callable[[str], None] | None = None,
     ) -> None:
+        self.on_theme_changed = on_theme_changed
         self.ui = SDL2ImGuiRenderer(window, renderer)
         self.show_hidden_dirs: bool = True
         self.on_toggle_fullscreen = on_toggle_fullscreen
@@ -781,7 +979,7 @@ class VyperOverlay:
         self._py_input: str = ""
         self._py_history: list[tuple[tuple[float, float, float, float], str]] = [
             (
-                (0.55, 0.85, 1.0, 1.0),
+                self._theme_accent(),
                 "VyperDrive Hardware REPL ready. Locals: cpu, bus, vdp, wram, z80, psg, sram, peek8, poke8, peek16, poke16",
             )
         ]
@@ -803,6 +1001,9 @@ class VyperOverlay:
         self.core_sub_dirs: list[Path] = []
         self.core_files: list[Path] = []
         self.refresh_core_list()
+
+        self.theme = ThemeSettings.load()
+        self.apply_theme()
 
     @property
     def bindings(self) -> ControlBindings:
@@ -937,7 +1138,7 @@ class VyperOverlay:
                     label = active_remote
                 imgui.same_line()
                 imgui.text_colored(
-                    (0.45, 0.92, 1.0, 1.0),
+                    self._theme_accent(),
                     f"  |  Connected to: {label}",
                 )
 
@@ -947,7 +1148,7 @@ class VyperOverlay:
             avail_x = imgui.get_content_region_avail().x
             if avail_x > text_w + 12.0:
                 imgui.same_line(io.display_size.x - text_w - 12.0)
-                imgui.text_colored((0.72, 0.88, 1.0, 1.0), right_txt)
+                imgui.text_colored(self._theme_accent(), right_txt)
         imgui.end()
 
     def set_hardware_context(self, hw: dict[str, Any]) -> None:
@@ -970,6 +1171,117 @@ class VyperOverlay:
         self._py_ns["poke8"] = self._poke8
         self._py_ns["peek16"] = self._peek16
         self._py_ns["poke16"] = self._poke16
+
+    def _theme_accent(self) -> tuple[float, float, float, float]:
+        theme = getattr(self, "theme", None)
+        pal = THEME_PRESETS.get(theme.preset) if theme is not None else None
+        if pal and "accent" in pal:
+            return pal["accent"]
+        return (0.45, 0.92, 1.0, 1.0)
+
+    def apply_theme(self) -> None:
+        imgui.set_current_context(self.ui.ctx)
+        imgui.style_colors_dark()
+        style = imgui.get_style()
+        style.window_rounding = self.theme.rounding
+        style.child_rounding = self.theme.rounding
+        style.frame_rounding = self.theme.rounding
+        style.popup_rounding = self.theme.rounding
+        style.grab_rounding = self.theme.rounding
+        style.window_border_size = self.theme.border_size
+        style.frame_border_size = self.theme.border_size
+        style.popup_border_size = self.theme.border_size
+
+        pal = THEME_PRESETS.get(self.theme.preset)
+        if not pal:
+            return
+
+        mapping = [
+            (imgui.Col_.window_bg, "bg"),
+            (imgui.Col_.popup_bg, "popup"),
+            (imgui.Col_.menu_bar_bg, "menubar"),
+            (imgui.Col_.button, "btn"),
+            (imgui.Col_.button_hovered, "btn_hover"),
+            (imgui.Col_.button_active, "btn_active"),
+            (imgui.Col_.header, "header"),
+            (imgui.Col_.header_hovered, "btn_hover"),
+            (imgui.Col_.header_active, "btn_active"),
+            (imgui.Col_.frame_bg, "btn"),
+            (imgui.Col_.frame_bg_hovered, "btn_hover"),
+            (imgui.Col_.frame_bg_active, "btn_active"),
+            (imgui.Col_.check_mark, "accent"),
+            (imgui.Col_.slider_grab, "accent"),
+            (imgui.Col_.slider_grab_active, "btn_active"),
+            (imgui.Col_.border, "border"),
+            (imgui.Col_.text, "text"),
+            (imgui.Col_.text_disabled, "text_disabled"),
+        ]
+        for col_id, key in mapping:
+            if key in pal:
+                style.set_color_(col_id, imgui.ImVec4(*pal[key]))
+        if getattr(self, "on_theme_changed", None) is not None:
+            self.on_theme_changed(self.theme.preset)
+
+    def _ui_button(self, label: str, size: tuple[float, float] = (0.0, 0.0)) -> bool:
+     """Drop-in replacement for imgui.button() that draws a 9-sliced sprite sheet if configured."""
+     sp = self.theme.button_sprite_path
+     if sp is None:
+         return imgui.button(label, size)
+
+     tex_info = self.ui.load_image_texture(sp, nearest=self.theme.pixel_art_sprites)
+     if tex_info is None:
+         return imgui.button(label, size)
+
+     tid, tw, th = tex_info
+     visible_text = label.split("##", 1)[0]
+     style = imgui.get_style()
+     txt_sz = imgui.calc_text_size(visible_text)
+
+     w = size[0] if size[0] > 0 else (
+         imgui.get_content_region_avail().x if size[0] < 0 else txt_sz.x + style.frame_padding.x * 2.0
+     )
+     h = size[1] if size[1] > 0 else txt_sz.y + style.frame_padding.y * 2.0
+
+     clicked = imgui.invisible_button(label, imgui.ImVec2(w, h))
+     p_min = imgui.get_item_rect_min()
+     p_max = imgui.get_item_rect_max()
+
+     # Sprite sheet expects 3 vertical states: [0: Normal, 1: Hover, 2: Active]
+     state_idx = 2 if imgui.is_item_active() else (1 if imgui.is_item_hovered() else 0)
+     state_h = max(1, th // 3)
+     v0 = (state_idx * state_h) / th
+     v1 = ((state_idx + 1) * state_h) / th
+
+     # 9-slice UV + screen coordinates so corners never stretch
+     s = float(min(self.theme.sprite_slice_px, tw // 3, state_h // 3))
+     du = s / max(1, tw)
+     dv = s / max(1, th)
+     sx0, sx1 = min(p_min.x + s, (p_min.x + p_max.x) * 0.5), max(p_max.x - s, (p_min.x + p_max.x) * 0.5)
+     sy0, sy1 = min(p_min.y + s, (p_min.y + p_max.y) * 0.5), max(p_max.y - s, (p_min.y + p_max.y) * 0.5)
+
+     xs = [p_min.x, sx0, sx1, p_max.x]
+     ys = [p_min.y, sy0, sy1, p_max.y]
+     us = [0.0, du, 1.0 - du, 1.0]
+     vs = [v0, v0 + dv, v1 - dv, v1]
+
+     dl = imgui.get_window_draw_list()
+     tex_ref = imgui.ImTextureRef(tid)
+     for row in range(3):
+         for col in range(3):
+             dl.add_image(
+                 tex_ref,
+                 imgui.ImVec2(xs[col], ys[row]),
+                 imgui.ImVec2(xs[col + 1], ys[row + 1]),
+                 imgui.ImVec2(us[col], vs[row]),
+                 imgui.ImVec2(us[col + 1], vs[row + 1]),
+             )
+
+     # Centered label with subtle 1px drop shadow
+     tx = p_min.x + (w - txt_sz.x) * 0.5
+     ty = p_min.y + (h - txt_sz.y) * 0.5 + (1.0 if state_idx == 2 else 0.0)
+     dl.add_text(imgui.ImVec2(tx + 1.0, ty + 1.0), imgui.get_color_u32((0.0, 0.0, 0.0, 0.85)), visible_text)
+     dl.add_text(imgui.ImVec2(tx, ty), imgui.get_color_u32(imgui.Col_.text), visible_text)
+     return clicked
 
     def _peek8(self, addr: int) -> int:
         bus = self.hw.get("bus")
@@ -1236,7 +1548,7 @@ class VyperOverlay:
                     imgui.end_menu()
 
                 if self.dynamic_option_choices and self.on_core_option_changed is not None:
-                    imgui.text_colored((0.55, 0.85, 1.0, 1.0), f"{self.core_name} Options:")
+                    imgui.text_colored(self._theme_accent(), f"{self.core_name} Options:")
                     imgui.set_next_item_width(340.0)
                     _, self._core_opt_filter = imgui.input_text_with_hint(
                         "##CoreOptFilter",
@@ -1703,7 +2015,7 @@ class VyperOverlay:
 
             # --- Network (Xbox System Link & VyperSync EOS P2P) Dropdown ---
             if imgui.begin_menu("Network"):
-                imgui.text_colored((0.45, 0.92, 1.0, 1.0), "Xbox System Link (UDP Tunnel)")
+                imgui.text_colored(self._theme_accent(), "Xbox System Link (UDP Tunnel)")
 
                 imgui.set_next_item_width(210.0)
                 ch_loc, val_loc = imgui.input_text("Local Bind", self.net_settings.udp_local)
@@ -1778,7 +2090,7 @@ class VyperOverlay:
                     imgui.text("Host PUID (Share with Guest):")
                     if local_puid:
                         short_puid = f"{local_puid[:10]}...{local_puid[-8:]}"
-                        imgui.text_colored((0.45, 0.92, 1.0, 1.0), short_puid)
+                        imgui.text_colored(self._theme_accent(), short_puid)
                         if imgui.is_item_hovered():
                             imgui.set_tooltip(local_puid)
 
@@ -1840,13 +2152,79 @@ class VyperOverlay:
                 )
                 imgui.end_menu()
 
+            # --- Theme & Sprites Dropdown ---
+            if imgui.begin_menu("Theme"):
+                for preset_name in THEME_PRESETS:
+                    is_sel = self.theme.preset == preset_name
+                    clicked, _ = imgui.menu_item(preset_name, "", is_sel, True)
+                    if clicked:
+                        self.theme.preset = preset_name
+                        self.theme.save()
+                        self.apply_theme()
+
+                imgui.separator()
+                imgui.set_next_item_width(160.0)
+                ch_r, new_r = imgui.slider_float("Corner Rounding", self.theme.rounding, 0.0, 10.0, "%.0f px")
+                if ch_r:
+                    self.theme.rounding = new_r
+                    self.theme.save()
+                    self.apply_theme()
+
+                ch_b, new_b = imgui.checkbox("Widget Borders", self.theme.border_size > 0.0)
+                if ch_b:
+                    self.theme.border_size = 1.0 if new_b else 0.0
+                    self.theme.save()
+                    self.apply_theme()
+
+                ch_f, new_f = imgui.checkbox("PSX Doom Fire", self.theme.doom_fire)
+                if ch_f:
+                    self.theme.doom_fire = new_f
+                    self.theme.save()
+
+                imgui.separator()
+                imgui.text_colored(self._theme_accent(), "Button Sprite Sheet")
+                cur_sp = self.theme.button_sprite_path.name if self.theme.button_sprite_path else "None (Styled ImGui)"
+                imgui.text_disabled(f"Active: {cur_sp}")
+
+                sprites_dir = Path.home() / ".local" / "share" / "vyperdrive" / "themes"
+                sprites_dir.mkdir(parents=True, exist_ok=True)
+                pngs = sorted(sprites_dir.glob("*.png"))
+                if pngs:
+                    for png in pngs:
+                        clicked, _ = imgui.selectable(
+                            png.name,
+                            self.theme.button_sprite_path == png,
+                            imgui.SelectableFlags_.no_auto_close_popups,
+                        )
+                        if clicked:
+                            self.theme.button_sprite_path = png
+                            self.theme.save()
+                else:
+                    imgui.text_disabled(f"Drop 3-row button PNGs in:\n{sprites_dir}")
+
+                if self.theme.button_sprite_path is not None:
+                    imgui.set_next_item_width(140.0)
+                    ch_s, new_s = imgui.slider_int("9-Slice Corner (px)", self.theme.sprite_slice_px, 2, 24)
+                    if ch_s:
+                        self.theme.sprite_slice_px = new_s
+                        self.theme.save()
+                    ch_px, new_px = imgui.checkbox("Crisp Pixel Art (Nearest)", self.theme.pixel_art_sprites)
+                    if ch_px:
+                        self.theme.pixel_art_sprites = new_px
+                        self.theme.save()
+                    if imgui.button("Clear Sprite Sheet"):
+                        self.theme.button_sprite_path = None
+                        self.theme.save()
+
+                imgui.end_menu()
+
             # --- Right-aligned ROM Name & Live FPS ---
             status_txt = f"{current_rom_name}  |  {fps:.0f} FPS"
             text_w = imgui.calc_text_size(status_txt).x
             avail_x = imgui.get_content_region_avail().x
             if avail_x > text_w + 12.0:
                 imgui.set_cursor_pos_x(imgui.get_cursor_pos_x() + avail_x - text_w - 8.0)
-            imgui.text_colored((0.72, 0.88, 1.0, 1.0), status_txt)
+            imgui.text_colored(self._theme_accent(), status_txt)
             imgui.end_main_menu_bar()
 
     # -------------------------------------------------------------------------
