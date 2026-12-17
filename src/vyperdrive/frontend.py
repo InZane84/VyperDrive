@@ -2798,14 +2798,18 @@ def run_core(
             p1_retro_bits = kb_bits | pad_bits[0] | stick_bits[0]
             p2_retro_bits = pad_bits[1] | stick_bits[1]
             is_idle = core is None or not core.game_loaded
-            is_paused = overlay.paused or is_idle
-            is_vxor_scrubbing = not is_paused and bool(getattr(overlay, "vxor_session", None) and overlay.vxor_session.scrubbing)
-            is_rewinding = kb_rewind and not is_paused and not is_vxor_scrubbing
+            vxor_sess = getattr(overlay, "vxor_session", None)
+            is_vxor_playing = not is_idle and bool(vxor_sess and vxor_sess.playing_live and not vxor_sess.scrubbing and not vxor_sess.recording)
+            is_paused = (overlay.paused and not is_vxor_playing) or is_idle
+            is_vxor_scrubbing = not is_paused and bool(vxor_sess and vxor_sess.scrubbing)
+            is_rewinding = kb_rewind and not is_paused and not is_vxor_scrubbing and not is_vxor_playing
 
             if not is_paused:
                 if core.hw_render_enabled:
                     sdl2.SDL_GL_MakeCurrent(window, core_gl_ctx)
-                if is_vxor_scrubbing:
+                if is_vxor_playing:
+                    vxor_sess.step_playback(core)
+                elif is_vxor_scrubbing:
                     pass
                 elif is_rewinding:
                     if rewind_buffer and frame % 2 == 0:
@@ -2864,7 +2868,7 @@ def run_core(
                         if snap:
                             rewind_buffer.append(snap)
                     if getattr(overlay, "vxor_session", None) and overlay.vxor_session.recording:
-                        overlay.vxor_session.capture_frame(core)
+                        overlay.vxor_session.capture_frame(core, p1_retro_bits, eff_p2_bits)
                     elif getattr(overlay, "vxor_session", None) and overlay.vxor_session.playing_live:
                         overlay.vxor_session.tick_live()
                     # ===========================================================================

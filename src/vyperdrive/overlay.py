@@ -2767,15 +2767,24 @@ class VyperOverlay:
                         s.start_recording()
                 else:
                     if imgui.button("Stop Recording"):
-                        s.stop_recording()
+                        s.stop_recording(core)
                 imgui.same_line()
                 if imgui.button("Clear") and not s.recording:
                     s.clear()
                     s.scrubbing = False
+                if getattr(s, "_resume_state", None) is not None and not s.recording:
+                    imgui.same_line()
+                    if imgui.button("Resume Live"):
+                        s.resume_live_gameplay(core)
                 imgui.same_line()
+                imgui.set_next_item_width(110.0)
                 ch_kf, new_kf = imgui.input_int("KF Interval", s.keyframe_interval)
                 if ch_kf and not s.recording:
                     s.keyframe_interval = max(10, min(600, new_kf))
+                imgui.same_line()
+                _, s.tas_rerecord = imgui.checkbox("TAS Re-Record", s.tas_rerecord)
+                if imgui.is_item_hovered():
+                    imgui.set_tooltip("When checked, Take Over trims everything after the current frame and records forward.")
 
                 total = len(s.frames)
                 imgui.separator()
@@ -2792,7 +2801,8 @@ class VyperOverlay:
                         imgui.calc_text_size("< -1f").x + pad_x
                         + imgui.calc_text_size(play_label).x + pad_x
                         + imgui.calc_text_size("+1f >").x + pad_x
-                        + sp * 2.0
+                        + imgui.calc_text_size("Take Over").x + pad_x
+                        + sp * 3.0
                     )
                     imgui.set_cursor_pos_x(imgui.get_cursor_pos_x() + max(0.0, (slider_w - row_w) * 0.5))
                     if imgui.button("< -1f"):
@@ -2802,16 +2812,20 @@ class VyperOverlay:
                         if s.playing_live:
                             s.pause_at_current()
                         else:
-                            s.take_over_live(core)
+                            s.start_playback(core)
                     imgui.same_line()
                     if imgui.button("+1f >"):
                         s.seek_preview(core, s.cursor + 1)
+                    imgui.same_line()
+                    if imgui.button("Take Over"):
+                        if s.take_over_live(core):
+                            self.paused = False
                 else:
                     imgui.text("No frames captured yet.")
 
                 imgui.separator()
                 avg_d = (s.delta_bytes / s.delta_count) if s.delta_count else 0.0
-                imgui.text(f"Size: {s.total_bytes / 1024:.1f} KB | Keyframes: {s.keyframe_count} | Avg XOR Delta: {avg_d:.0f} B/f")
+                imgui.text(f"Size: {s.total_bytes / 1024:.1f} KB | Keyframes: {s.keyframe_count} | Re-records: {s.rerecord_count}")
                 _, self.vxor_path = imgui.input_text("File", self.vxor_path)
                 if imgui.button("Save .vxor") and total > 0:
                     try:
@@ -2821,6 +2835,7 @@ class VyperOverlay:
                 imgui.same_line()
                 if imgui.button("Load .vxor") and not s.recording:
                     try:
+                        s.save_resume_point(core)
                         s.load_file(self.vxor_path)
                     except Exception as exc:
                         s.status_msg = f"Load err: {exc}"
