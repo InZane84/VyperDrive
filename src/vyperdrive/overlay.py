@@ -1564,7 +1564,7 @@ class VyperOverlay:
                                 clicked, _ = imgui.selectable(c_path.name, is_active)
                                 if clicked and self.on_load_core is not None:
                                     self.on_load_core(c_path)
-                            imgui.end_child()
+                        imgui.end_child()
                     imgui.end_menu()
 
                 if self.dynamic_option_choices and self.on_core_option_changed is not None:
@@ -1608,13 +1608,13 @@ class VyperOverlay:
                                     imgui.set_item_default_focus()
                             imgui.end_combo()
                         imgui.separator()
-                    imgui.end_child()
-                    imgui.separator()
-                    if imgui.button("Core Downloader...", imgui.ImVec2(-1.0, 0.0)):
-                        subprocess.Popen([sys.executable, "-m", "vyperdrive.core_downloader"])
-                        imgui.close_current_popup()
+                imgui.end_child()
+                imgui.separator()
+                if imgui.button("Core Downloader...", imgui.ImVec2(-1.0, 0.0)):
+                    subprocess.Popen([sys.executable, "-m", "vyperdrive.core_downloader"])
+                    imgui.close_current_popup()
 
-                # these need to be auto-populated from the loaded CORE!
+            # these need to be auto-populated from the loaded CORE!
 
                 # CPU Overclock Combo
                 """imgui.text("68K CPU Overclock:")
@@ -1723,7 +1723,7 @@ class VyperOverlay:
                             if imgui.is_item_hovered() and imgui.is_mouse_double_clicked(0):
                                 self.on_load_rom(rom_path)
                                 imgui.close_current_popup()
-                        imgui.end_child()
+                    imgui.end_child()
                     imgui.same_line()
                     if imgui.begin_child(
                         "RomArtPreview", imgui.ImVec2(500.0, 500.0), imgui.ChildFlags_.borders
@@ -1981,7 +1981,7 @@ class VyperOverlay:
                                     self.video.save()
                                     if self.on_shader_changed is not None:
                                         self.on_shader_changed(s_path)
-                            imgui.end_child()
+                        imgui.end_child()
                     imgui.end_menu()
 
                 imgui.separator()
@@ -2610,7 +2610,7 @@ class VyperOverlay:
                     imgui.text(
                         f"{base_addr + row_off:06X} | {hex_left:<23}  {hex_right:<23} | {ascii_part}"
                     )
-                imgui.end_child()
+            imgui.end_child()
         imgui.end()
 
     # -------------------------------------------------------------------------
@@ -2671,7 +2671,7 @@ class VyperOverlay:
                 if self._py_scroll_bottom:
                     imgui.set_scroll_here_y(1.0)
                     self._py_scroll_bottom = False
-                imgui.end_child()
+            imgui.end_child()
 
             imgui.set_next_item_width(-65.0)
             submitted, self._py_input = imgui.input_text(
