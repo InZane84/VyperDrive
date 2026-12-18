@@ -934,6 +934,8 @@ class VyperOverlay:
         self.state_slot: int = 0
         self._state_status: str = ""
         self.ghost_replay_mode: bool = False
+        self.ghost_opacity: float = 0.62
+        self.ghost_status_txt: str = ""
 
         self.visible = True
         self.paused = False
@@ -1162,7 +1164,8 @@ class VyperOverlay:
                 )
 
 
-            right_txt = f"Slot {self.state_slot} (.ss{self.state_slot})  |  {fps:.1f} FPS"
+            g_part = f"  |  {self.ghost_status_txt}" if self.ghost_status_txt else ""
+            right_txt = f"Slot {self.state_slot} (.ss{self.state_slot}){g_part}  |  {fps:.1f} FPS"
             text_w = imgui.calc_text_size(right_txt).x
             avail_x = imgui.get_content_region_avail().x
             if avail_x > text_w + 12.0:
@@ -1809,21 +1812,40 @@ class VyperOverlay:
                         self._state_status = ""
 
                 imgui.separator()
-                if imgui.menu_item(f"Save State to Slot {self.state_slot}", "F5", False, True)[0]:
+                save_lbl = (
+                    f"Start Ghost Recording (Slot {self.state_slot})"
+                    if self.ghost_replay_mode
+                    else f"Save State to Slot {self.state_slot}"
+                )
+                if imgui.menu_item(save_lbl, "F5", False, True)[0]:
                     if self.on_save_state is not None:
                         self.on_save_state(self.state_slot)
                         self._state_status = (
-                            f"Saved to Slot {self.state_slot} (.ss{self.state_slot})"
+                            f"Recording Ghost from Slot {self.state_slot}..."
+                            if self.ghost_replay_mode
+                            else f"Saved to Slot {self.state_slot} (.ss{self.state_slot})"
                         )
 
-                if imgui.menu_item(f"Load State from Slot {self.state_slot}", "F8", False, True)[0]:
+                load_lbl = (
+                    f"Load Ghost Recording (Slot {self.state_slot})"
+                    if self.ghost_replay_mode
+                    else f"Load State from Slot {self.state_slot}"
+                )
+                if imgui.menu_item(load_lbl, "F8", False, True)[0]:
                     if self.on_load_state is not None:
                         ok = self.on_load_state(self.state_slot)
-                        self._state_status = (
-                            f"Loaded Slot {self.state_slot} (.ss{self.state_slot})"
-                            if ok
-                            else f"Slot {self.state_slot} (.ss{self.state_slot}) is empty!"
-                        )
+                        if self.ghost_replay_mode:
+                            self._state_status = (
+                                f"Playing Ghost from Slot {self.state_slot}"
+                                if ok
+                                else f"Slot {self.state_slot} (.ss{self.state_slot}) is empty!"
+                            )
+                        else:
+                            self._state_status = (
+                                f"Loaded Slot {self.state_slot} (.ss{self.state_slot})"
+                                if ok
+                                else f"Slot {self.state_slot} (.ss{self.state_slot}) is empty!"
+                            )
 
                 if self._state_status:
                     imgui.separator()
@@ -1860,12 +1882,17 @@ class VyperOverlay:
                 )
                 if imgui.is_item_hovered():
                     imgui.set_tooltip(
-                        "Records inputs on Save/Load State so previous attempts can play back as a ghost."
+                        "When enabled, Save State (F5) starts recording a ghost run and Load State (F8) plays it back."
                     )
                 if ch_ghost and not self.ghost_replay_mode:
                     on_ghost_off = getattr(self, "on_ghost_mode_disabled", None)
                     if callable(on_ghost_off):
                         on_ghost_off()
+                if self.ghost_replay_mode:
+                    imgui.set_next_item_width(150.0)
+                    _, self.ghost_opacity = imgui.slider_float(
+                        "Ghost Opacity", self.ghost_opacity, 0.15, 1.0, "%.2f"
+                    )
                 imgui.end_menu()
 
             # --- Controls Dropdown ---

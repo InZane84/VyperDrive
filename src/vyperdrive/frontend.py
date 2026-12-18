@@ -2394,6 +2394,10 @@ def run_core(
                 overlay.ui.clear_image_cache()
             print(f"[STATE] Saved -> {state_path.name} ({len(blob)} bytes)")
             if overlay.ghost_replay_mode and not core.hw_render_enabled:
+                ghost_player.stop()
+                overlay.ghost_status_txt = "REC GHOST"
+                ghost_recorder.start(core.core_name, current_rom.name, blob)
+            if overlay.ghost_replay_mode and not core.hw_render_enabled:
                 ghost_recorder.start(core.core_name, current_rom.name, blob)
 
     def handle_load_state(slot: int | None = None) -> bool:
@@ -2429,10 +2433,10 @@ def run_core(
                 finished = ghost_recorder.stop()
                 if finished is not None:
                     ghost_recorder.save_to_disk(ghost_disk)
+                overlay.ghost_status_txt = ""
                 replay_rec = ghost_recorder.last_completed or ghost_recorder.load_from_disk(ghost_disk)
                 if replay_rec is not None and core_path is not None:
                     ghost_player.start(core_path, current_rom, replay_rec, core.core_options)
-                ghost_recorder.start(core.core_name, current_rom.name, raw_state)
         return bool(ok)
 
     def handle_launch_p2_instance() -> str:
@@ -2489,7 +2493,7 @@ def run_core(
         on_launch_p2_instance=handle_launch_p2_instance,
         # net_host=net_host,
     )
-    overlay.on_ghost_mode_disabled = lambda: (ghost_recorder.stop(), ghost_player.stop(), print("[GHOST] Ghost Replay Mode disabled"))
+    overlay.on_ghost_mode_disabled = lambda: (ghost_recorder.stop(), ghost_player.stop(), setattr(overlay, "ghost_status_txt", ""), print("[GHOST] Ghost Replay Mode disabled"))
     overlay.resolved_udp_remote = initial_resolved_remote
     if os.environ.get("VYPERDRIVE_SYSTEM_DIR"):
         overlay.net_settings.system_dir_override = os.environ["VYPERDRIVE_SYSTEM_DIR"]
@@ -2964,6 +2968,7 @@ def run_core(
                         ghost_recorder.record_frame(p1_retro_bits, eff_p2_bits)
                     if ghost_player.active:
                         if ghost_player.step() and core.frame_buffer and ghost_player.core and ghost_player.core.frame_buffer:
+                            overlay.ghost_status_txt = f"GHOST {ghost_player.cursor}/{len(ghost_player.recording.frames)}"
                             core.frame_buffer = composite_ghost_frame(
                                 core.frame_buffer,
                                 ghost_player.core.frame_buffer,
@@ -2971,7 +2976,10 @@ def run_core(
                                 core.frame_height,
                                 core.frame_pitch,
                                 core.pixel_format,
+                                opacity=overlay.ghost_opacity,
                             )
+                        else:
+                            overlay.ghost_status_txt = ""
 
                     # Stream framebuffer + PCM audio to connected Guest Client
                     # if net_host.client_addr is not None and core.frame_buffer:
