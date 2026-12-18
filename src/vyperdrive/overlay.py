@@ -1794,6 +1794,12 @@ class VyperOverlay:
                 if changed:
                     self.state_slot = new_slot
                     self._state_status = ""
+                if imgui.is_item_hovered():
+                    wheel = imgui.get_io().mouse_wheel
+                    if wheel != 0.0:
+                        step = -1 if wheel > 0.0 else 1
+                        self.state_slot = (self.state_slot + step) % 10
+                        self._state_status = ""
 
                 imgui.separator()
                 if imgui.menu_item(f"Save State to Slot {self.state_slot}", "F5", False, True)[0]:
