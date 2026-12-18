@@ -2306,6 +2306,47 @@ def run_core(
         is_fs = bool(flags & sdl2.SDL_WINDOW_FULLSCREEN_DESKTOP)
         sdl2.SDL_SetWindowFullscreen(window, 0 if is_fs else sdl2.SDL_WINDOW_FULLSCREEN_DESKTOP)
 
+    def capture_hw_thumbnail(out_path: Path) -> bool:
+        try:
+            from sdl2 import sdlimage
+            glReadPixels = gl_fbo._proc(b"glReadPixels", None, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_uint, ctypes.c_uint, ctypes.c_void_p)
+            gl_fbo.glPixelStorei(0x0D05, 1)
+            raw = None
+            bw, bh = int(core.frame_width), int(core.frame_height)
+            vk_tex_id = locals().get("self_last_vk_tex", 0)
+            if core.vk_context is not None and vk_tex_id and bw > 0 and bh > 0:
+                fid = ctypes.c_uint(0)
+                gl_fbo.glGenFramebuffers(1, ctypes.byref(fid))
+                tmp_fbo = int(fid.value)
+                gl_fbo.glBindFramebuffer(gl_fbo.GL_READ_FRAMEBUFFER, tmp_fbo)
+                gl_fbo.glFramebufferTexture2D(gl_fbo.GL_READ_FRAMEBUFFER, gl_fbo.GL_COLOR_ATTACHMENT0, gl_fbo.GL_TEXTURE_2D, int(vk_tex_id), 0)
+                cand = np.empty((bh, bw, 4), dtype=np.uint8)
+                glReadPixels(0, 0, bw, bh, gl_fbo.GL_RGBA, gl_fbo.GL_UNSIGNED_BYTE, cand.ctypes.data_as(ctypes.c_void_p))
+                gl_fbo.glBindFramebuffer(gl_fbo.GL_READ_FRAMEBUFFER, 0)
+                fid = ctypes.c_uint(tmp_fbo)
+                gl_fbo.glDeleteFramebuffers(1, ctypes.byref(fid))
+                if cand[:, :, :3].any():
+                    raw = np.ascontiguousarray(cand[::-1])
+            elif core.vk_context is None and gl_fbo.fbo and bw > 0 and bh > 0:
+                gl_fbo.glBindFramebuffer(gl_fbo.GL_READ_FRAMEBUFFER, gl_fbo.fbo)
+                cand = np.empty((bh, bw, 4), dtype=np.uint8)
+                glReadPixels(0, 0, bw, bh, gl_fbo.GL_RGBA, gl_fbo.GL_UNSIGNED_BYTE, cand.ctypes.data_as(ctypes.c_void_p))
+                gl_fbo.glBindFramebuffer(gl_fbo.GL_READ_FRAMEBUFFER, 0)
+                if cand[:, :, :3].any():
+                    raw = np.ascontiguousarray(cand[::-1]) if core.hw_bottom_left_origin else cand
+            if raw is not None and bw > 0 and bh > 0:
+                raw[:, :, 3] = 255
+                surf = sdl2.SDL_CreateRGBSurfaceWithFormatFrom(raw.ctypes.data_as(ctypes.c_void_p), bw, bh, 32, bw * 4, sdl2.SDL_PIXELFORMAT_ABGR8888)
+                if surf:
+                    try:
+                        sdlimage.IMG_SavePNG(surf, str(out_path).encode("utf-8"))
+                    finally:
+                        sdl2.SDL_FreeSurface(surf)
+                return True
+        except Exception as exc:
+            print(f"[STATE] Pre-serialize HW thumbnail skipped: {exc}")
+        return False
+
     pending_hw_thumb: Path | None = None
 
     def handle_save_state(slot: int | None = None) -> None:
@@ -2315,12 +2356,17 @@ def run_core(
             return
 
         s = overlay.state_slot if slot is None else slot
+        state_path = state_path_for(current_rom, s)
+        tp = state_path.with_name(f"{state_path.name}.png")
 
         use_hw_ctx = bool(core.hw_frame_rendered and core_gl_ctx)
+        pre_captured = False
         if use_hw_ctx:
             sdl2.SDL_RenderFlush(renderer)
             sdl2.SDL_GL_MakeCurrent(window, core_gl_ctx)
         try:
+            if use_hw_ctx:
+                pre_captured = capture_hw_thumbnail(tp)
             blob = core.serialize_state(compress_level=3)
         finally:
             if use_hw_ctx:
@@ -2329,11 +2375,12 @@ def run_core(
                 overlay.ui.invalidate_textures()
 
         if blob:
-            state_path = state_path_for(current_rom, s)
             state_path.write_bytes(blob)
-            tp = state_path.with_name(f"{state_path.name}.png")
             if core.hw_frame_rendered:
-                pending_hw_thumb = tp
+                if pre_captured:
+                    overlay.ui.clear_image_cache()
+                else:
+                    pending_hw_thumb = tp
             else:
                 capture_state_thumbnail(tp)
                 overlay.ui.clear_image_cache()
@@ -3076,20 +3123,36 @@ def run_core(
                         from sdl2 import sdlimage
                         glReadPixels = gl_fbo._proc(b"glReadPixels", None, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_uint, ctypes.c_uint, ctypes.c_void_p)
                         gl_fbo.glPixelStorei(0x0D05, 1)
-                        if core.vk_context is None and gl_fbo.fbo:
-                            bw, bh = int(core.frame_width), int(core.frame_height)
-                            flip_y = bool(core.hw_bottom_left_origin)
-                            gl_fbo.glBindFramebuffer(gl_fbo.GL_READ_FRAMEBUFFER, gl_fbo.fbo)
-                        else:
-                            bw, bh = int(win_w.value), int(win_h.value)
-                            flip_y = True
-                        if bw > 0 and bh > 0:
+                        raw = None
+                        bw, bh = int(core.frame_width), int(core.frame_height)
+                        vk_tex_id = locals().get("ext_tex", 0) or locals().get("self_last_vk_tex", 0)
+                        if core.vk_context is not None and vk_tex_id and bw > 0 and bh > 0:
+                            fid = ctypes.c_uint(0)
+                            gl_fbo.glGenFramebuffers(1, ctypes.byref(fid))
+                            tmp_fbo = int(fid.value)
+                            gl_fbo.glBindFramebuffer(gl_fbo.GL_READ_FRAMEBUFFER, tmp_fbo)
+                            gl_fbo.glFramebufferTexture2D(gl_fbo.GL_READ_FRAMEBUFFER, gl_fbo.GL_COLOR_ATTACHMENT0, gl_fbo.GL_TEXTURE_2D, int(vk_tex_id), 0)
                             raw = np.empty((bh, bw, 4), dtype=np.uint8)
                             glReadPixels(0, 0, bw, bh, gl_fbo.GL_RGBA, gl_fbo.GL_UNSIGNED_BYTE, raw.ctypes.data_as(ctypes.c_void_p))
-                            if core.vk_context is None and gl_fbo.fbo:
+                            gl_fbo.glBindFramebuffer(gl_fbo.GL_READ_FRAMEBUFFER, 0)
+                            fid = ctypes.c_uint(tmp_fbo)
+                            gl_fbo.glDeleteFramebuffers(1, ctypes.byref(fid))
+                            raw = np.ascontiguousarray(raw[::-1])
+                        elif core.vk_context is None and gl_fbo.fbo and bw > 0 and bh > 0:
+                            gl_fbo.glBindFramebuffer(gl_fbo.GL_READ_FRAMEBUFFER, gl_fbo.fbo)
+                            cand = np.empty((bh, bw, 4), dtype=np.uint8)
+                            glReadPixels(0, 0, bw, bh, gl_fbo.GL_RGBA, gl_fbo.GL_UNSIGNED_BYTE, cand.ctypes.data_as(ctypes.c_void_p))
+                            gl_fbo.glBindFramebuffer(gl_fbo.GL_READ_FRAMEBUFFER, 0)
+                            if cand[:, :, :3].any():
+                                raw = np.ascontiguousarray(cand[::-1]) if core.hw_bottom_left_origin else cand
+                        if raw is None or not raw[:, :, :3].any():
+                            bw, bh = int(win_w.value), int(win_h.value)
+                            if bw > 0 and bh > 0:
                                 gl_fbo.glBindFramebuffer(gl_fbo.GL_READ_FRAMEBUFFER, 0)
-                            if flip_y:
+                                raw = np.empty((bh, bw, 4), dtype=np.uint8)
+                                glReadPixels(0, 0, bw, bh, gl_fbo.GL_RGBA, gl_fbo.GL_UNSIGNED_BYTE, raw.ctypes.data_as(ctypes.c_void_p))
                                 raw = np.ascontiguousarray(raw[::-1])
+                        if raw is not None and bw > 0 and bh > 0:
                             raw[:, :, 3] = 255
                             surf = sdl2.SDL_CreateRGBSurfaceWithFormatFrom(raw.ctypes.data_as(ctypes.c_void_p), bw, bh, 32, bw * 4, sdl2.SDL_PIXELFORMAT_ABGR8888)
                             if surf:
