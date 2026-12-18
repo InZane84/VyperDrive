@@ -2004,43 +2004,7 @@ def run_core(
                                 sdl2.SDL_FreeSurface(rgba)
                     finally:
                         sdl2.SDL_FreeSurface(surf)
-            elif core.hw_frame_rendered and core_gl_ctx:
-                sdl2.SDL_GL_MakeCurrent(window, core_gl_ctx)
-                try:
-                    gl_fbo._ensure_procs()
-                    glReadPixels = gl_fbo._proc(b"glReadPixels", None, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_uint, ctypes.c_uint, ctypes.c_void_p)
-                    vk_tex = locals().get("self_last_vk_tex", 0)
-                    tmp_fbo = 0
-                    if core.vk_context is not None and vk_tex:
-                        fid = ctypes.c_uint(0)
-                        gl_fbo.glGenFramebuffers(1, ctypes.byref(fid))
-                        tmp_fbo = int(fid.value)
-                        gl_fbo.glBindFramebuffer(gl_fbo.GL_READ_FRAMEBUFFER, tmp_fbo)
-                        gl_fbo.glFramebufferTexture2D(gl_fbo.GL_READ_FRAMEBUFFER, gl_fbo.GL_COLOR_ATTACHMENT0, gl_fbo.GL_TEXTURE_2D, vk_tex, 0)
-                        flip_y = True
-                    elif gl_fbo.fbo:
-                        gl_fbo.glBindFramebuffer(gl_fbo.GL_READ_FRAMEBUFFER, gl_fbo.fbo)
-                        flip_y = bool(core.hw_bottom_left_origin)
-                    else:
-                        return
-                    gl_fbo.glPixelStorei(0x0D05, 1)
-                    raw = np.empty((h, w, 4), dtype=np.uint8)
-                    glReadPixels(0, 0, w, h, gl_fbo.GL_RGBA, gl_fbo.GL_UNSIGNED_BYTE, raw.ctypes.data_as(ctypes.c_void_p))
-                    if tmp_fbo:
-                        fid = ctypes.c_uint(tmp_fbo)
-                        gl_fbo.glDeleteFramebuffers(1, ctypes.byref(fid))
-                    gl_fbo.glBindFramebuffer(gl_fbo.GL_FRAMEBUFFER, 0)
-                    if flip_y:
-                        raw = np.ascontiguousarray(raw[::-1])
-                    raw[:, :, 3] = 255
-                    surf = sdl2.SDL_CreateRGBSurfaceWithFormatFrom(raw.ctypes.data_as(ctypes.c_void_p), w, h, 32, w * 4, sdl2.SDL_PIXELFORMAT_ABGR8888)
-                    if surf:
-                        try:
-                            sdlimage.IMG_SavePNG(surf, str(out_path).encode("utf-8"))
-                        finally:
-                            sdl2.SDL_FreeSurface(surf)
-                finally:
-                    sdl2.SDL_GL_MakeCurrent(window, gl_ctx)
+
         except Exception as exc:
             print(f"[STATE] Thumbnail capture skipped: {exc}")
 
@@ -2342,22 +2306,37 @@ def run_core(
         is_fs = bool(flags & sdl2.SDL_WINDOW_FULLSCREEN_DESKTOP)
         sdl2.SDL_SetWindowFullscreen(window, 0 if is_fs else sdl2.SDL_WINDOW_FULLSCREEN_DESKTOP)
 
+    pending_hw_thumb: Path | None = None
+
     def handle_save_state(slot: int | None = None) -> None:
 
-        if core is None or not core.game_loaded:
-            return
-
-        if not core.game_loaded or current_rom is None:
+        nonlocal pending_hw_thumb
+        if core is None or not core.game_loaded or current_rom is None:
             return
 
         s = overlay.state_slot if slot is None else slot
 
-        blob = core.serialize_state(compress_level=3)
+        use_hw_ctx = bool(core.hw_frame_rendered and core_gl_ctx)
+        if use_hw_ctx:
+            sdl2.SDL_RenderFlush(renderer)
+            sdl2.SDL_GL_MakeCurrent(window, core_gl_ctx)
+        try:
+            blob = core.serialize_state(compress_level=3)
+        finally:
+            if use_hw_ctx:
+                sdl2.SDL_GL_MakeCurrent(window, gl_ctx)
+                sdl2.SDL_RenderFlush(renderer)
+                overlay.ui.invalidate_textures()
+
         if blob:
             state_path = state_path_for(current_rom, s)
             state_path.write_bytes(blob)
-            capture_state_thumbnail(state_path.with_name(f"{state_path.name}.png"))
-            overlay.ui.clear_image_cache()
+            tp = state_path.with_name(f"{state_path.name}.png")
+            if core.hw_frame_rendered:
+                pending_hw_thumb = tp
+            else:
+                capture_state_thumbnail(tp)
+                overlay.ui.clear_image_cache()
             print(f"[STATE] Saved -> {state_path.name} ({len(blob)} bytes)")
 
     def handle_load_state(slot: int | None = None) -> bool:
@@ -2372,7 +2351,19 @@ def run_core(
             print(f"[STATE] No save state found: {state_path.name}")
             return False
 
-        ok = core.deserialize_state(state_path.read_bytes())
+        raw_state = state_path.read_bytes()
+        use_hw_ctx = bool(core.hw_frame_rendered and core_gl_ctx)
+        if use_hw_ctx:
+            sdl2.SDL_RenderFlush(renderer)
+            sdl2.SDL_GL_MakeCurrent(window, core_gl_ctx)
+        try:
+            ok = core.deserialize_state(raw_state)
+        finally:
+            if use_hw_ctx:
+                sdl2.SDL_GL_MakeCurrent(window, gl_ctx)
+                sdl2.SDL_RenderFlush(renderer)
+                overlay.ui.invalidate_textures()
+
         if ok:
             rewind_buffer.clear()
             print(f"[STATE] Loaded <- {state_path.name}")
@@ -3080,6 +3071,37 @@ def run_core(
                         gamma=overlay.video.gamma,
                         brightness=overlay.video.brightness,
                     )
+                if pending_hw_thumb is not None:
+                    try:
+                        from sdl2 import sdlimage
+                        glReadPixels = gl_fbo._proc(b"glReadPixels", None, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_uint, ctypes.c_uint, ctypes.c_void_p)
+                        gl_fbo.glPixelStorei(0x0D05, 1)
+                        if core.vk_context is None and gl_fbo.fbo:
+                            bw, bh = int(core.frame_width), int(core.frame_height)
+                            flip_y = bool(core.hw_bottom_left_origin)
+                            gl_fbo.glBindFramebuffer(gl_fbo.GL_READ_FRAMEBUFFER, gl_fbo.fbo)
+                        else:
+                            bw, bh = int(win_w.value), int(win_h.value)
+                            flip_y = True
+                        if bw > 0 and bh > 0:
+                            raw = np.empty((bh, bw, 4), dtype=np.uint8)
+                            glReadPixels(0, 0, bw, bh, gl_fbo.GL_RGBA, gl_fbo.GL_UNSIGNED_BYTE, raw.ctypes.data_as(ctypes.c_void_p))
+                            if core.vk_context is None and gl_fbo.fbo:
+                                gl_fbo.glBindFramebuffer(gl_fbo.GL_READ_FRAMEBUFFER, 0)
+                            if flip_y:
+                                raw = np.ascontiguousarray(raw[::-1])
+                            raw[:, :, 3] = 255
+                            surf = sdl2.SDL_CreateRGBSurfaceWithFormatFrom(raw.ctypes.data_as(ctypes.c_void_p), bw, bh, 32, bw * 4, sdl2.SDL_PIXELFORMAT_ABGR8888)
+                            if surf:
+                                try:
+                                    sdlimage.IMG_SavePNG(surf, str(pending_hw_thumb).encode("utf-8"))
+                                finally:
+                                    sdl2.SDL_FreeSurface(surf)
+                            overlay.ui.clear_image_cache()
+                    except Exception as exc:
+                        print(f"[STATE] HW thumbnail skipped: {exc}")
+                    finally:
+                        pending_hw_thumb = None
                 sdl2.SDL_GL_MakeCurrent(window, gl_ctx)
                 sdl2.SDL_RenderFlush(renderer)
 
