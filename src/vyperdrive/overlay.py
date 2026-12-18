@@ -1722,7 +1722,8 @@ class VyperOverlay:
                             )
                             if clicked:
                                 self._hovered_rom = rom_path
-                            if imgui.is_item_hovered() and imgui.is_mouse_double_clicked(0):
+                            has_core = bool(self.core_name and self.core_name != "default")
+                            if has_core and imgui.is_item_hovered() and imgui.is_mouse_double_clicked(0):
                                 self.on_load_rom(rom_path)
                                 imgui.close_current_popup()
                     imgui.end_child()
@@ -1771,9 +1772,14 @@ class VyperOverlay:
                                 imgui.set_cursor_pos_y(
                                     imgui.get_cursor_pos_y() + avail_after.y - btn_h
                                 )
+                            has_core = bool(self.core_name and self.core_name != "default")
+                            imgui.begin_disabled(not has_core)
                             if imgui.button("Launch Selected", imgui.ImVec2(-1.0, btn_h)):
                                 self.on_load_rom(preview_rom)
                                 imgui.close_current_popup()
+                            imgui.end_disabled()
+                            if not has_core and imgui.is_item_hovered(imgui.HoveredFlags_.allow_when_disabled):
+                                imgui.set_tooltip("Load a libretro core first (Core -> Load Core (.so))")
                         else:
                             imgui.text_disabled(
                                 "Load a CORE first then click on ROM title to preview..."

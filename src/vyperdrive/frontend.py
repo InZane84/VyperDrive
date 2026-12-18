@@ -2319,6 +2319,9 @@ def run_core(
     def handle_load_rom(new_rom: Path) -> None:
 
         nonlocal current_rom
+        if core is None:
+            print("[CORE] No libretro core loaded. Select one under Core -> Load Core (.so).")
+            return
         current_rom = new_rom
         boot_rom(current_rom)
         # overlay.visible = False
@@ -3207,7 +3210,7 @@ def run_core(
                 now = time.perf_counter()
                 last_fps = 60.0 / max(1e-6, now - window_start)
                 window_start = now
-                if current_rom is not None and core.game_loaded and frame % 300 == 0:
+                if current_rom is not None and core is not None and core.game_loaded and frame % 300 == 0:
                     core.save_sram(sram_path_for(current_rom))
 
     finally:
