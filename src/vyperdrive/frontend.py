@@ -1973,6 +1973,77 @@ def run_core(
         state_root.mkdir(parents=True, exist_ok=True)
         return state_root / f"{rom.stem}.ss{slot}"
 
+    def get_active_state_thumb(slot: int) -> Path | None:
+        if core is None or not core.game_loaded or current_rom is None:
+            return None
+        sp = state_path_for(current_rom, slot)
+        tp = sp.with_name(f"{sp.name}.png")
+        return tp if (sp.is_file() and tp.is_file()) else None
+
+    def capture_state_thumbnail(out_path: Path) -> None:
+        if core is None or not core.game_loaded:
+            return
+        try:
+            from sdl2 import sdlimage
+            w, h = int(core.frame_width), int(core.frame_height)
+            if w <= 0 or h <= 0:
+                return
+            if not core.hw_frame_rendered and core.frame_buffer:
+                bpp = 4 if core.pixel_format == RETRO_PIXEL_FORMAT_XRGB8888 else 2
+                buf = ctypes.create_string_buffer(core.frame_buffer)
+                surf = sdl2.SDL_CreateRGBSurfaceWithFormatFrom(
+                    ctypes.cast(buf, ctypes.c_void_p), w, h, bpp * 8, int(core.frame_pitch), get_sdl_pixel_format(core.pixel_format)
+                )
+                if surf:
+                    try:
+                        rgba = sdl2.SDL_ConvertSurfaceFormat(surf, sdl2.SDL_PIXELFORMAT_ABGR8888, 0)
+                        if rgba:
+                            try:
+                                sdlimage.IMG_SavePNG(rgba, str(out_path).encode("utf-8"))
+                            finally:
+                                sdl2.SDL_FreeSurface(rgba)
+                    finally:
+                        sdl2.SDL_FreeSurface(surf)
+            elif core.hw_frame_rendered and core_gl_ctx:
+                sdl2.SDL_GL_MakeCurrent(window, core_gl_ctx)
+                try:
+                    gl_fbo._ensure_procs()
+                    glReadPixels = gl_fbo._proc(b"glReadPixels", None, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_uint, ctypes.c_uint, ctypes.c_void_p)
+                    vk_tex = locals().get("self_last_vk_tex", 0)
+                    tmp_fbo = 0
+                    if core.vk_context is not None and vk_tex:
+                        fid = ctypes.c_uint(0)
+                        gl_fbo.glGenFramebuffers(1, ctypes.byref(fid))
+                        tmp_fbo = int(fid.value)
+                        gl_fbo.glBindFramebuffer(gl_fbo.GL_READ_FRAMEBUFFER, tmp_fbo)
+                        gl_fbo.glFramebufferTexture2D(gl_fbo.GL_READ_FRAMEBUFFER, gl_fbo.GL_COLOR_ATTACHMENT0, gl_fbo.GL_TEXTURE_2D, vk_tex, 0)
+                        flip_y = True
+                    elif gl_fbo.fbo:
+                        gl_fbo.glBindFramebuffer(gl_fbo.GL_READ_FRAMEBUFFER, gl_fbo.fbo)
+                        flip_y = bool(core.hw_bottom_left_origin)
+                    else:
+                        return
+                    gl_fbo.glPixelStorei(0x0D05, 1)
+                    raw = np.empty((h, w, 4), dtype=np.uint8)
+                    glReadPixels(0, 0, w, h, gl_fbo.GL_RGBA, gl_fbo.GL_UNSIGNED_BYTE, raw.ctypes.data_as(ctypes.c_void_p))
+                    if tmp_fbo:
+                        fid = ctypes.c_uint(tmp_fbo)
+                        gl_fbo.glDeleteFramebuffers(1, ctypes.byref(fid))
+                    gl_fbo.glBindFramebuffer(gl_fbo.GL_FRAMEBUFFER, 0)
+                    if flip_y:
+                        raw = np.ascontiguousarray(raw[::-1])
+                    raw[:, :, 3] = 255
+                    surf = sdl2.SDL_CreateRGBSurfaceWithFormatFrom(raw.ctypes.data_as(ctypes.c_void_p), w, h, 32, w * 4, sdl2.SDL_PIXELFORMAT_ABGR8888)
+                    if surf:
+                        try:
+                            sdlimage.IMG_SavePNG(surf, str(out_path).encode("utf-8"))
+                        finally:
+                            sdl2.SDL_FreeSurface(surf)
+                finally:
+                    sdl2.SDL_GL_MakeCurrent(window, gl_ctx)
+        except Exception as exc:
+            print(f"[STATE] Thumbnail capture skipped: {exc}")
+
     HW_RESPAWN_KEYWORDS = (
         "azahar",
         "azahar_libretro",
@@ -2282,24 +2353,27 @@ def run_core(
         if blob:
             state_path = state_path_for(current_rom, s)
             state_path.write_bytes(blob)
+            capture_state_thumbnail(state_path.with_name(f"{state_path.name}.png"))
+            overlay.ui.clear_image_cache()
             print(f"[STATE] Saved -> {state_path.name} ({len(blob)} bytes)")
 
-    def handle_load_state(slot: int | None = None) -> None:
+    def handle_load_state(slot: int | None = None) -> bool:
 
         if core is None or not core.game_loaded or current_rom is None:
-            return
+            return False
 
         s = overlay.state_slot if slot is None else slot
 
         state_path = state_path_for(current_rom, s)
         if not state_path.exists():
             print(f"[STATE] No save state found: {state_path.name}")
-            return
+            return False
 
         ok = core.deserialize_state(state_path.read_bytes())
         if ok:
             rewind_buffer.clear()
             print(f"[STATE] Loaded <- {state_path.name}")
+        return bool(ok)
 
     def handle_launch_p2_instance() -> str:
         import subprocess
@@ -2347,6 +2421,7 @@ def run_core(
         on_toggle_fullscreen=toggle_fullscreen,
         on_save_state=handle_save_state,
         on_load_state=handle_load_state,
+        get_state_thumb_path=get_active_state_thumb,
         on_core_option_changed=lambda k, v: (
             core.set_core_option(k, v) if core is not None else None
         ),

@@ -781,7 +781,7 @@ class SDL2ImGuiRenderer:
         try:
             from sdl2 import sdlimage
 
-            raw_surf = sdlimage.IMG_Load(key.encode("utf-8"))
+            raw_surf = sdlimage.IMG_Load(str(img_path).encode("utf-8"))
             if not raw_surf:
                 return None
             rgba_surf = sdl2.SDL_ConvertSurfaceFormat(raw_surf, sdl2.SDL_PIXELFORMAT_ABGR8888, 0)
@@ -845,7 +845,7 @@ class VyperOverlay:
         on_load_rom: Callable[[Path], None],
         on_quit: Callable[[], None],
         on_save_state: Callable[[], None],
-        on_load_state: Callable[[], None],
+        on_load_state: Callable[[int], bool],
         on_power_off: Callable[[], None] | None = None,
         hw: dict[str, Any] | None = None,
         on_core_option_changed: Callable[[str, str], None] | None = None,
@@ -856,8 +856,10 @@ class VyperOverlay:
         on_toggle_fullscreen: Callable[[], None] | None = None,
         on_launch_p2_instance: Callable[[], str] | None = None,
         on_theme_changed: Callable[[str], None] | None = None,
+        get_state_thumb_path: Callable[[int], Path | None] | None = None,
     ) -> None:
         self.on_theme_changed = on_theme_changed
+        self.get_state_thumb_path = get_state_thumb_path
         self.ui = SDL2ImGuiRenderer(window, renderer)
         self.show_hidden_dirs: bool = True
         self.on_toggle_fullscreen = on_toggle_fullscreen
@@ -1813,6 +1815,31 @@ class VyperOverlay:
                 if self._state_status:
                     imgui.separator()
                     imgui.text_colored((0.4, 0.9, 0.5, 1.0), self._state_status)
+
+                tp = self.get_state_thumb_path(self.state_slot) if self.get_state_thumb_path else None
+                if tp is not None and tp.is_file():
+                    imgui.separator()
+                    box_w = max(240.0, imgui.get_content_region_avail().x)
+                    imgui.push_style_var(imgui.StyleVar_.window_padding, imgui.ImVec2(0.0, 0.0))
+                    if imgui.begin_child("SaveStateThumbBox", imgui.ImVec2(box_w, 200.0), imgui.ChildFlags_.borders):
+                        tex_info = self.ui.load_image_texture(tp)
+                        if tex_info is not None:
+                            tid, tw, th = tex_info
+                            avail = imgui.get_content_region_avail()
+                            imgui.image(imgui.ImTextureRef(tid), imgui.ImVec2(max(1.0, avail.x), max(1.0, avail.y)))
+                            if imgui.is_item_hovered():
+                                imgui.set_tooltip(f"Double-click to load Slot {self.state_slot} (.ss{self.state_slot})")
+                                if imgui.is_mouse_double_clicked(0) and self.on_load_state is not None:
+                                    ok = self.on_load_state(self.state_slot)
+                                    self._state_status = (
+                                        f"Loaded Slot {self.state_slot} (.ss{self.state_slot})"
+                                        if ok
+                                        else f"Failed to load Slot {self.state_slot} (.ss{self.state_slot})"
+                                    )
+                                    if ok:
+                                        imgui.close_current_popup()
+                    imgui.end_child()
+                    imgui.pop_style_var()
                 imgui.end_menu()
 
             # --- Controls Dropdown ---
