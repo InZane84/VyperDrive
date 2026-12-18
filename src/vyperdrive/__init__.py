@@ -17,4 +17,9 @@
 
 """VyperDrive - A libretro frontend."""
 
-__version__ = "0.5.2"
+from importlib.metadata import PackageNotFoundError, version as _pkg_version
+
+try:
+    __version__ = _pkg_version("vyperdrive")
+except PackageNotFoundError:
+    __version__ = "0.5.3"

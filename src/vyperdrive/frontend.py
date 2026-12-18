@@ -15,6 +15,11 @@
 # 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 
 
+from importlib.metadata import PackageNotFoundError, version as _pkg_version
+try:
+    _APP_VERSION = _pkg_version("vyperdrive")
+except PackageNotFoundError:
+    _APP_VERSION = "0.5.3"
 import ctypes
 import json
 import os
@@ -1860,7 +1865,7 @@ def run_core(
     )
 
     window = sdl2.SDL_CreateWindow(
-        b"VyperDrive - version 0.5.2",
+        f"VyperDrive - version {_APP_VERSION}".encode(),
         sdl2.SDL_WINDOWPOS_CENTERED,
         sdl2.SDL_WINDOWPOS_CENTERED,
         DEFAULT_WINDOW_WIDTH,
