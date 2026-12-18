@@ -31,6 +31,7 @@ from pathlib import Path
 import numpy as np
 import sdl2
 
+from .ghost import GhostPlayer, GhostRecorder, composite_ghost_frame
 from .libretro_core import (
     RETRO_DEVICE_ID_ANALOG_X,
     RETRO_DEVICE_ID_ANALOG_Y,
@@ -2352,6 +2353,8 @@ def run_core(
             print(f"[STATE] Pre-serialize HW thumbnail skipped: {exc}")
         return False
 
+    ghost_recorder = GhostRecorder()
+    ghost_player = GhostPlayer()
     pending_hw_thumb: Path | None = None
 
     def handle_save_state(slot: int | None = None) -> None:
@@ -2390,6 +2393,8 @@ def run_core(
                 capture_state_thumbnail(tp)
                 overlay.ui.clear_image_cache()
             print(f"[STATE] Saved -> {state_path.name} ({len(blob)} bytes)")
+            if overlay.ghost_replay_mode and not core.hw_render_enabled:
+                ghost_recorder.start(core.core_name, current_rom.name, blob)
 
     def handle_load_state(slot: int | None = None) -> bool:
 
@@ -2419,6 +2424,15 @@ def run_core(
         if ok:
             rewind_buffer.clear()
             print(f"[STATE] Loaded <- {state_path.name}")
+            if overlay.ghost_replay_mode and not core.hw_render_enabled:
+                ghost_disk = Path("replays") / f"{current_rom.stem}.ghost"
+                finished = ghost_recorder.stop()
+                if finished is not None:
+                    ghost_recorder.save_to_disk(ghost_disk)
+                replay_rec = ghost_recorder.last_completed or ghost_recorder.load_from_disk(ghost_disk)
+                if replay_rec is not None and core_path is not None:
+                    ghost_player.start(core_path, current_rom, replay_rec, core.core_options)
+                ghost_recorder.start(core.core_name, current_rom.name, raw_state)
         return bool(ok)
 
     def handle_launch_p2_instance() -> str:
@@ -2475,6 +2489,7 @@ def run_core(
         on_launch_p2_instance=handle_launch_p2_instance,
         # net_host=net_host,
     )
+    overlay.on_ghost_mode_disabled = lambda: (ghost_recorder.stop(), ghost_player.stop(), print("[GHOST] Ghost Replay Mode disabled"))
     overlay.resolved_udp_remote = initial_resolved_remote
     if os.environ.get("VYPERDRIVE_SYSTEM_DIR"):
         overlay.net_settings.system_dir_override = os.environ["VYPERDRIVE_SYSTEM_DIR"]
@@ -2652,6 +2667,7 @@ def run_core(
                 ):
                     cleanup_and_respawn(next_rom=None, next_core=target_core)
                 was_hw = core is not None and core.hw_render_enabled
+                ghost_player.stop()
                 if core is not None:
                     if was_hw and core_gl_ctx:
                         sdl2.SDL_GL_MakeCurrent(window, core_gl_ctx)
@@ -2944,6 +2960,18 @@ def run_core(
 
                     overlay.script_engine.step_frame()
                     core.step_frame()
+                    if ghost_recorder.recording:
+                        ghost_recorder.record_frame(p1_retro_bits, eff_p2_bits)
+                    if ghost_player.active:
+                        if ghost_player.step() and core.frame_buffer and ghost_player.core and ghost_player.core.frame_buffer:
+                            core.frame_buffer = composite_ghost_frame(
+                                core.frame_buffer,
+                                ghost_player.core.frame_buffer,
+                                core.frame_width,
+                                core.frame_height,
+                                core.frame_pitch,
+                                core.pixel_format,
+                            )
 
                     # Stream framebuffer + PCM audio to connected Guest Client
                     # if net_host.client_addr is not None and core.frame_buffer:
@@ -3335,6 +3363,7 @@ def run_core(
             sys.stdout.flush()
             sys.stderr.flush()
             os._exit(0)
+        ghost_player.stop()
         if core is not None:
             if core_gl_ctx:
                 sdl2.SDL_GL_MakeCurrent(window, core_gl_ctx)

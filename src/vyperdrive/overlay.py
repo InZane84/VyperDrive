@@ -933,6 +933,7 @@ class VyperOverlay:
         self.on_load_state = on_load_state
         self.state_slot: int = 0
         self._state_status: str = ""
+        self.ghost_replay_mode: bool = False
 
         self.visible = True
         self.paused = False
@@ -1852,6 +1853,19 @@ class VyperOverlay:
                                         imgui.close_current_popup()
                     imgui.end_child()
                     imgui.pop_style_var()
+
+                imgui.separator()
+                ch_ghost, self.ghost_replay_mode = imgui.checkbox(
+                    "Ghost Replay Mode", self.ghost_replay_mode
+                )
+                if imgui.is_item_hovered():
+                    imgui.set_tooltip(
+                        "Records inputs on Save/Load State so previous attempts can play back as a ghost."
+                    )
+                if ch_ghost and not self.ghost_replay_mode:
+                    on_ghost_off = getattr(self, "on_ghost_mode_disabled", None)
+                    if callable(on_ghost_off):
+                        on_ghost_off()
                 imgui.end_menu()
 
             # --- Controls Dropdown ---
