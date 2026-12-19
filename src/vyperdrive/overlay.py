@@ -577,21 +577,22 @@ class ControlBindings:
 
 class UIFontManager:
     CONFIG_PATH = os.path.expanduser("~/.config/vyperdrive/ui_font.json")
-    CANDIDATES = [
-        ("Default (ProggyClean)", None),
-        ("DejaVu Sans", "/usr/share/fonts/TTF/DejaVuSans.ttf"),
-        ("DejaVu Sans (Debian/Ubuntu)", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
-        ("Noto Sans", "/usr/share/fonts/noto/NotoSans-Regular.ttf"),
-        ("JetBrains Mono", "/usr/share/fonts/TTF/JetBrainsMono-Regular.ttf"),
-        ("Liberation Sans", "/usr/share/fonts/liberation/LiberationSans-Regular.ttf"),
-    ]
+    SKIP_KEYWORDS = (
+        "emoji", "symbol", "nerd", "awesome", "dingbat", "webding",
+        "wingding", "math", "braille", "lastresort", "unifont", "cjk",
+    )
 
-    def __init__(self):
+    def __init__(self, renderer=None):
+        self.renderer = renderer
         self.font_name = "DejaVu Sans"
         self.font_size = 17.0
         self.font_scale = 1.0
         self.fonts = {}
+        self.available_paths = {}
+        self.search_query = ""
+        self._pending_font = None
         self._load_config()
+        self._discover_english_fonts()
 
     def _load_config(self):
         try:
@@ -620,20 +621,73 @@ class UIFontManager:
         except Exception:
             pass
 
-    def register_fonts(self):
+    def _discover_english_fonts(self):
+        import subprocess
+        self.available_paths = {"Default (ProggyClean)": None}
+        found = {}
+        try:
+            out = subprocess.check_output(
+                ["fc-list", ":lang=en", "family", "style", "file"],
+                text=True,
+                stderr=subprocess.DEVNULL,
+            )
+            for line in out.splitlines():
+                # Format: /path/to/font.ttf: Family Name:style=Regular
+                parts = line.split(":")
+                if len(parts) < 2:
+                    continue
+                path = parts[0].strip()
+                low_path = path.lower()
+                if not low_path.endswith((".ttf", ".otf")):
+                    continue
+                if any(k in low_path for k in self.SKIP_KEYWORDS):
+                    continue
+                family = parts[1].split(",")[0].strip()
+                style = ""
+                for seg in parts[2:]:
+                    if seg.strip().startswith("style="):
+                        style = seg.strip()[6:].split(",")[0].strip()
+                        break
+                label = f"{family} ({style})" if style and style.lower() not in ("regular", "normal") else family
+                if label not in found:
+                    found[label] = path
+        except Exception:
+            pass
+
+        for name in sorted(found.keys(), key=lambda s: s.lower()):
+            self.available_paths[name] = found[name]
+
+    def _load_font_into_atlas(self, name):
+        if name in self.fonts:
+            return self.fonts[name]
         io = imgui.get_io()
-        self.fonts["Default (ProggyClean)"] = io.fonts.add_font_default()
-        seen_names = {"Default (ProggyClean)"}
-        for label, path in self.CANDIDATES:
-            if not path or label in seen_names or not os.path.exists(path):
-                continue
-            try:
-                fnt = io.fonts.add_font_from_file_ttf(path, self.font_size)
-                if fnt is not None:
-                    self.fonts[label] = fnt
-                    seen_names.add(label)
-            except Exception:
-                pass
+        if name == "Default (ProggyClean)":
+            fnt = io.fonts.add_font_default()
+            self.fonts[name] = fnt
+            return fnt
+        path = self.available_paths.get(name)
+        if not path or not os.path.exists(path):
+            return None
+        try:
+            fnt = io.fonts.add_font_from_file_ttf(path, self.font_size)
+            if fnt is not None:
+                self.fonts[name] = fnt
+                return fnt
+        except Exception:
+            pass
+        return None
+
+    def register_fonts(self):
+        self._load_font_into_atlas("Default (ProggyClean)")
+        if self.font_name in self.available_paths:
+            self._load_font_into_atlas(self.font_name)
+        for preferred in (
+            "DejaVu Sans", "Noto Sans", "Inter", "Roboto",
+            "JetBrains Mono", "Fira Code", "Liberation Sans",
+            "Cantarell", "Ubuntu", "Hack",
+        ):
+            if preferred in self.available_paths:
+                self._load_font_into_atlas(preferred)
         if self.font_name not in self.fonts:
             self.font_name = next((k for k in self.fonts if k != "Default (ProggyClean)"), "Default (ProggyClean)")
         self.apply_scale()
@@ -642,6 +696,23 @@ class UIFontManager:
         style = imgui.get_style()
         if hasattr(style, "font_scale_main"):
             style.font_scale_main = self.font_scale
+
+    def _rebuild_sdl_font_texture(self):
+        if self.renderer is not None and hasattr(self.renderer, "invalidate_textures"):
+            self.renderer.invalidate_textures()
+
+    def process_pending(self):
+        if not self._pending_font:
+            return
+        name = self._pending_font
+        self._pending_font = None
+        if name not in self.fonts:
+            fnt = self._load_font_into_atlas(name)
+            if fnt is None:
+                return
+            self._rebuild_sdl_font_texture()
+        self.font_name = name
+        self.save_config()
 
     def push_active(self):
         fnt = self.fonts.get(self.font_name)
@@ -656,14 +727,6 @@ class UIFontManager:
 
     def draw_menu(self):
         if imgui.begin_menu("Font"):
-            imgui.text_disabled("Font Family")
-            for name in list(self.fonts.keys()):
-                selected = (name == self.font_name)
-                clicked, _ = imgui.menu_item(name, "", selected)
-                if clicked and not selected:
-                    self.font_name = name
-                    self.save_config()
-            imgui.separator()
             imgui.text_disabled("UI Text Scale")
             for scale_val, label in [
                 (0.85, "85% (Compact)"),
@@ -678,6 +741,23 @@ class UIFontManager:
                     self.font_scale = scale_val
                     self.apply_scale()
                     self.save_config()
+
+            imgui.separator()
+            imgui.text_disabled(f"English Fonts ({len(self.available_paths)})")
+            imgui.set_next_item_width(240.0)
+            _, self.search_query = imgui.input_text("##font_search", self.search_query, 64)
+            imgui.separator()
+
+            q = self.search_query.strip().lower()
+            if imgui.begin_child("##font_list_scroll", imgui.ImVec2(280.0, 280.0), False):
+                for name in self.available_paths.keys():
+                    if q and q not in name.lower():
+                        continue
+                    selected = (name == self.font_name)
+                    clicked, _ = imgui.menu_item(name, "", selected)
+                    if clicked and not selected:
+                        self._pending_font = name
+                imgui.end_child()
             imgui.end_menu()
 
 
@@ -688,7 +768,8 @@ class SDL2ImGuiRenderer:
         self.window = window
         self.renderer = renderer
         self.ctx = imgui.create_context()
-        self.font_mgr = UIFontManager()
+        imgui.set_current_context(self.ctx)
+        self.font_mgr = UIFontManager(self)
         self.font_mgr.register_fonts()
 
         imgui.get_style().scale_all_sizes(1.15)
@@ -783,6 +864,7 @@ class SDL2ImGuiRenderer:
         mx, my = self._get_raw_mouse_pos()
         io.add_mouse_pos_event(mx, my)
         io.delta_time = 1.0 / 60.0
+        self.font_mgr.process_pending()
         imgui.new_frame()
         self._pushed_font = self.font_mgr.push_active()
 
