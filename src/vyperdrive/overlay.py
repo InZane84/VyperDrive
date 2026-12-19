@@ -1812,40 +1812,21 @@ class VyperOverlay:
                         self._state_status = ""
 
                 imgui.separator()
-                save_lbl = (
-                    f"Start Ghost Recording (Slot {self.state_slot})"
-                    if self.ghost_replay_mode
-                    else f"Save State to Slot {self.state_slot}"
-                )
-                if imgui.menu_item(save_lbl, "F5", False, True)[0]:
+                if imgui.menu_item(f"Save State to Slot {self.state_slot}", "F5", False, True)[0]:
                     if self.on_save_state is not None:
                         self.on_save_state(self.state_slot)
                         self._state_status = (
-                            f"Recording Ghost from Slot {self.state_slot}..."
-                            if self.ghost_replay_mode
-                            else f"Saved to Slot {self.state_slot} (.ss{self.state_slot})"
+                            f"Saved to Slot {self.state_slot} (.ss{self.state_slot})"
                         )
 
-                load_lbl = (
-                    f"Load Ghost Recording (Slot {self.state_slot})"
-                    if self.ghost_replay_mode
-                    else f"Load State from Slot {self.state_slot}"
-                )
-                if imgui.menu_item(load_lbl, "F8", False, True)[0]:
+                if imgui.menu_item(f"Load State from Slot {self.state_slot}", "F8", False, True)[0]:
                     if self.on_load_state is not None:
                         ok = self.on_load_state(self.state_slot)
-                        if self.ghost_replay_mode:
-                            self._state_status = (
-                                f"Playing Ghost from Slot {self.state_slot}"
-                                if ok
-                                else f"Slot {self.state_slot} (.ss{self.state_slot}) is empty!"
-                            )
-                        else:
-                            self._state_status = (
-                                f"Loaded Slot {self.state_slot} (.ss{self.state_slot})"
-                                if ok
-                                else f"Slot {self.state_slot} (.ss{self.state_slot}) is empty!"
-                            )
+                        self._state_status = (
+                            f"Loaded Slot {self.state_slot} (.ss{self.state_slot})"
+                            if ok
+                            else f"Slot {self.state_slot} (.ss{self.state_slot}) is empty!"
+                        )
 
                 if self._state_status:
                     imgui.separator()
@@ -1875,24 +1856,6 @@ class VyperOverlay:
                                         imgui.close_current_popup()
                     imgui.end_child()
                     imgui.pop_style_var()
-
-                imgui.separator()
-                ch_ghost, self.ghost_replay_mode = imgui.checkbox(
-                    "Ghost Replay Mode", self.ghost_replay_mode
-                )
-                if imgui.is_item_hovered():
-                    imgui.set_tooltip(
-                        "When enabled, Save State (F5) starts recording a ghost run and Load State (F8) plays it back."
-                    )
-                if ch_ghost and not self.ghost_replay_mode:
-                    on_ghost_off = getattr(self, "on_ghost_mode_disabled", None)
-                    if callable(on_ghost_off):
-                        on_ghost_off()
-                if self.ghost_replay_mode:
-                    imgui.set_next_item_width(150.0)
-                    _, self.ghost_opacity = imgui.slider_float(
-                        "Ghost Opacity", self.ghost_opacity, 0.15, 1.0, "%.2f"
-                    )
                 imgui.end_menu()
 
             # --- Controls Dropdown ---
@@ -2256,6 +2219,37 @@ class VyperOverlay:
                 _, self.show_vxor_window = imgui.menu_item(
                     "Time-Travel Replay (.vxor)", "", self.show_vxor_window, True
                 )
+                imgui.separator()
+                if imgui.begin_menu("Ghost Replay (Shadow Core)"):
+                    is_rec = self.ghost_status_txt == "REC GHOST"
+                    is_play = self.ghost_status_txt.startswith("GHOST ")
+                    if not is_rec:
+                        if imgui.menu_item("Record Ghost Run", "", False, True)[0]:
+                            cb = getattr(self, "on_ghost_record_start", None)
+                            if callable(cb):
+                                cb()
+                    else:
+                        if imgui.menu_item("Stop & Save Ghost", "", False, True)[0]:
+                            cb = getattr(self, "on_ghost_record_stop", None)
+                            if callable(cb):
+                                cb()
+                    if imgui.menu_item("Play Ghost Overlay", "", False, not is_rec)[0]:
+                        cb = getattr(self, "on_ghost_play", None)
+                        if callable(cb):
+                            cb()
+                    if is_play:
+                        if imgui.menu_item("Stop Ghost Overlay", "", False, True)[0]:
+                            cb = getattr(self, "on_ghost_stop", None)
+                            if callable(cb):
+                                cb()
+                    imgui.separator()
+                    imgui.set_next_item_width(160.0)
+                    _, self.ghost_opacity = imgui.slider_float(
+                        "Ghost Opacity", self.ghost_opacity, 0.15, 1.0, "%.2f"
+                    )
+                    if self.ghost_status_txt:
+                        imgui.text_colored(self._theme_accent(), f"Status: {self.ghost_status_txt}")
+                    imgui.end_menu()
                 imgui.end_menu()
 
             # --- Theme & Sprites Dropdown ---

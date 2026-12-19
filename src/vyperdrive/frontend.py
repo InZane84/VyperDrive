@@ -2393,12 +2393,6 @@ def run_core(
                 capture_state_thumbnail(tp)
                 overlay.ui.clear_image_cache()
             print(f"[STATE] Saved -> {state_path.name} ({len(blob)} bytes)")
-            if overlay.ghost_replay_mode and not core.hw_render_enabled:
-                ghost_player.stop()
-                overlay.ghost_status_txt = "REC GHOST"
-                ghost_recorder.start(core.core_name, current_rom.name, blob)
-            if overlay.ghost_replay_mode and not core.hw_render_enabled:
-                ghost_recorder.start(core.core_name, current_rom.name, blob)
 
     def handle_load_state(slot: int | None = None) -> bool:
 
@@ -2493,7 +2487,43 @@ def run_core(
         on_launch_p2_instance=handle_launch_p2_instance,
         # net_host=net_host,
     )
-    overlay.on_ghost_mode_disabled = lambda: (ghost_recorder.stop(), ghost_player.stop(), setattr(overlay, "ghost_status_txt", ""), print("[GHOST] Ghost Replay Mode disabled"))
+    def _ghost_record_start() -> None:
+        if core is None or not core.game_loaded or current_rom is None or core.hw_render_enabled:
+            return
+        ghost_player.stop()
+        blob = core.serialize_state(compress_level=3)
+        if blob:
+            overlay.ghost_status_txt = "REC GHOST"
+            ghost_recorder.start(core.core_name, current_rom.name, blob)
+
+    def _ghost_record_stop() -> None:
+        if current_rom is None:
+            return
+        finished = ghost_recorder.stop()
+        overlay.ghost_status_txt = ""
+        if finished is not None:
+            ghost_recorder.save_to_disk(Path("replays") / f"{current_rom.stem}.ghost")
+
+    def _ghost_play() -> None:
+        if core is None or not core.game_loaded or current_rom is None or core_path is None or core.hw_render_enabled:
+            return
+        if ghost_recorder.recording:
+            _ghost_record_stop()
+        ghost_disk = Path("replays") / f"{current_rom.stem}.ghost"
+        replay_rec = ghost_recorder.last_completed or ghost_recorder.load_from_disk(ghost_disk)
+        if replay_rec is not None:
+            ghost_player.start(core_path, current_rom, replay_rec, core.core_options)
+        else:
+            print("[GHOST] No ghost recording found to play.")
+
+    def _ghost_stop() -> None:
+        ghost_player.stop()
+        overlay.ghost_status_txt = ""
+
+    overlay.on_ghost_record_start = _ghost_record_start
+    overlay.on_ghost_record_stop = _ghost_record_stop
+    overlay.on_ghost_play = _ghost_play
+    overlay.on_ghost_stop = _ghost_stop
     overlay.resolved_udp_remote = initial_resolved_remote
     if os.environ.get("VYPERDRIVE_SYSTEM_DIR"):
         overlay.net_settings.system_dir_override = os.environ["VYPERDRIVE_SYSTEM_DIR"]
