@@ -48,9 +48,12 @@ RETRO_ENVIRONMENT_GET_HW_RENDER_INTERFACE = 41 | RETRO_ENVIRONMENT_EXPERIMENTAL
 RETRO_ENVIRONMENT_SET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE = 43 | RETRO_ENVIRONMENT_EXPERIMENTAL
 RETRO_ENVIRONMENT_GET_CORE_OPTIONS_VERSION = 52
 RETRO_ENVIRONMENT_SET_CORE_OPTIONS = 53
+RETRO_ENVIRONMENT_SET_CORE_OPTIONS_INTL = 54
+RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY = 55
 RETRO_ENVIRONMENT_GET_PREFERRED_HW_RENDER = 56
 RETRO_ENVIRONMENT_SET_AUDIO_BUFFER_STATUS_CALLBACK = 62
 RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2 = 67
+RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2_INTL = 68
 
 
 RETRO_HW_CONTEXT_VULKAN = 6
@@ -189,7 +192,84 @@ class RetroVariable(ctypes.Structure):
         ("value", ctypes.c_char_p),
     ]
 
+RETRO_NUM_CORE_OPTION_VALUES_MAX = 128
 
+class RetroCoreOptionValue(ctypes.Structure):
+    _fields_ = [
+        ("value", ctypes.c_char_p),
+        ("label", ctypes.c_char_p),
+    ]
+
+class RetroCoreOptionDefinition(ctypes.Structure):
+    _fields_ = [
+        ("key", ctypes.c_char_p),
+        ("desc", ctypes.c_char_p),
+        ("info", ctypes.c_char_p),
+        ("values", RetroCoreOptionValue * RETRO_NUM_CORE_OPTION_VALUES_MAX),
+        ("default_value", ctypes.c_char_p),
+    ]
+
+class RetroCoreOptionsIntl(ctypes.Structure):
+    _fields_ = [
+        ("us", ctypes.POINTER(RetroCoreOptionDefinition)),
+        ("local", ctypes.POINTER(RetroCoreOptionDefinition)),
+    ]
+
+class RetroCoreOptionV2Category(ctypes.Structure):
+    _fields_ = [
+        ("key", ctypes.c_char_p),
+        ("desc", ctypes.c_char_p),
+        ("info", ctypes.c_char_p),
+    ]
+
+class RetroCoreOptionV2Definition(ctypes.Structure):
+    _fields_ = [
+        ("key", ctypes.c_char_p),
+        ("desc", ctypes.c_char_p),
+        ("desc_categorized", ctypes.c_char_p),
+        ("info", ctypes.c_char_p),
+        ("info_categorized", ctypes.c_char_p),
+        ("category_key", ctypes.c_char_p),
+        ("values", RetroCoreOptionValue * RETRO_NUM_CORE_OPTION_VALUES_MAX),
+        ("default_value", ctypes.c_char_p),
+    ]
+
+class RetroCoreOptionsV2(ctypes.Structure):
+    _fields_ = [
+        ("categories", ctypes.POINTER(RetroCoreOptionV2Category)),
+        ("definitions", ctypes.POINTER(RetroCoreOptionV2Definition)),
+    ]
+
+class RetroCoreOptionsV2Intl(ctypes.Structure):
+    _fields_ = [
+        ("us", ctypes.POINTER(RetroCoreOptionsV2)),
+        ("local", ctypes.POINTER(RetroCoreOptionsV2)),
+    ]
+
+class RetroCoreOptionDisplay(ctypes.Structure):
+    _fields_ = [
+        ("key", ctypes.c_char_p),
+        ("visible", ctypes.c_bool),
+    ]
+
+
+RETRO_NUM_CORE_OPTION_VALUES_MAX = 128
+class RetroCoreOptionValue(ctypes.Structure):
+    _fields_ = [("value", ctypes.c_char_p), ("label", ctypes.c_char_p)]
+class RetroCoreOptionDefinition(ctypes.Structure):
+    _fields_ = [("key", ctypes.c_char_p), ("desc", ctypes.c_char_p), ("info", ctypes.c_char_p), ("values", RetroCoreOptionValue * 128), ("default_value", ctypes.c_char_p)]
+class RetroCoreOptionsIntl(ctypes.Structure):
+    _fields_ = [("us", ctypes.POINTER(RetroCoreOptionDefinition)), ("local", ctypes.POINTER(RetroCoreOptionDefinition))]
+class RetroCoreOptionV2Category(ctypes.Structure):
+    _fields_ = [("key", ctypes.c_char_p), ("desc", ctypes.c_char_p), ("info", ctypes.c_char_p)]
+class RetroCoreOptionV2Definition(ctypes.Structure):
+    _fields_ = [("key", ctypes.c_char_p), ("desc", ctypes.c_char_p), ("desc_categorized", ctypes.c_char_p), ("info", ctypes.c_char_p), ("info_categorized", ctypes.c_char_p), ("category_key", ctypes.c_char_p), ("values", RetroCoreOptionValue * 128), ("default_value", ctypes.c_char_p)]
+class RetroCoreOptionsV2(ctypes.Structure):
+    _fields_ = [("categories", ctypes.POINTER(RetroCoreOptionV2Category)), ("definitions", ctypes.POINTER(RetroCoreOptionV2Definition))]
+class RetroCoreOptionsV2Intl(ctypes.Structure):
+    _fields_ = [("us", ctypes.POINTER(RetroCoreOptionsV2)), ("local", ctypes.POINTER(RetroCoreOptionsV2))]
+class RetroCoreOptionDisplay(ctypes.Structure):
+    _fields_ = [("key", ctypes.c_char_p), ("visible", ctypes.c_bool)]
 class RetroMessage(ctypes.Structure):
     _fields_ = [
         ("msg", ctypes.c_char_p),
@@ -366,6 +446,9 @@ class LibretroCore:
         # self.default_options: dict[str, str] = {}
         self.option_choices: dict[str, list[str]] = {}
         self.option_labels: dict[str, str] = {}
+        self.option_descriptions: dict[str, str] = {}
+        self.option_categories: dict[str, str] = {}
+        self.option_visible: dict[str, bool] = {}
         # self._options_dirty = bool(self.core_options)
         # self._var_val_bufs: dict[str, bytes] = {}
 
@@ -477,6 +560,78 @@ class LibretroCore:
         if self.core_options.get(key) != value:
             self.core_options[key] = value
             self._options_dirty = True
+
+    def _parse_core_options_v1(self, defs_ptr) -> None:
+        if not defs_ptr:
+            return
+        idx = 0
+        while defs_ptr[idx].key:
+            d = defs_ptr[idx]
+            key = d.key.decode("utf-8")
+            label = d.desc.decode("utf-8", errors="replace").strip() if d.desc else key
+            info = d.info.decode("utf-8", errors="replace").strip() if d.info else ""
+            choices = [
+                d.values[v].value.decode("utf-8")
+                for v in range(RETRO_NUM_CORE_OPTION_VALUES_MAX)
+                if d.values[v].value
+            ]
+            if choices:
+                default_val = d.default_value.decode("utf-8") if d.default_value else choices[0]
+                if default_val not in choices:
+                    default_val = choices[0]
+                self.option_labels[key] = label or key
+                if info:
+                    self.option_descriptions[key] = info
+                self.option_choices[key] = choices
+                self.default_options[key] = default_val
+                self.core_options.setdefault(key, default_val)
+                self.option_visible.setdefault(key, True)
+            idx += 1
+
+    def _parse_core_options_v2(self, v2_ptr) -> None:
+        if not v2_ptr:
+            return
+        v2 = v2_ptr.contents
+        cat_names: dict[str, str] = {}
+        if v2.categories:
+            c_idx = 0
+            while v2.categories[c_idx].key:
+                c = v2.categories[c_idx]
+                ckey = c.key.decode("utf-8")
+                cat_names[ckey] = c.desc.decode("utf-8", errors="replace").strip() if c.desc else ckey
+                c_idx += 1
+        if not v2.definitions:
+            return
+        idx = 0
+        while v2.definitions[idx].key:
+            d = v2.definitions[idx]
+            key = d.key.decode("utf-8")
+            ckey = d.category_key.decode("utf-8") if d.category_key else ""
+            cat_label = cat_names.get(ckey, "")
+            raw_desc = d.desc_categorized or d.desc
+            label = raw_desc.decode("utf-8", errors="replace").strip() if raw_desc else key
+            if cat_label:
+                label = f"[{cat_label}] {label}"
+                self.option_categories[key] = cat_label
+            raw_info = d.info_categorized or d.info
+            info = raw_info.decode("utf-8", errors="replace").strip() if raw_info else ""
+            choices = [
+                d.values[v].value.decode("utf-8")
+                for v in range(RETRO_NUM_CORE_OPTION_VALUES_MAX)
+                if d.values[v].value
+            ]
+            if choices:
+                default_val = d.default_value.decode("utf-8") if d.default_value else choices[0]
+                if default_val not in choices:
+                    default_val = choices[0]
+                self.option_labels[key] = label or key
+                if info:
+                    self.option_descriptions[key] = info
+                self.option_choices[key] = choices
+                self.default_options[key] = default_val
+                self.core_options.setdefault(key, default_val)
+                self.option_visible.setdefault(key, True)
+            idx += 1
 
     def _setup_signatures(self) -> None:
         self.lib.retro_init.restype = None
@@ -656,7 +811,24 @@ class LibretroCore:
                 idx += 1
             return True
         elif cmd == RETRO_ENVIRONMENT_GET_CORE_OPTIONS_VERSION:
-            ctypes.c_uint.from_address(data).value = 0
+            ctypes.c_uint.from_address(data).value = 2
+            return True
+        elif cmd == RETRO_ENVIRONMENT_SET_CORE_OPTIONS:
+            self._parse_core_options_v1(ctypes.cast(data, ctypes.POINTER(RetroCoreOptionDefinition)))
+            return True
+        elif cmd == RETRO_ENVIRONMENT_SET_CORE_OPTIONS_INTL:
+            self._parse_core_options_v1(RetroCoreOptionsIntl.from_address(data).us)
+            return True
+        elif cmd == RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2:
+            self._parse_core_options_v2(ctypes.cast(data, ctypes.POINTER(RetroCoreOptionsV2)))
+            return True
+        elif cmd == RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2_INTL:
+            self._parse_core_options_v2(RetroCoreOptionsV2Intl.from_address(data).us)
+            return True
+        elif cmd == RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY:
+            disp = RetroCoreOptionDisplay.from_address(data)
+            if disp.key:
+                self.option_visible[disp.key.decode("utf-8")] = bool(disp.visible)
             return True
         elif cmd == RETRO_ENVIRONMENT_SET_VARIABLES:
             vars_ptr = ctypes.cast(data, ctypes.POINTER(RetroVariable))

@@ -2124,7 +2124,7 @@ def run_core(
         av_info = core.load_rom(target_rom)
         sdl2.SDL_GL_MakeCurrent(window, gl_ctx)
         overlay.core_name = core.core_name
-        overlay.set_core_options_schema(core.core_options, core.option_choices, core.option_labels)
+        overlay.set_core_options_schema(core.core_options, core.option_choices, core.option_labels, core.option_visible, core.option_descriptions)
 
         if core.hw_render_enabled:
             sdl2.SDL_GL_MakeCurrent(window, core_gl_ctx)
@@ -2486,7 +2486,7 @@ def run_core(
         overlay.core_name = core.core_name
         overlay.set_valid_extensions(core.valid_extensions)
         overlay.set_core_input_descriptors(core.core_name, core.input_descriptors, port=0)
-        overlay.set_core_options_schema(core.core_options, core.option_choices, core.option_labels)
+        overlay.set_core_options_schema(core.core_options, core.option_choices, core.option_labels, core.option_visible, core.option_descriptions)
         for k, v in overlay.core_opts.to_libretro_dict().items():
             core.set_core_option(k, v)
 
@@ -2678,7 +2678,7 @@ def run_core(
 
                 overlay.set_core_input_descriptors(core.core_name, core.input_descriptors, port=0)
                 overlay.set_core_options_schema(
-                    core.core_options, core.option_choices, core.option_labels
+                    core.core_options, core.option_choices, core.option_labels, core.option_visible, core.option_descriptions
                 )
                 overlay.set_valid_extensions(core.valid_extensions)
 

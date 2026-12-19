@@ -971,6 +971,8 @@ class VyperOverlay:
         self.dynamic_core_options: dict[str, str] = {}
         self.dynamic_option_choices: dict[str, list[str]] = {}
         self.dynamic_option_labels: dict[str, str] = {}
+        self.dynamic_option_visible: dict[str, bool] = {}
+        self.dynamic_option_descriptions: dict[str, str] = {}
         self.core_opts = CoreSettings.load()
         self._core_opt_filter: str = ""
 
@@ -1069,11 +1071,15 @@ class VyperOverlay:
         values: dict[str, str],
         choices: dict[str, list[str]],
         labels: dict[str, str] | None = None,
+        visible: dict[str, bool] | None = None,
+        descriptions: dict[str, str] | None = None,
     ) -> None:
         """Populates the Core menu with native libretro options exposed by the active core."""
         self.dynamic_core_options = dict(values)
         self.dynamic_option_choices = {k: list(v) for k, v in choices.items()}
         self.dynamic_option_labels = dict(labels) if labels else {}
+        self.dynamic_option_visible = dict(visible) if visible else {}
+        self.dynamic_option_descriptions = dict(descriptions) if descriptions else {}
 
         opt_path = self._core_options_path_for(self.core_name)
         if opt_path.exists():
@@ -1583,13 +1589,16 @@ class VyperOverlay:
                     "CoreOptsScroll", imgui.ImVec2(430.0, 280.0), imgui.ChildFlags_.borders
                 ):
                     for key, choices in self.dynamic_option_choices.items():
+                        if not self.dynamic_option_visible.get(key, True):
+                            continue
                         label = self.dynamic_option_labels.get(key, key)
                         if filt and filt not in key.lower() and filt not in label.lower():
                             continue
                         cur_val = self.dynamic_core_options.get(key, choices[0])
                         imgui.text(label)
                         if imgui.is_item_hovered():
-                            imgui.set_tooltip(key)
+                            desc_txt = self.dynamic_option_descriptions.get(key, "")
+                            imgui.set_tooltip(f"{desc_txt}\n({key})" if desc_txt else key)
                         imgui.set_next_item_width(220.0)
                         if imgui.begin_combo(f"##opt_{key}", cur_val):
                             for choice in choices:
