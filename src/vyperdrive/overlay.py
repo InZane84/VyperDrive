@@ -580,6 +580,22 @@ class SDL2ImGuiRenderer:
         self.window = window
         self.renderer = renderer
         self.ctx = imgui.create_context()
+        io = imgui.get_io()
+        style = imgui.get_style()
+        if hasattr(style, 'font_scale_main'):
+            style.font_scale_main = 1.15
+        import os as _os
+        for _fp in (
+            "/usr/share/fonts/TTF/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/noto/NotoSans-Regular.ttf",
+        ):
+            if _os.path.exists(_fp):
+                io.fonts.add_font_from_file_ttf(_fp, 17.0)
+                break
+
+        imgui.get_style().scale_all_sizes(1.15)
+
         imgui.set_current_context(self.ctx)
         io = imgui.get_io()
         io.backend_flags |= imgui.BackendFlags_.renderer_has_textures
