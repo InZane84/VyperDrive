@@ -19,6 +19,7 @@
 from __future__ import annotations
 from .vxor_replay import VxorReplaySession
 
+import os
 import contextlib
 import ctypes
 import io as py_io
@@ -573,6 +574,113 @@ class ControlBindings:
         return bindings
 
 
+
+class UIFontManager:
+    CONFIG_PATH = os.path.expanduser("~/.config/vyperdrive/ui_font.json")
+    CANDIDATES = [
+        ("Default (ProggyClean)", None),
+        ("DejaVu Sans", "/usr/share/fonts/TTF/DejaVuSans.ttf"),
+        ("DejaVu Sans (Debian/Ubuntu)", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
+        ("Noto Sans", "/usr/share/fonts/noto/NotoSans-Regular.ttf"),
+        ("JetBrains Mono", "/usr/share/fonts/TTF/JetBrainsMono-Regular.ttf"),
+        ("Liberation Sans", "/usr/share/fonts/liberation/LiberationSans-Regular.ttf"),
+    ]
+
+    def __init__(self):
+        self.font_name = "DejaVu Sans"
+        self.font_size = 17.0
+        self.font_scale = 1.0
+        self.fonts = {}
+        self._load_config()
+
+    def _load_config(self):
+        try:
+            if os.path.exists(self.CONFIG_PATH):
+                with open(self.CONFIG_PATH, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                self.font_name = data.get("font_name", self.font_name)
+                self.font_size = float(data.get("font_size", self.font_size))
+                self.font_scale = float(data.get("font_scale", self.font_scale))
+        except Exception:
+            pass
+
+    def save_config(self):
+        try:
+            os.makedirs(os.path.dirname(self.CONFIG_PATH), exist_ok=True)
+            with open(self.CONFIG_PATH, "w", encoding="utf-8") as f:
+                json.dump(
+                    {
+                        "font_name": self.font_name,
+                        "font_size": self.font_size,
+                        "font_scale": self.font_scale,
+                    },
+                    f,
+                    indent=2,
+                )
+        except Exception:
+            pass
+
+    def register_fonts(self):
+        io = imgui.get_io()
+        self.fonts["Default (ProggyClean)"] = io.fonts.add_font_default()
+        seen_names = {"Default (ProggyClean)"}
+        for label, path in self.CANDIDATES:
+            if not path or label in seen_names or not os.path.exists(path):
+                continue
+            try:
+                fnt = io.fonts.add_font_from_file_ttf(path, self.font_size)
+                if fnt is not None:
+                    self.fonts[label] = fnt
+                    seen_names.add(label)
+            except Exception:
+                pass
+        if self.font_name not in self.fonts:
+            self.font_name = next((k for k in self.fonts if k != "Default (ProggyClean)"), "Default (ProggyClean)")
+        self.apply_scale()
+
+    def apply_scale(self):
+        style = imgui.get_style()
+        if hasattr(style, "font_scale_main"):
+            style.font_scale_main = self.font_scale
+
+    def push_active(self):
+        fnt = self.fonts.get(self.font_name)
+        if fnt is not None:
+            try:
+                imgui.push_font(fnt, self.font_size * self.font_scale)
+                return True
+            except TypeError:
+                imgui.push_font(fnt)
+                return True
+        return False
+
+    def draw_menu(self):
+        if imgui.begin_menu("Font"):
+            imgui.text_disabled("Font Family")
+            for name in list(self.fonts.keys()):
+                selected = (name == self.font_name)
+                clicked, _ = imgui.menu_item(name, "", selected)
+                if clicked and not selected:
+                    self.font_name = name
+                    self.save_config()
+            imgui.separator()
+            imgui.text_disabled("UI Text Scale")
+            for scale_val, label in [
+                (0.85, "85% (Compact)"),
+                (1.00, "100% (Default)"),
+                (1.15, "115% (Medium)"),
+                (1.30, "130% (Large)"),
+                (1.50, "150% (Handheld / Couch)"),
+            ]:
+                selected = abs(self.font_scale - scale_val) < 0.01
+                clicked, _ = imgui.menu_item(label, "", selected)
+                if clicked:
+                    self.font_scale = scale_val
+                    self.apply_scale()
+                    self.save_config()
+            imgui.end_menu()
+
+
 class SDL2ImGuiRenderer:
     """Renders Dear ImGui draw lists directly onto an SDL_Renderer via SDL_RenderGeometry."""
 
@@ -580,19 +688,8 @@ class SDL2ImGuiRenderer:
         self.window = window
         self.renderer = renderer
         self.ctx = imgui.create_context()
-        io = imgui.get_io()
-        style = imgui.get_style()
-        if hasattr(style, 'font_scale_main'):
-            style.font_scale_main = 1.15
-        import os as _os
-        for _fp in (
-            "/usr/share/fonts/TTF/DejaVuSans.ttf",
-            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-            "/usr/share/fonts/noto/NotoSans-Regular.ttf",
-        ):
-            if _os.path.exists(_fp):
-                io.fonts.add_font_from_file_ttf(_fp, 17.0)
-                break
+        self.font_mgr = UIFontManager()
+        self.font_mgr.register_fonts()
 
         imgui.get_style().scale_all_sizes(1.15)
 
@@ -687,6 +784,7 @@ class SDL2ImGuiRenderer:
         io.add_mouse_pos_event(mx, my)
         io.delta_time = 1.0 / 60.0
         imgui.new_frame()
+        self._pushed_font = self.font_mgr.push_active()
 
     def _sync_textures(self, draw_data: imgui.ImDrawData) -> None:
         for tex in draw_data.textures:
@@ -714,6 +812,9 @@ class SDL2ImGuiRenderer:
 
     def render(self) -> None:
         imgui.set_current_context(self.ctx)
+        if getattr(self, '_pushed_font', False):
+            imgui.pop_font()
+            self._pushed_font = False
         imgui.render()
         draw_data = imgui.get_draw_data()
         if draw_data is None or draw_data.cmd_lists_count == 0:
@@ -1947,6 +2048,7 @@ class VyperOverlay:
                 imgui.end_menu()
 
             # --- Video Dropdown ---
+            self.ui.font_mgr.draw_menu()
             if imgui.begin_menu("Video"):
                 is_fs = bool(
                     sdl2.SDL_GetWindowFlags(self.ui.window) & sdl2.SDL_WINDOW_FULLSCREEN_DESKTOP
