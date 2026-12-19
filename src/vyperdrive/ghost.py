@@ -1,3 +1,4 @@
+import json
 import cv2
 import numpy as np
 import gzip
@@ -10,6 +11,53 @@ from pathlib import Path
 from typing import Optional
 
 from .libretro_core import LibretroCore
+
+
+
+@dataclass
+class GhostTuneSettings:
+    """Core-agnostic, persistent CV tuning parameters for Ghost Replay compositing."""
+
+    CONFIG_PATH = Path.home() / ".config" / "vyperdrive" / "ghost.json"
+
+    opacity: float = 0.65
+    min_match_score: float = 0.66
+    diff_thresh: int = 62
+    hud_top_pct: float = 0.16
+    max_sprite_area: int = 3600
+    bubble_radius_px: int = 44
+    median_denoise: bool = True
+
+    def save(self) -> None:
+        self.CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "opacity": self.opacity,
+            "min_match_score": self.min_match_score,
+            "diff_thresh": self.diff_thresh,
+            "hud_top_pct": self.hud_top_pct,
+            "max_sprite_area": self.max_sprite_area,
+            "bubble_radius_px": self.bubble_radius_px,
+            "median_denoise": self.median_denoise,
+        }
+        self.CONFIG_PATH.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+    @classmethod
+    def load(cls) -> "GhostTuneSettings":
+        cfg = cls()
+        if not cfg.CONFIG_PATH.exists():
+            return cfg
+        try:
+            data = json.loads(cfg.CONFIG_PATH.read_text(encoding="utf-8"))
+            cfg.opacity = float(data.get("opacity", cfg.opacity))
+            cfg.min_match_score = float(data.get("min_match_score", cfg.min_match_score))
+            cfg.diff_thresh = int(data.get("diff_thresh", cfg.diff_thresh))
+            cfg.hud_top_pct = float(data.get("hud_top_pct", cfg.hud_top_pct))
+            cfg.max_sprite_area = int(data.get("max_sprite_area", cfg.max_sprite_area))
+            cfg.bubble_radius_px = int(data.get("bubble_radius_px", cfg.bubble_radius_px))
+            cfg.median_denoise = bool(data.get("median_denoise", cfg.median_denoise))
+        except Exception:
+            pass
+        return cfg
 
 
 @dataclass
@@ -169,28 +217,34 @@ def _cv2_align_and_mask(
     ghost_bgr: np.ndarray,
     hud_top: int,
     diff_thresh: int,
-    min_match_score: float = 0.78,
+    min_match_score: float = 0.66,
+    max_sprite_area: int = 3600,
+    bubble_radius_px: int = 44,
+    median_denoise: bool = True,
 ) -> tuple[Optional[np.ndarray], int, int]:
-    """
-    Stage 1: 4-corner background landmark consensus checks if ghost camera overlaps live view.
-    Stage 2: Connected-component blob filtering extracts ONLY compact character sprites.
-    """
     h, w, _ = live_bgr.shape
     play_h = h - hud_top
-    if play_h < 64 or w < 80:
+    if play_h < 48 or w < 64:
         return None, 0, 0
 
-    live_gray = cv2.cvtColor(live_bgr[hud_top:, :], cv2.COLOR_BGR2GRAY)
-    ghost_gray = cv2.cvtColor(ghost_bgr[hud_top:, :], cv2.COLOR_BGR2GRAY)
+    l_sub_gray = cv2.cvtColor(live_bgr[hud_top:, :], cv2.COLOR_BGR2GRAY)
+    g_sub_gray = cv2.cvtColor(ghost_bgr[hud_top:, :], cv2.COLOR_BGR2GRAY)
+    if median_denoise:
+        live_gray = cv2.medianBlur(l_sub_gray, 3)
+        ghost_gray = cv2.medianBlur(g_sub_gray, 3)
+    else:
+        live_gray, ghost_gray = l_sub_gray, g_sub_gray
 
-    # Stage 1: Sample 4 background anchor patches (avoiding center sprite zone)
-    tw = max(32, w // 5)
-    th = max(28, play_h // 5)
+    tw = max(28, w // 4)
+    th = max(22, play_h // 4)
+    mid_y = max(6, (play_h - th) // 2)
     anchors = [
-        (12, 8),
-        (w - tw - 12, 8),
-        (12, play_h - th - 8),
-        (w - tw - 12, play_h - th - 8),
+        (10, 6),
+        (w - tw - 10, 6),
+        (8, mid_y),
+        (w - tw - 8, mid_y),
+        (10, play_h - th - 6),
+        (w - tw - 10, play_h - th - 6),
     ]
 
     votes: list[tuple[int, int, float]] = []
@@ -198,58 +252,80 @@ def _cv2_align_and_mask(
         if ax < 0 or ay < 0 or ax + tw > w or ay + th > play_h:
             continue
         tpl = ghost_gray[ay : ay + th, ax : ax + tw]
-        # Skip flat/solid black patches (zero texture)
-        if float(tpl.std()) < 8.0:
+        if float(tpl.std()) < 5.5:
             continue
         res = cv2.matchTemplate(live_gray, tpl, cv2.TM_CCOEFF_NORMED)
         _, max_val, _, max_loc = cv2.minMaxLoc(res)
         if max_val >= min_match_score:
             votes.append((int(max_loc[0] - ax), int(max_loc[1] - ay), float(max_val)))
 
-    # If fewer than 2 background landmarks are visible in live view, ghost is off-screen
-    if len(votes) < 2:
+    if not votes:
         return None, 0, 0
 
-    # Find consensus (dx, dy) where at least 2 landmarks agree within ±2px
     best_group: list[tuple[int, int, float]] = []
     for vx, vy, vs in votes:
-        grp = [v for v in votes if abs(v[0] - vx) <= 2 and abs(v[1] - vy) <= 2]
-        if len(grp) > len(best_group):
+        grp = [v for v in votes if abs(v[0] - vx) <= 3 and abs(v[1] - vy) <= 3]
+        if (len(grp), sum(x[2] for x in grp)) > (len(best_group), sum(x[2] for x in best_group)):
             best_group = grp
 
-    if len(best_group) < 2:
+    top_conf = max(v[2] for v in best_group)
+    if len(best_group) < 2 and top_conf < min(0.96, min_match_score + 0.12):
         return None, 0, 0
 
     dx = int(round(sum(v[0] for v in best_group) / len(best_group)))
     dy = int(round(sum(v[1] for v in best_group) / len(best_group)))
 
-    # Overlapping playfield region
     ly0 = max(hud_top, hud_top + dy)
     ly1 = min(h, h + dy)
     lx0 = max(0, dx)
     lx1 = min(w, w + dx)
     gy0, gy1 = ly0 - dy, ly1 - dy
     gx0, gx1 = lx0 - dx, lx1 - dx
-    if ly1 - ly0 < 20 or lx1 - lx0 < 20:
+    if ly1 - ly0 < 16 or lx1 - lx0 < 16:
         return None, dx, dy
 
-    # Stage 2: Difference key + connected-component sprite blob filtering
-    diff = cv2.absdiff(live_bgr[ly0:ly1, lx0:lx1], ghost_bgr[gy0:gy1, gx0:gx1])
+    l_roi = cv2.medianBlur(live_bgr[ly0:ly1, lx0:lx1], 3) if median_denoise else live_bgr[ly0:ly1, lx0:lx1]
+    g_roi = cv2.medianBlur(ghost_bgr[gy0:gy1, gx0:gx1], 3) if median_denoise else ghost_bgr[gy0:gy1, gx0:gx1]
+    diff = cv2.absdiff(l_roi, g_roi)
     diff_sum = diff[:, :, 0].astype(np.uint16) + diff[:, :, 1].astype(np.uint16) + diff[:, :, 2].astype(np.uint16)
     raw_mask = (diff_sum > diff_thresh).astype(np.uint8) * 255
 
-    clean_sub = cv2.morphologyEx(raw_mask, cv2.MORPH_OPEN, np.ones((2, 2), np.uint8))
+    # Stronger morphological opening strips thin parallax rock/wall outlines
+    clean_sub = cv2.morphologyEx(raw_mask, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
     clean_sub = cv2.dilate(clean_sub, np.ones((2, 2), np.uint8), iterations=1)
 
-    num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(clean_sub, connectivity=8)
-    sprite_sub = np.zeros_like(clean_sub, dtype=bool)
+    num_labels, labels, stats, centroids = cv2.connectedComponentsWithStats(clean_sub, connectivity=8)
+    sub_h, sub_w = clean_sub.shape
+    max_dim = max(56, int(max_sprite_area ** 0.5 * 1.6))
+
+    # Find primary ghost player sprite blob (largest valid sprite cluster near center)
+    candidates: list[tuple[float, int, float, float]] = []
     for lbl in range(1, num_labels):
         area = int(stats[lbl, cv2.CC_STAT_AREA])
         bw = int(stats[lbl, cv2.CC_STAT_WIDTH])
         bh = int(stats[lbl, cv2.CC_STAT_HEIGHT])
-        # Keep only character/projectile-sized blobs; reject 1px noise and wide background strips
-        if 24 <= area <= 3200 and bw <= 96 and bh <= 96:
-            sprite_sub |= (labels == lbl)
+        if 36 <= area <= max_sprite_area and bw <= max_dim and bh <= max_dim:
+            cx, cy = float(centroids[lbl][0]), float(centroids[lbl][1])
+            # Slight preference for blobs near screen center (where playable characters reside)
+            dist_center = ((cx - sub_w * 0.5) ** 2 + (cy - sub_h * 0.5) ** 2) ** 0.5
+            score = area - dist_center * 2.5
+            candidates.append((score, lbl, cx, cy))
+
+    if not candidates:
+        return None, dx, dy
+
+    candidates.sort(reverse=True)
+    _, _, player_cx, player_cy = candidates[0]
+
+    # Apply radial Visibility Bubble around the ghost player character
+    yy, xx = np.ogrid[:sub_h, :sub_w]
+    r2 = (xx - player_cx) ** 2 + (yy - player_cy) ** 2
+    in_bubble = r2 <= (bubble_radius_px ** 2)
+
+    sprite_sub = np.zeros_like(clean_sub, dtype=bool)
+    for _, lbl, _, _ in candidates:
+        sprite_sub |= (labels == lbl)
+    sprite_sub &= in_bubble
 
     if not np.any(sprite_sub):
         return None, dx, dy
@@ -267,13 +343,17 @@ def composite_ghost_frame(
     pitch: int,
     pixel_format: int,
     opacity: float = 0.65,
+    tune: Optional[GhostTuneSettings] = None,
 ) -> bytes:
-    """Composites aligned ghost sprites onto live_buf as a translucent cyan hologram."""
+    """Composites aligned ghost sprites onto live_buf using core-agnostic CV settings."""
     global _COMP_BUF
     if not live_buf or not ghost_buf or width <= 0 or height <= 0 or len(live_buf) != len(ghost_buf):
         return live_buf
 
-    hud_top = min(44, height // 5)
+    cfg = tune if tune is not None else GhostTuneSettings()
+    eff_opacity = float(cfg.opacity) if tune is not None else float(opacity)
+    hud_top = max(0, min(height // 2, int(round(height * cfg.hud_top_pct))))
+
     is_32 = pixel_format == 1
     stride = pitch // (4 if is_32 else 2)
     if stride < width or len(live_buf) < height * pitch:
@@ -284,35 +364,42 @@ def composite_ghost_frame(
         ghost_raw = np.frombuffer(ghost_buf, dtype=np.uint8).reshape((height, pitch))
         live_bgr = live_raw[:, : width * 4].reshape((height, width, 4))[:, :, :3]
         ghost_bgr = ghost_raw[:, : width * 4].reshape((height, width, 4))[:, :, :3]
-        diff_thresh = 72
     else:
         live_raw = np.frombuffer(live_buf, dtype=np.uint16).reshape((height, stride))
         ghost_raw = np.frombuffer(ghost_buf, dtype=np.uint16).reshape((height, stride))
         l16, g16 = live_raw[:, :width], ghost_raw[:, :width]
         live_bgr = np.empty((height, width, 3), dtype=np.uint8)
         ghost_bgr = np.empty((height, width, 3), dtype=np.uint8)
-        if pixel_format == 0:  # 0RGB1555
+        if pixel_format == 0:
             live_bgr[:, :, 2] = ((l16 >> 10) & 0x1F) << 3
             live_bgr[:, :, 1] = ((l16 >> 5) & 0x1F) << 3
             live_bgr[:, :, 0] = (l16 & 0x1F) << 3
             ghost_bgr[:, :, 2] = ((g16 >> 10) & 0x1F) << 3
             ghost_bgr[:, :, 1] = ((g16 >> 5) & 0x1F) << 3
             ghost_bgr[:, :, 0] = (g16 & 0x1F) << 3
-        else:  # RGB565
+        else:
             live_bgr[:, :, 2] = ((l16 >> 11) & 0x1F) << 3
             live_bgr[:, :, 1] = ((l16 >> 5) & 0x3F) << 2
             live_bgr[:, :, 0] = (l16 & 0x1F) << 3
             ghost_bgr[:, :, 2] = ((g16 >> 11) & 0x1F) << 3
             ghost_bgr[:, :, 1] = ((g16 >> 5) & 0x3F) << 2
             ghost_bgr[:, :, 0] = (g16 & 0x1F) << 3
-        diff_thresh = 84
 
-    mask, dx, dy = _cv2_align_and_mask(live_bgr, ghost_bgr, hud_top=hud_top, diff_thresh=diff_thresh)
+    mask, dx, dy = _cv2_align_and_mask(
+        live_bgr,
+        ghost_bgr,
+        hud_top=hud_top,
+        diff_thresh=int(cfg.diff_thresh),
+        min_match_score=float(cfg.min_match_score),
+        max_sprite_area=int(cfg.max_sprite_area),
+        bubble_radius_px=int(cfg.bubble_radius_px),
+        median_denoise=bool(cfg.median_denoise),
+    )
     if mask is None:
         return live_buf
 
     changed_ratio = float(np.count_nonzero(mask)) / float(width * height)
-    if changed_ratio < 0.0003 or changed_ratio > 0.22:
+    if changed_ratio < 0.0002 or changed_ratio > 0.25:
         return live_buf
 
     ly0, ly1 = max(hud_top, hud_top + dy), min(height, height + dy)
@@ -327,16 +414,15 @@ def composite_ghost_frame(
     l_sub = live_bgr[ly0:ly1, lx0:lx1].astype(np.float32)
     luma = 0.114 * g_sub[:, :, 0] + 0.587 * g_sub[:, :, 1] + 0.299 * g_sub[:, :, 2]
 
-    # Bright cyan-white hologram tint
     hb = np.minimum(255.0, luma * 1.35 + 45.0)
     hg = np.minimum(255.0, luma * 1.15 + 30.0)
     hr = np.minimum(255.0, luma * 0.35)
 
-    inv = 1.0 - opacity
+    inv = 1.0 - eff_opacity
     out_bgr = l_sub.copy()
-    out_bgr[:, :, 0][sub_mask] = l_sub[:, :, 0][sub_mask] * inv + hb[sub_mask] * opacity
-    out_bgr[:, :, 1][sub_mask] = l_sub[:, :, 1][sub_mask] * inv + hg[sub_mask] * opacity
-    out_bgr[:, :, 2][sub_mask] = l_sub[:, :, 2][sub_mask] * inv + hr[sub_mask] * opacity
+    out_bgr[:, :, 0][sub_mask] = l_sub[:, :, 0][sub_mask] * inv + hb[sub_mask] * eff_opacity
+    out_bgr[:, :, 1][sub_mask] = l_sub[:, :, 1][sub_mask] * inv + hg[sub_mask] * eff_opacity
+    out_bgr[:, :, 2][sub_mask] = l_sub[:, :, 2][sub_mask] * inv + hr[sub_mask] * eff_opacity
     out_u8 = np.clip(out_bgr, 0, 255).astype(np.uint8)
 
     if is_32:

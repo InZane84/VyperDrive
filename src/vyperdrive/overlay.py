@@ -37,6 +37,7 @@ import sdl2
 from imgui_bundle import imgui
 
 from .artwork import ArtworkManager
+from .ghost import GhostTuneSettings
 from .script_engine import LiveScriptEngine
 from .libretro_core import (
     RETRO_DEVICE_ID_JOYPAD_A,
@@ -934,7 +935,8 @@ class VyperOverlay:
         self.state_slot: int = 0
         self._state_status: str = ""
         self.ghost_replay_mode: bool = False
-        self.ghost_opacity: float = 0.62
+        self.ghost_tune = GhostTuneSettings.load()
+        self.ghost_opacity: float = self.ghost_tune.opacity
         self.ghost_status_txt: str = ""
 
         self.visible = True
@@ -2243,11 +2245,58 @@ class VyperOverlay:
                             if callable(cb):
                                 cb()
                     imgui.separator()
-                    imgui.set_next_item_width(160.0)
-                    _, self.ghost_opacity = imgui.slider_float(
-                        "Ghost Opacity", self.ghost_opacity, 0.15, 1.0, "%.2f"
-                    )
+                    imgui.text_colored(self._theme_accent(), "CV Detection Tuning:")
+                    gt = self.ghost_tune
+                    changed_any = False
+
+                    imgui.set_next_item_width(170.0)
+                    ch, gt.opacity = imgui.slider_float("Ghost Opacity", gt.opacity, 0.15, 1.0, "%.2f")
+                    if ch:
+                        self.ghost_opacity = gt.opacity
+                        changed_any = True
+
+                    imgui.set_next_item_width(170.0)
+                    ch, gt.bubble_radius_px = imgui.slider_int("Visibility Bubble (px)", gt.bubble_radius_px, 24, 180)
+                    if imgui.is_item_hovered():
+                        imgui.set_tooltip("Radius around ghost player (28-44px = player only; 100+ = whip/enemies).")
+                    changed_any |= ch
+
+                    imgui.set_next_item_width(170.0)
+                    ch, gt.min_match_score = imgui.slider_float("Room Match Conf.", gt.min_match_score, 0.40, 0.95, "%.2f")
+                    if imgui.is_item_hovered():
+                        imgui.set_tooltip("Lower = show ghost through rain/parallax; Higher = stricter room overlap.")
+                    changed_any |= ch
+
+                    imgui.set_next_item_width(170.0)
+                    ch, gt.diff_thresh = imgui.slider_int("Sprite Sensitivity", gt.diff_thresh, 15, 150)
+                    if imgui.is_item_hovered():
+                        imgui.set_tooltip("Lower = detect faint sprites on bright backgrounds; Higher = ignore background shimmer.")
+                    changed_any |= ch
+
+                    imgui.set_next_item_width(170.0)
+                    hud_pct_100 = int(round(gt.hud_top_pct * 100.0))
+                    ch, new_hud = imgui.slider_int("Top HUD Mask (%)", hud_pct_100, 0, 30, "%d%%")
+                    if ch:
+                        gt.hud_top_pct = new_hud / 100.0
+                        changed_any = True
+
+                    imgui.set_next_item_width(170.0)
+                    ch, gt.max_sprite_area = imgui.slider_int("Max Sprite Size (px)", gt.max_sprite_area, 500, 12000)
+                    changed_any |= ch
+
+                    ch, gt.median_denoise = imgui.checkbox("Rain / Dither Denoise", gt.median_denoise)
+                    changed_any |= ch
+
+                    if imgui.button("Reset CV Defaults"):
+                        self.ghost_tune = GhostTuneSettings()
+                        self.ghost_opacity = self.ghost_tune.opacity
+                        changed_any = True
+
+                    if changed_any:
+                        self.ghost_tune.save()
+
                     if self.ghost_status_txt:
+                        imgui.separator()
                         imgui.text_colored(self._theme_accent(), f"Status: {self.ghost_status_txt}")
                     imgui.end_menu()
                 imgui.end_menu()

@@ -3007,6 +3007,7 @@ def run_core(
                                 core.frame_pitch,
                                 core.pixel_format,
                                 opacity=overlay.ghost_opacity,
+                                tune=overlay.ghost_tune,
                             )
                         else:
                             overlay.ghost_status_txt = ""
