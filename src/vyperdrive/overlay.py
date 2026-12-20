@@ -1102,6 +1102,7 @@ class VyperOverlay:
         on_launch_p2_instance: Callable[[], str] | None = None,
         on_theme_changed: Callable[[str], None] | None = None,
         get_state_thumb_path: Callable[[int], Path | None] | None = None,
+        on_boot_bios: Callable[[], None] | None = None,
     ) -> None:
         self.on_theme_changed = on_theme_changed
         self.get_state_thumb_path = get_state_thumb_path
@@ -1119,6 +1120,7 @@ class VyperOverlay:
         self.on_reset = on_reset
         self.on_power_off = on_power_off
         self.on_load_rom = on_load_rom
+        self.on_boot_bios = on_boot_bios
 
         self.valid_extensions: set[str] = {
             # Sega (Genesis / MD, Master System, Game Gear, 32X, Saturn, Dreamcast)
@@ -1222,6 +1224,9 @@ class VyperOverlay:
         self.dynamic_option_descriptions: dict[str, str] = {}
         self.core_opts = CoreSettings.load()
         self._core_opt_filter: str = ""
+        self.selected_bios_by_core: dict[str, str] = {}
+        self._bios_files: list[Path] = []
+        self._load_bios_selections()
 
         # Floating inspector window visibility (remain open even when top bar closes)
         self.show_cpu_vdp: bool = False
@@ -1297,6 +1302,94 @@ class VyperOverlay:
         slug = "".join(c.lower() if c.isalnum() else "_" for c in core_name).strip("_") or "default"
         suffix = "" if port == 0 else f"_p{port + 1}"
         return Path.home() / ".config" / "vyperdrive" / f"controls_{slug}{suffix}.json"
+
+    def _bios_config_path(self) -> Path:
+        return Path.home() / ".config" / "vyperdrive" / "bios_selection.json"
+
+    def _load_bios_selections(self) -> None:
+        p = self._bios_config_path()
+        if p.exists():
+            try:
+                self.selected_bios_by_core = {str(k): str(v) for k, v in json.loads(p.read_text()).items()}
+            except Exception:
+                self.selected_bios_by_core = {}
+
+    def _save_bios_selections(self) -> None:
+        p = self._bios_config_path()
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps(self.selected_bios_by_core, indent=2))
+
+    def get_bios_dir_for_active_core(self) -> Path:
+        sys_root = Path.home() / ".local" / "share" / "vyperdrive" / "system"
+        low = (self.core_name or "").lower()
+        if any(k in low for k in ("pcsx2", "pcee", "lrps2")):
+            d = sys_root / "pcsx2" / "bios"
+            d.mkdir(parents=True, exist_ok=True)
+            return d
+        sys_root.mkdir(parents=True, exist_ok=True)
+        return sys_root
+
+    def refresh_bios_list(self) -> list[Path]:
+        bdir = self.get_bios_dir_for_active_core()
+        skip_exts = {".nvm", ".mec", ".txt", ".md", ".json", ".ini", ".cfg", ".log"}
+        if bdir.is_dir():
+            self._bios_files = sorted(
+                [f for f in bdir.iterdir() if f.is_file() and f.suffix.lower() not in skip_exts],
+                key=lambda x: x.name.lower(),
+            )
+        else:
+            self._bios_files = []
+        return self._bios_files
+
+    def get_selected_bios(self) -> str:
+        return self.selected_bios_by_core.get(self.core_name, "")
+
+    def apply_selected_bios(self) -> None:
+        if self.on_core_option_changed is None or not self.core_name or self.core_name == "default":
+            return
+        sel = self.get_selected_bios()
+        if sel and not (self.get_bios_dir_for_active_core() / sel).is_file():
+            sel = ""
+        self.on_core_option_changed("vyper_bios_file", sel)
+
+    def _render_bios_selector_section(self) -> None:
+        if not self.core_name or self.core_name == "default":
+            return
+        files = self._bios_files if self._bios_files else self.refresh_bios_list()
+        cur_bios = self.get_selected_bios()
+        if cur_bios and not any(f.name == cur_bios for f in files):
+            cur_bios = ""
+        imgui.separator()
+        imgui.text_colored(self._theme_accent(), "BIOS Selector:")
+        if imgui.is_item_hovered():
+            imgui.set_tooltip(f"Folder: {self.get_bios_dir_for_active_core()}")
+        display_lbl = cur_bios if cur_bios else "Auto (Match Game Region)"
+        imgui.set_next_item_width(340.0)
+        if imgui.begin_combo("##CoreBiosSelector", display_lbl):
+            is_auto = cur_bios == ""
+            if imgui.selectable("Auto (Match Game Region)", is_auto)[0]:
+                self.selected_bios_by_core[self.core_name] = ""
+                self._save_bios_selections()
+                self.apply_selected_bios()
+            if is_auto:
+                imgui.set_item_default_focus()
+            for bf in files:
+                is_sel = bf.name == cur_bios
+                if imgui.selectable(bf.name, is_sel)[0]:
+                    self.selected_bios_by_core[self.core_name] = bf.name
+                    self._save_bios_selections()
+                    self.apply_selected_bios()
+                if is_sel:
+                    imgui.set_item_default_focus()
+            imgui.end_combo()
+        imgui.same_line()
+        if imgui.button("Refresh##BiosRefresh"):
+            self.refresh_bios_list()
+        if self.on_boot_bios is not None:
+            if imgui.button("Boot into BIOS", imgui.ImVec2(-1.0, 0.0)):
+                self.apply_selected_bios()
+                self.on_boot_bios()
+                imgui.close_current_popup()
 
     def _core_options_path_for(self, core_name: str) -> Path:
         slug = "".join(c.lower() if c.isalnum() else "_" for c in core_name).strip("_") or "default"
@@ -1841,7 +1934,9 @@ class VyperOverlay:
                         imgui.end_child()
                     imgui.end_menu()
 
+                self._render_bios_selector_section()
                 if self.dynamic_option_choices and self.on_core_option_changed is not None:
+                    imgui.separator()
                     self._render_core_options_contents(is_popup=True)
                 imgui.separator()
                 if imgui.button("Core Downloader...", imgui.ImVec2(-1.0, 0.0)):

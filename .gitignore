@@ -8,7 +8,7 @@ __pycache__/
 *$py.class
 *.so
 dist/
-build/
+/build/
 *.egg-info/
 
 # Emulator ROMs & Save States (Never commit copyrighted ROMs)

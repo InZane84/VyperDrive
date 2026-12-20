@@ -1,0 +1,261 @@
+from __future__ import annotations
+from collections import deque
+import ctypes, os, threading, zlib
+from pathlib import Path
+from .libretro_core import (
+    RETRO_DEVICE_ID_ANALOG_X, RETRO_DEVICE_ID_ANALOG_Y, RETRO_DEVICE_ID_JOYPAD_L2,
+    RETRO_DEVICE_ID_JOYPAD_R2, RETRO_DEVICE_INDEX_ANALOG_BUTTON, RETRO_DEVICE_INDEX_ANALOG_LEFT,
+    RETRO_DEVICE_INDEX_ANALOG_RIGHT, RETRO_HW_CONTEXT_OPENGL_CORE, RETRO_MEMORY_SAVE_RAM,
+    RETRO_PIXEL_FORMAT_XRGB8888, RetroGameGeometry, RetroSystemAVInfo, RetroSystemTiming,
+)
+
+class VyperSystemInfo(ctypes.Structure):
+    _fields_ = [("abi_version", ctypes.c_uint32), ("core_name", ctypes.c_char_p),
+                ("core_version", ctypes.c_char_p), ("extensions", ctypes.c_char_p),
+                ("supported_gfx_apis", ctypes.c_uint32), ("supports_savestates", ctypes.c_bool),
+                ("bottom_left_origin", ctypes.c_bool), ("_pad", ctypes.c_uint8 * 2)]
+
+class VyperAVInfo(ctypes.Structure):
+    _fields_ = [("base_width", ctypes.c_uint32), ("base_height", ctypes.c_uint32),
+                ("max_width", ctypes.c_uint32), ("max_height", ctypes.c_uint32),
+                ("aspect_ratio", ctypes.c_float), ("_pad", ctypes.c_uint32),
+                ("fps", ctypes.c_double), ("sample_rate", ctypes.c_double)]
+
+class VyperOptionDesc(ctypes.Structure):
+    _fields_ = [("key", ctypes.c_char_p), ("label", ctypes.c_char_p), ("category", ctypes.c_char_p),
+                ("default_val", ctypes.c_char_p), ("choices", ctypes.c_char_p),
+                ("type", ctypes.c_int32), ("min_val", ctypes.c_int32),
+                ("max_val", ctypes.c_int32), ("step", ctypes.c_int32)]
+
+class VyperPadState(ctypes.Structure):
+    _fields_ = [("buttons", ctypes.c_uint32), ("lx", ctypes.c_int16), ("ly", ctypes.c_int16),
+                ("rx", ctypes.c_int16), ("ry", ctypes.c_int16), ("l2", ctypes.c_uint8),
+                ("r2", ctypes.c_uint8), ("_pad", ctypes.c_uint8 * 2)]
+
+CB_VYPER_VIDEO = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_size_t, ctypes.c_uint64, ctypes.c_void_p)
+CB_VYPER_AUDIO = ctypes.CFUNCTYPE(None, ctypes.POINTER(ctypes.c_int16), ctypes.c_size_t, ctypes.c_void_p)
+CB_VYPER_LOG = ctypes.CFUNCTYPE(None, ctypes.c_int32, ctypes.c_char_p, ctypes.c_void_p)
+
+class VyperHostCallbacks(ctypes.Structure):
+    _fields_ = [("on_video_frame", CB_VYPER_VIDEO), ("on_audio_batch", CB_VYPER_AUDIO),
+                ("on_log", CB_VYPER_LOG), ("user_data", ctypes.c_void_p)]
+
+class VyperInitConfig(ctypes.Structure):
+    _fields_ = [("system_dir", ctypes.c_char_p), ("save_dir", ctypes.c_char_p),
+                ("gfx_api", ctypes.c_int32), ("sample_rate", ctypes.c_uint32),
+                ("gl_context_handle", ctypes.c_void_p), ("vk_instance", ctypes.c_void_p)]
+
+class VyperNativeCore:
+    is_native_vyper = True
+
+    def __init__(self, core_path: str, system_dir: str | Path | None = None, save_dir: str | Path | None = None):
+        base = Path.home() / ".local" / "share" / "vyperdrive"
+        self.core_path = str(Path(core_path).resolve())
+        self.system_dir = str((Path(system_dir) if system_dir else base / "system").expanduser().resolve())
+        self.save_dir = str((Path(save_dir) if save_dir else base / "saves").expanduser().resolve())
+        os.makedirs(self.system_dir, exist_ok=True)
+        os.makedirs(self.save_dir, exist_ok=True)
+
+        self.pixel_format = RETRO_PIXEL_FORMAT_XRGB8888
+        self.frame_width, self.frame_height, self.frame_pitch = 640, 480, 2560
+        self.aspect_ratio = 4.0 / 3.0
+        self.frame_buffer: bytes | None = None
+        self._staged_frame: tuple[int, int, int, int, bytes | None] | None = None
+        self.audio_buffer = bytearray()
+        self._audio_queue: deque[bytes] = deque(maxlen=32)
+        self._state_lock = threading.Lock()
+        self._pads = [VyperPadState() for _ in range(4)]
+
+        self.game_loaded = False
+        self.shutdown_requested = False
+        self.hw_render_enabled = False
+        self.hw_context_type = RETRO_HW_CONTEXT_OPENGL_CORE
+        self.hw_depth, self.hw_stencil, self.hw_bottom_left_origin = True, False, True
+        self.hw_fbo_id = 0
+        self.hw_frame_rendered = False
+        self.hw_proc_resolver = None
+        self.vk_context = None
+        self.input_descriptors: dict[tuple[int, int], str] = {}
+        self.mouse_buttons: set[int] = set()
+        self.pointer_pressed: set[int] = set()
+        self.need_fullpath = True
+        self.core_options: dict[str, str] = {}
+        self.option_choices: dict[str, list[str]] = {}
+        self.option_labels: dict[str, str] = {}
+        self.option_visible: dict[str, bool] = {}
+        self.option_descriptions: dict[str, str] = {}
+
+        self.lib = ctypes.CDLL(self.core_path)
+        self._bind_sigs()
+        info = VyperSystemInfo()
+        self.lib.vyper_get_system_info(ctypes.byref(info))
+        self.core_name = info.core_name.decode("utf-8", "replace") if info.core_name else Path(core_path).stem
+        self.core_version = info.core_version.decode("utf-8", "replace") if info.core_version else "0.1"
+        self.valid_extensions = info.extensions.decode("utf-8").split("|") if info.extensions else []
+        self.hw_bottom_left_origin = bool(info.bottom_left_origin)
+        self._parse_options()
+
+        self._cb_v = CB_VYPER_VIDEO(self._on_video)
+        self._cb_a = CB_VYPER_AUDIO(self._on_audio)
+        self._cb_l = CB_VYPER_LOG(self._on_log)
+        cbs = VyperHostCallbacks(self._cb_v, self._cb_a, self._cb_l, None)
+        cfg = VyperInitConfig(self.system_dir.encode(), self.save_dir.encode(), 1, 48000, None, None)
+        if not self.lib.vyper_init(ctypes.byref(cbs), ctypes.byref(cfg)):
+            raise RuntimeError(f"{self.core_name}: vyper_init failed")
+        self._initialized = True
+
+    def _bind_sigs(self) -> None:
+        self.lib.vyper_get_system_info.argtypes = [ctypes.POINTER(VyperSystemInfo)]
+        self.lib.vyper_get_options.argtypes = [ctypes.POINTER(ctypes.c_size_t)]
+        self.lib.vyper_get_options.restype = ctypes.POINTER(VyperOptionDesc)
+        self.lib.vyper_init.argtypes = [ctypes.POINTER(VyperHostCallbacks), ctypes.POINTER(VyperInitConfig)]
+        self.lib.vyper_init.restype = ctypes.c_bool
+        self.lib.vyper_load_game.argtypes = [ctypes.c_char_p, ctypes.POINTER(VyperAVInfo)]
+        self.lib.vyper_load_game.restype = ctypes.c_bool
+        self.lib.vyper_set_paused.argtypes = [ctypes.c_bool]
+        self.lib.vyper_set_pad.argtypes = [ctypes.c_int32, ctypes.POINTER(VyperPadState)]
+        self.lib.vyper_set_option.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
+        self.lib.vyper_set_option.restype = ctypes.c_bool
+        self.lib.vyper_serialize_size.restype = ctypes.c_size_t
+        self.lib.vyper_serialize.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+        self.lib.vyper_serialize.restype = ctypes.c_bool
+        self.lib.vyper_unserialize.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+        self.lib.vyper_unserialize.restype = ctypes.c_bool
+        self.lib.vyper_get_memory.argtypes = [ctypes.c_int32, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_size_t)]
+        self.lib.vyper_get_memory.restype = ctypes.c_bool
+
+    def _parse_options(self) -> None:
+        cnt = ctypes.c_size_t(0)
+        opts = self.lib.vyper_get_options(ctypes.byref(cnt))
+        for i in range(cnt.value):
+            o = opts[i]
+            k = o.key.decode("utf-8")
+            dv = o.default_val.decode("utf-8") if o.default_val else ""
+            ch = o.choices.decode("utf-8").split("|") if o.choices else ([dv] if dv else ["false", "true"])
+            self.core_options[k] = dv or ch[0]
+            self.option_choices[k] = ch
+            self.option_labels[k] = o.label.decode("utf-8", "replace") if o.label else k
+            self.option_visible[k] = True
+
+    def _on_video(self, data, w: int, h: int, pitch: int, hw_handle: int, _user) -> None:
+        raw = None
+        if not hw_handle and data:
+            raw = ctypes.string_at(data, pitch * h)
+            if self.hw_bottom_left_origin and h > 1:
+                raw = b"".join(raw[row * pitch : (row + 1) * pitch] for row in range(h - 1, -1, -1))
+        with self._state_lock:
+            self._staged_frame = (int(w), int(h), int(pitch), int(hw_handle or 0), raw)
+
+    def _on_audio(self, frames, count: int, _user) -> None:
+        if frames and count > 0:
+            self._audio_queue.append(ctypes.string_at(frames, count * 4))
+
+    def _on_log(self, level: int, msg: bytes | None, _user) -> None:
+        if msg:
+            print(f"[{self.core_name}] {msg.decode('utf-8', 'replace').rstrip()}", flush=True)
+
+    def set_core_option(self, key: str, value: str) -> None:
+        self.core_options[key] = value
+        self.lib.vyper_set_option(key.encode("utf-8"), value.encode("utf-8"))
+
+    def load_rom(self, rom_path: str | os.PathLike[str] | None = None) -> RetroSystemAVInfo:
+        if self.game_loaded:
+            self.unload_rom()
+        vav = VyperAVInfo()
+        c_path = str(Path(rom_path).resolve()).encode("utf-8") if rom_path else None
+        if not self.lib.vyper_load_game(c_path, ctypes.byref(vav)):
+            raise RuntimeError(f"{self.core_name} failed to load {rom_path or 'BIOS'}")
+        self.game_loaded = True
+        self.frame_width, self.frame_height = vav.base_width or 640, vav.base_height or 480
+        self.aspect_ratio = float(vav.aspect_ratio) if vav.aspect_ratio > 0 else (4.0 / 3.0)
+        return RetroSystemAVInfo(
+            geometry=RetroGameGeometry(self.frame_width, self.frame_height, vav.max_width or 1920, vav.max_height or 1440, self.aspect_ratio),
+            timing=RetroSystemTiming(vav.fps or 59.94, vav.sample_rate or 48000.0),
+        )
+
+    def step_frame(self) -> None:
+        if not self.game_loaded:
+            return
+        for port in range(2):
+            self.lib.vyper_set_pad(port, ctypes.byref(self._pads[port]))
+        self.lib.vyper_step_frame()
+        with self._state_lock:
+            staged = self._staged_frame
+            self._staged_frame = None
+        if staged is not None:
+            w, h, pitch, hw_handle, raw = staged
+            self.frame_width, self.frame_height, self.frame_pitch = w, h, pitch
+            if hw_handle:
+                self.hw_fbo_id = hw_handle
+                self.hw_frame_rendered = True
+                self.frame_buffer = None
+            elif raw is not None:
+                self.hw_frame_rendered = False
+                self.frame_buffer = raw
+        self.audio_buffer.clear()
+        while self._audio_queue:
+            self.audio_buffer.extend(self._audio_queue.popleft())
+
+    def set_button(self, port: int, button_id: int, pressed: bool) -> None:
+        if 0 <= port < 4:
+            if pressed: self._pads[port].buttons |= (1 << button_id)
+            else: self._pads[port].buttons &= ~(1 << button_id)
+
+    def set_analog(self, port: int, index: int, axis_id: int, value: int) -> None:
+        if not (0 <= port < 4): return
+        v = max(-32767, min(32767, int(value)))
+        if index == RETRO_DEVICE_INDEX_ANALOG_LEFT:
+            if axis_id == RETRO_DEVICE_ID_ANALOG_X: self._pads[port].lx = v
+            elif axis_id == RETRO_DEVICE_ID_ANALOG_Y: self._pads[port].ly = v
+        elif index == RETRO_DEVICE_INDEX_ANALOG_RIGHT:
+            if axis_id == RETRO_DEVICE_ID_ANALOG_X: self._pads[port].rx = v
+            elif axis_id == RETRO_DEVICE_ID_ANALOG_Y: self._pads[port].ry = v
+        elif index == RETRO_DEVICE_INDEX_ANALOG_BUTTON:
+            u8 = max(0, min(255, v >> 7))
+            if axis_id == RETRO_DEVICE_ID_JOYPAD_L2: self._pads[port].l2 = u8
+            elif axis_id == RETRO_DEVICE_ID_JOYPAD_R2: self._pads[port].r2 = u8
+
+    def add_mouse_motion(self, *_a) -> None: pass
+    def set_mouse_button(self, *_a) -> None: pass
+    def set_pointer(self, *_a) -> None: pass
+    def trigger_hw_context_reset(self) -> None: pass
+    def trigger_hw_context_destroy(self) -> None: pass
+    def report_audio_buffer_status(self, *_a) -> None: pass
+    def reset(self) -> None:
+        if self.game_loaded: self.lib.vyper_reset()
+    def unload_rom(self) -> None:
+        if self.game_loaded:
+            self.lib.vyper_unload_game()
+            self.game_loaded = False
+
+    def serialize_state(self, compress_level: int = 1) -> bytes | None:
+        sz = self.lib.vyper_serialize_size()
+        if not self.game_loaded or sz == 0: return None
+        buf = ctypes.create_string_buffer(sz)
+        return zlib.compress(buf.raw, level=compress_level) if self.lib.vyper_serialize(buf, sz) else None
+
+    def deserialize_state(self, blob: bytes) -> bool:
+        if not self.game_loaded or not blob: return False
+        raw = zlib.decompress(blob)
+        return bool(self.lib.vyper_unserialize(ctypes.create_string_buffer(raw, len(raw)), len(raw)))
+
+    def get_memory_view(self, region: int) -> memoryview | None:
+        ptr, sz = ctypes.c_void_p(), ctypes.c_size_t(0)
+        if not self.game_loaded or not self.lib.vyper_get_memory(region, ctypes.byref(ptr), ctypes.byref(sz)) or not ptr.value or sz.value == 0:
+            return None
+        return memoryview((ctypes.c_uint8 * sz.value).from_address(ptr.value))
+
+    def load_sram(self, p: Path) -> None:
+        v = self.get_memory_view(RETRO_MEMORY_SAVE_RAM)
+        if v is not None and p.exists():
+            d = p.read_bytes(); n = min(len(v), len(d)); v.cast("B")[:n] = d[:n]
+
+    def save_sram(self, p: Path) -> None:
+        v = self.get_memory_view(RETRO_MEMORY_SAVE_RAM)
+        if v is not None: p.write_bytes(bytes(v))
+
+    def close(self) -> None:
+        self.unload_rom()
+        if getattr(self, "_initialized", False):
+            self.lib.vyper_shutdown()
+            self._initialized = False

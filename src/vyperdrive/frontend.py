@@ -61,6 +61,7 @@ from .libretro_core import (
     RETRO_PIXEL_FORMAT_XRGB8888,
     LibretroCore,
 )
+from .core_loader import load_emulation_core
 from .overlay import THEME_PRESETS, NetworkSettings, VyperOverlay
 from .vulkan_hw import VulkanHWContext
 
@@ -1879,12 +1880,12 @@ def run_core(
         if cand.exists():
             resolved_core = cand
 
-    core: LibretroCore | None = LibretroCore(str(resolved_core)) if resolved_core else None
+    core = load_emulation_core(str(resolved_core)) if resolved_core else None
     core_path = str(resolved_core) if resolved_core else None
     if core is not None:
         core.hw_proc_resolver = sdl2.SDL_GL_GetProcAddress
 
-    # core = LibretroCore(core_path)
+    # core = load_emulation_core(core_path)
 
     # TODO: The Neo-Geo's fps is different! Don't hard-code fps!!
     fps = 59.92274
@@ -2131,7 +2132,7 @@ def run_core(
         sys.stderr.flush()
         os.execv(cmd[0], cmd)
 
-    def boot_rom(target_rom: Path) -> None:
+    def boot_rom(target_rom: Path | None) -> None:
         nonlocal \
             core, \
             core_gl_ctx, \
@@ -2153,7 +2154,7 @@ def run_core(
 
         rewind_buffer.clear()
 
-        if core.game_loaded and (core.hw_render_enabled or is_fragile_core(core_path)):
+        if not getattr(core, "is_native_vyper", False) and core.game_loaded and (core.hw_render_enabled or is_fragile_core(core_path)):
             cleanup_and_respawn(next_rom=target_rom, next_core=core_path)
 
         if "xemu" in f"{core.core_name} {core_path or ''}".lower():
@@ -2177,6 +2178,7 @@ def run_core(
             except Exception:
                 pass
 
+        overlay.apply_selected_bios()
         sdl2.SDL_GL_MakeCurrent(window, core_gl_ctx)
         av_info = core.load_rom(target_rom)
         sdl2.SDL_GL_MakeCurrent(window, gl_ctx)
@@ -2201,11 +2203,12 @@ def run_core(
             sdl2.SDL_RenderFlush(renderer)
             overlay.ui.invalidate_textures()
 
-        srm_file = sram_path_for(target_rom)
-        if srm_file.exists():
-            core.load_sram(srm_file)
-            if any(k in str(core_path).lower() for k in ("mupen", "parallel")):
-                core.reset()
+        if target_rom is not None:
+            srm_file = sram_path_for(target_rom)
+            if srm_file.exists():
+                core.load_sram(srm_file)
+                if any(k in str(core_path).lower() for k in ("mupen", "parallel")):
+                    core.reset()
 
         fps = av_info.timing.fps if av_info.timing.fps > 0 else 59.92274
         sample_rate = int(av_info.timing.sample_rate) if av_info.timing.sample_rate > 0 else 48000
@@ -2256,8 +2259,9 @@ def run_core(
             Path(core_path).stem if core_path else "unknown"
         )
         overlay.set_core_input_descriptors(core_label, core.input_descriptors, port=0)
+        boot_label = target_rom.name if target_rom is not None else "System BIOS"
         print(
-            f"[{core_label}] Booted {target_rom.name} ({tex_w}x{tex_h} @ {fps:.2f} FPS, {sample_rate} Hz)"
+            f"[{core_label}] Booted {boot_label} ({tex_w}x{tex_h} @ {fps:.2f} FPS, {sample_rate} Hz)"
         )
         mapping_lines = format_controller_mappings(overlay, core_label)
         if mapping_lines:
@@ -2269,7 +2273,7 @@ def run_core(
         if core is None or not core.game_loaded or current_rom is None:
             return
 
-        if core.hw_render_enabled or is_fragile_core(core_path):
+        if not getattr(core, "is_native_vyper", False) and (core.hw_render_enabled or is_fragile_core(core_path)):
             cleanup_and_respawn(next_rom=current_rom, next_core=core_path)
 
         core.save_sram(sram_path_for(current_rom))
@@ -2282,7 +2286,7 @@ def run_core(
         if core is None or not core.game_loaded:
             return
 
-        if core.hw_render_enabled or is_fragile_core(core_path):
+        if not getattr(core, "is_native_vyper", False) and (core.hw_render_enabled or is_fragile_core(core_path)):
             cleanup_and_respawn(next_rom=None, next_core=core_path)
 
         if current_rom is not None and core.game_loaded:
@@ -2350,6 +2354,14 @@ def run_core(
             return
         current_rom = new_rom
         boot_rom(current_rom)
+
+    def handle_boot_bios() -> None:
+        nonlocal current_rom
+        if core is None:
+            return
+        current_rom = None
+        boot_rom(None)
+        overlay.paused = False
         # overlay.visible = False
 
     pending_core_path: Path | None = None
@@ -2522,6 +2534,7 @@ def run_core(
         on_reset=handle_reset,
         on_power_off=handle_power_off,
         on_load_rom=handle_load_rom,
+        on_boot_bios=handle_boot_bios,
         on_load_core=handle_load_core,
         on_quit=handle_quit,
         on_toggle_fullscreen=toggle_fullscreen,
@@ -2551,6 +2564,8 @@ def run_core(
         overlay.set_core_options_schema(core.core_options, core.option_choices, core.option_labels, core.option_visible, core.option_descriptions)
         for k, v in overlay.core_opts.to_libretro_dict().items():
             core.set_core_option(k, v)
+        overlay.refresh_bios_list()
+        overlay.apply_selected_bios()
 
     if overlay.video.shader_path is not None:
         handle_shader_changed(overlay.video.shader_path)
@@ -2732,7 +2747,7 @@ def run_core(
                         overlay.ui.invalidate_textures()
 
                 core_path = str(target_core.resolve())
-                core = LibretroCore(core_path)
+                core = load_emulation_core(core_path)
                 core.hw_proc_resolver = sdl2.SDL_GL_GetProcAddress
 
                 for k, v in overlay.core_opts.to_libretro_dict().items():
@@ -2744,6 +2759,9 @@ def run_core(
                 )
                 overlay.set_valid_extensions(core.valid_extensions)
 
+                overlay.core_name = core.core_name
+                overlay.refresh_bios_list()
+                overlay.apply_selected_bios()
                 sync_overlay_hw()
                 print(f"[CORE] Loaded {core.core_name} ({target_core.name})")
 
@@ -3045,7 +3063,7 @@ def run_core(
                         not core.hw_render_enabled
                         and not is_heavy_3d
                         and frame % 4 == 0
-                        and 0 < core.lib.retro_serialize_size() <= 1_048_576
+                        and hasattr(core.lib, "retro_serialize_size") and 0 < core.lib.retro_serialize_size() <= 1_048_576
                     ):
                         snap = core.serialize_state(compress_level=1)
                         if snap:
@@ -3317,7 +3335,7 @@ def run_core(
             if overlay.video.scanlines:
                 sdl2.SDL_RenderCopy(renderer, scanline_tex, None, sdl_dst)
 
-            rom_label = current_rom.name if current_rom is not None else "No ROM Loaded"
+            rom_label = current_rom.name if current_rom is not None else ("System BIOS" if (core is not None and core.game_loaded) else "No ROM Loaded")
             overlay.render(rom_label, last_fps, rewinding=is_rewinding)
             sdl2.SDL_RenderPresent(renderer)
 
