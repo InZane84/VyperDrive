@@ -1,6 +1,6 @@
 from __future__ import annotations
 from collections import deque
-import ctypes, os, threading, zlib
+import ctypes, os, threading, time, zlib
 from pathlib import Path
 from .libretro_core import (
     RETRO_DEVICE_ID_ANALOG_X, RETRO_DEVICE_ID_ANALOG_Y, RETRO_DEVICE_ID_JOYPAD_L2,
@@ -84,6 +84,8 @@ class VyperNativeCore:
         self.option_labels: dict[str, str] = {}
         self.option_visible: dict[str, bool] = {}
         self.option_descriptions: dict[str, str] = {}
+        self.option_categories: dict[str, str] = {}
+        self.osd_messages: list[dict] = []
 
         self.lib = ctypes.CDLL(self.core_path)
         self._bind_sigs()
@@ -108,6 +110,9 @@ class VyperNativeCore:
         self.lib.vyper_get_system_info.argtypes = [ctypes.POINTER(VyperSystemInfo)]
         self.lib.vyper_get_options.argtypes = [ctypes.POINTER(ctypes.c_size_t)]
         self.lib.vyper_get_options.restype = ctypes.POINTER(VyperOptionDesc)
+        if hasattr(self.lib, "vyper_get_option_description"):
+            self.lib.vyper_get_option_description.argtypes = [ctypes.c_char_p]
+            self.lib.vyper_get_option_description.restype = ctypes.c_char_p
         self.lib.vyper_init.argtypes = [ctypes.POINTER(VyperHostCallbacks), ctypes.POINTER(VyperInitConfig)]
         self.lib.vyper_init.restype = ctypes.c_bool
         self.lib.vyper_load_game.argtypes = [ctypes.c_char_p, ctypes.POINTER(VyperAVInfo)]
@@ -136,6 +141,14 @@ class VyperNativeCore:
             self.option_choices[k] = ch
             self.option_labels[k] = o.label.decode("utf-8", "replace") if o.label else k
             self.option_visible[k] = True
+            if o.category:
+                cat = o.category.decode("utf-8", "replace").strip()
+                if cat:
+                    self.option_categories[k] = cat
+            if hasattr(self.lib, "vyper_get_option_description"):
+                desc_b = self.lib.vyper_get_option_description(o.key)
+                if desc_b:
+                    self.option_descriptions[k] = desc_b.decode("utf-8", "replace")
 
     def _on_video(self, data, w: int, h: int, pitch: int, hw_handle: int, _user) -> None:
         raw = None
@@ -151,8 +164,38 @@ class VyperNativeCore:
             self._audio_queue.append(ctypes.string_at(frames, count * 4))
 
     def _on_log(self, level: int, msg: bytes | None, _user) -> None:
-        if msg:
-            print(f"[{self.core_name}] {msg.decode('utf-8', 'replace').rstrip()}", flush=True)
+        if not msg:
+            return
+        text = msg.decode("utf-8", "replace").rstrip()
+        if level == 10:
+            now = time.monotonic()
+            with self._state_lock:
+                self.osd_messages = [m for m in self.osd_messages if m["expires"] > now]
+                if text == "CLEAR||":
+                    self.osd_messages.clear()
+                    return
+                parts = text.split("|", 2)
+                if len(parts) == 3:
+                    try:
+                        dur = float(parts[0])
+                    except ValueError:
+                        dur = 2.0
+                    key = parts[1]
+                    body = "".join(ch for ch in parts[2] if not (0xE000 <= ord(ch) <= 0xF8FF or ord(ch) >= 0xF0000)).strip()
+                    if key:
+                        self.osd_messages = [m for m in self.osd_messages if m["key"] != key]
+                    if dur > 0.0 and body:
+                        self.osd_messages.append({"key": key, "text": body, "expires": now + dur})
+                        if len(self.osd_messages) > 8:
+                            self.osd_messages = self.osd_messages[-8:]
+            return
+        print(f"[{self.core_name}] {text}", flush=True)
+
+    def get_active_osd(self) -> list[tuple[str, float]]:
+        now = time.monotonic()
+        with self._state_lock:
+            self.osd_messages = [m for m in self.osd_messages if m["expires"] > now]
+            return [(m["text"], min(1.0, max(0.0, (m["expires"] - now) / 0.35))) for m in self.osd_messages]
 
     def set_core_option(self, key: str, value: str) -> None:
         self.core_options[key] = value
@@ -224,6 +267,8 @@ class VyperNativeCore:
     def reset(self) -> None:
         if self.game_loaded: self.lib.vyper_reset()
     def unload_rom(self) -> None:
+        with self._state_lock:
+            self.osd_messages.clear()
         if self.game_loaded:
             self.lib.vyper_unload_game()
             self.game_loaded = False

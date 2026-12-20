@@ -1222,8 +1222,11 @@ class VyperOverlay:
         self.dynamic_option_labels: dict[str, str] = {}
         self.dynamic_option_visible: dict[str, bool] = {}
         self.dynamic_option_descriptions: dict[str, str] = {}
+        self.dynamic_option_categories: dict[str, str] = {}
         self.core_opts = CoreSettings.load()
         self._core_opt_filter: str = ""
+        self._core_opt_selected_cat: str = ""
+        self._core_opt_hovered: tuple[str, str, str] | None = None
         self.selected_bios_by_core: dict[str, str] = {}
         self._bios_files: list[Path] = []
         self._load_bios_selections()
@@ -1421,6 +1424,7 @@ class VyperOverlay:
         labels: dict[str, str] | None = None,
         visible: dict[str, bool] | None = None,
         descriptions: dict[str, str] | None = None,
+        categories: dict[str, str] | None = None,
     ) -> None:
         """Populates the Core menu with native libretro options exposed by the active core."""
         self.dynamic_core_options = dict(values)
@@ -1428,6 +1432,7 @@ class VyperOverlay:
         self.dynamic_option_labels = dict(labels) if labels else {}
         self.dynamic_option_visible = dict(visible) if visible else {}
         self.dynamic_option_descriptions = dict(descriptions) if descriptions else {}
+        self.dynamic_option_categories = dict(categories) if categories else {}
 
         opt_path = self._core_options_path_for(self.core_name)
         if opt_path.exists():
@@ -1794,10 +1799,37 @@ class VyperOverlay:
         return self.ui.get_central_viewport_rect() if hasattr(self.ui, "get_central_viewport_rect") else None
 
     def render(self, current_rom_name: str, fps: float, rewinding: bool = False) -> None:
-        if not self.visible and not rewinding and not self._has_open_windows:
+        active_osd = (
+            self.core.get_active_osd()
+            if (self.core is not None and hasattr(self.core, "get_active_osd"))
+            else []
+        )
+        if not self.visible and not rewinding and not self._has_open_windows and not active_osd:
             return
 
         self.ui.new_frame()
+
+        if active_osd:
+            y_off = (imgui.get_frame_height() + 14.0) if self.visible else 12.0
+            imgui.set_next_window_pos((12.0, y_off), imgui.Cond_.always)
+            imgui.set_next_window_bg_alpha(0.78)
+            osd_flags = (
+                imgui.WindowFlags_.no_decoration
+                | imgui.WindowFlags_.always_auto_resize
+                | imgui.WindowFlags_.no_saved_settings
+                | imgui.WindowFlags_.no_focus_on_appearing
+                | imgui.WindowFlags_.no_nav
+                | imgui.WindowFlags_.no_inputs
+            )
+            if imgui.begin("##CoreOSDMessages", None, osd_flags):
+                acc = self._theme_accent()
+                imgui.push_text_wrap_pos(imgui.get_cursor_pos_x() + 560.0)
+                for idx, (msg_txt, alpha) in enumerate(active_osd):
+                    if idx > 0:
+                        imgui.separator()
+                    imgui.text_colored((acc[0], acc[1], acc[2], alpha), msg_txt)
+                imgui.pop_text_wrap_pos()
+            imgui.end()
 
         # Bottom-left rewind badge when rewinding without the main top menu open
         if rewinding and not self.visible:
@@ -3735,6 +3767,92 @@ class VyperOverlay:
                     apply_choice(item)
         imgui.end()
 
+    def _save_core_option_change(self, key: str, val: str) -> None:
+        self.dynamic_core_options[key] = val
+        if self.on_core_option_changed is not None:
+            self.on_core_option_changed(key, val)
+        try:
+            opt_path = self._core_options_path_for(self.core_name)
+            opt_path.parent.mkdir(parents=True, exist_ok=True)
+            opt_path.write_text(json.dumps(self.dynamic_core_options, indent=2))
+        except Exception:
+            pass
+
+    @staticmethod
+    def _parse_opt_cat(raw_cat: str) -> tuple[str, str, str]:
+        """Splits 'Sidebar|Tab::Section' into (sidebar, tab, section)."""
+        base, sec = (raw_cat.split("::", 1) + [""])[:2]
+        sidebar, tab = (base.split("|", 1) + [""])[:2]
+        return (sidebar.strip() or "General"), tab.strip(), sec.strip()
+
+    def _render_single_core_option(self, suf: str, key: str, choices: list[str], label: str, combo_w: float, inline_form: bool = False) -> None:
+        cur_val = self.dynamic_core_options.get(key, choices[0])
+        desc_txt = self.dynamic_option_descriptions.get(key, "")
+        is_bool = set(choices) == {"false", "true"} and len(choices) == 2
+
+        if is_bool:
+            checked = (cur_val == "true")
+            ch_b, new_b = imgui.checkbox(f"{label}##opt_{suf}_{key}", checked)
+            if imgui.is_item_hovered():
+                self._core_opt_hovered = (label, desc_txt, key)
+                imgui.set_tooltip(f"{desc_txt}\n({key})" if desc_txt else key)
+            if ch_b:
+                self._save_core_option_change(key, "true" if new_b else "false")
+            return
+
+        if inline_form:
+            imgui.align_text_to_frame_padding()
+            imgui.text_unformatted(f"{label}:")
+            if imgui.is_item_hovered():
+                self._core_opt_hovered = (label, desc_txt, key)
+                imgui.set_tooltip(f"{desc_txt}\n({key})" if desc_txt else key)
+            imgui.table_next_column()
+            imgui.set_next_item_width(combo_w)
+        else:
+            imgui.text_wrapped(label)
+            if imgui.is_item_hovered():
+                self._core_opt_hovered = (label, desc_txt, key)
+                imgui.set_tooltip(f"{desc_txt}\n({key})" if desc_txt else key)
+            imgui.set_next_item_width(combo_w)
+
+        if imgui.begin_combo(f"##opt_{suf}_{key}", cur_val):
+            for choice in choices:
+                is_sel = (choice == cur_val)
+                clicked, _ = imgui.selectable(choice, is_sel)
+                if clicked:
+                    self._save_core_option_change(key, choice)
+                if is_sel:
+                    imgui.set_item_default_focus()
+            imgui.end_combo()
+        if imgui.is_item_hovered():
+            self._core_opt_hovered = (label, desc_txt, key)
+            imgui.set_tooltip(f"{desc_txt}\n({key})" if desc_txt else key)
+
+    def _render_section_items(self, suf: str, items: list[tuple[str, list[str], str]]) -> None:
+        combos = [(k, ch, lbl) for k, ch, lbl in items if not (set(ch) == {"false", "true"} and len(ch) == 2)]
+        bools  = [(k, ch, lbl) for k, ch, lbl in items if (set(ch) == {"false", "true"} and len(ch) == 2)]
+
+        if combos:
+            if imgui.begin_table(f"OptForm_{suf}_{combos[0][0]}", 2, imgui.TableFlags_.sizing_stretch_prop):
+                imgui.table_setup_column("Lbl", imgui.TableColumnFlags_.width_stretch, 0.44)
+                imgui.table_setup_column("Val", imgui.TableColumnFlags_.width_stretch, 0.56)
+                for key, choices, label in combos:
+                    imgui.table_next_row()
+                    imgui.table_next_column()
+                    col_w = min(280.0, max(150.0, imgui.get_content_region_avail().x - 8.0))
+                    self._render_single_core_option(suf, key, choices, label, col_w, inline_form=True)
+                imgui.end_table()
+
+        if bools:
+            cols = 2 if imgui.get_content_region_avail().x >= 380.0 else 1
+            if imgui.begin_table(f"OptBools_{suf}_{bools[0][0]}", cols, imgui.TableFlags_.sizing_stretch_same):
+                for idx, (key, choices, label) in enumerate(bools):
+                    if idx % cols == 0:
+                        imgui.table_next_row()
+                    imgui.table_next_column()
+                    self._render_single_core_option(suf, key, choices, label, 0.0, inline_form=False)
+                imgui.end_table()
+
     def _render_core_options_contents(self, is_popup: bool) -> None:
         suf = "Menu" if is_popup else "Win"
         if is_popup:
@@ -3743,7 +3861,7 @@ class VyperOverlay:
         imgui.set_next_item_width(filter_w)
         _, self._core_opt_filter = imgui.input_text_with_hint(
             f"##CoreOptFilter{suf}",
-            "Filter options (e.g. screensize, resolution)...",
+            "Filter options (e.g. resolution, vsync, audio)...",
             self._core_opt_filter,
         )
         if is_popup:
@@ -3753,47 +3871,105 @@ class VyperOverlay:
                 imgui.close_current_popup()
         filt = self._core_opt_filter.strip().lower()
 
-        child_size = imgui.ImVec2(430.0, 280.0) if is_popup else imgui.ImVec2(0.0, 0.0)
-        if imgui.begin_child(
-            f"CoreOptsScroll{suf}", child_size, imgui.ChildFlags_.borders
-        ):
-            for key, choices in self.dynamic_option_choices.items():
-                if not self.dynamic_option_visible.get(key, True):
-                    continue
-                label = self.dynamic_option_labels.get(key, key)
-                if filt and filt not in key.lower() and filt not in label.lower():
-                    continue
-                cur_val = self.dynamic_core_options.get(key, choices[0])
-                imgui.text_wrapped(label)
-                if imgui.is_item_hovered():
-                    desc_txt = self.dynamic_option_descriptions.get(key, "")
-                    imgui.set_tooltip(f"{desc_txt}\n({key})" if desc_txt else key)
-                combo_w = 220.0 if is_popup else max(160.0, imgui.get_content_region_avail().x - 8.0)
-                imgui.set_next_item_width(combo_w)
-                if imgui.begin_combo(f"##opt_{suf}_{key}", cur_val):
-                    for choice in choices:
-                        is_sel = choice == cur_val
-                        clicked, _ = imgui.selectable(choice, is_sel)
-                        if clicked:
-                            self.dynamic_core_options[key] = choice
-                            if self.on_core_option_changed is not None:
-                                self.on_core_option_changed(key, choice)
-                            try:
-                                opt_path = self._core_options_path_for(self.core_name)
-                                opt_path.parent.mkdir(parents=True, exist_ok=True)
-                                opt_path.write_text(
-                                    json.dumps(self.dynamic_core_options, indent=2)
-                                )
-                            except Exception:
-                                pass
-                        if is_sel:
-                            imgui.set_item_default_focus()
-                    imgui.end_combo()
-                imgui.separator()
+        # Build hierarchy: sidebar -> tab -> section -> [(key, choices, label)]
+        tree: dict[str, dict[str, dict[str, list[tuple[str, list[str], str]]]]] = {}
+        flat_grouped: dict[str, list[tuple[str, list[str], str]]] = {}
+        for key, choices in self.dynamic_option_choices.items():
+            if not self.dynamic_option_visible.get(key, True):
+                continue
+            label = self.dynamic_option_labels.get(key, key)
+            raw_cat = self.dynamic_option_categories.get(key, "General")
+            sidebar, tab, sec = self._parse_opt_cat(raw_cat)
+            if filt and not any(filt in s.lower() for s in (key, label, sidebar, tab, sec)):
+                continue
+            tree.setdefault(sidebar, {}).setdefault(tab, {}).setdefault(sec, []).append((key, choices, label))
+            flat_name = f"{sidebar} - {tab}" if tab else sidebar
+            flat_grouped.setdefault(flat_name, []).append((key, choices, label))
+
+        has_cats = len(tree) > 1 or (len(tree) == 1 and "General" not in tree)
+
+        if not is_popup and has_cats and imgui.get_content_region_avail().x >= 480.0:
+            help_h = 68.0
+            body_h = max(140.0, imgui.get_content_region_avail().y - help_h - 8.0)
+            sidebar_names = list(tree.keys())
+            if self._core_opt_selected_cat not in tree and sidebar_names:
+                self._core_opt_selected_cat = sidebar_names[0]
+
+            if not filt:
+                max_lbl_w = max((imgui.calc_text_size(n).x for n in sidebar_names), default=120.0)
+                side_w = max(155.0, min(240.0, max_lbl_w + 30.0))
+                if imgui.begin_child(f"CoreOptCats_{suf}", imgui.ImVec2(side_w, body_h), imgui.ChildFlags_.borders):
+                    for sname in sidebar_names:
+                        if imgui.selectable(f"{sname}##cat_nav_{sname}", sname == self._core_opt_selected_cat)[0]:
+                            self._core_opt_selected_cat = sname
+                imgui.end_child()
+                imgui.same_line()
+
+            if imgui.begin_child(f"CoreOptsScroll{suf}", imgui.ImVec2(0.0, body_h), imgui.ChildFlags_.borders):
+                show_sides = sidebar_names if filt else [self._core_opt_selected_cat]
+                for sname in show_sides:
+                    tabs_map = tree.get(sname, {})
+                    if not tabs_map:
+                        continue
+                    # Top-of-page options (tab == "")
+                    top_secs = tabs_map.get("", {})
+                    for sec_name, items in top_secs.items():
+                        if sec_name:
+                            imgui.spacing()
+                            imgui.text_colored(self._theme_accent(), sec_name)
+                            imgui.separator()
+                        self._render_section_items(suf, items)
+
+                    named_tabs = [(t, secs) for t, secs in tabs_map.items() if t]
+                    if named_tabs:
+                        imgui.spacing()
+                        if filt:
+                            for tname, secs in named_tabs:
+                                imgui.text_colored(self._theme_accent(), f"{sname} - {tname}")
+                                imgui.separator()
+                                for sec_name, items in secs.items():
+                                    if sec_name:
+                                        imgui.text_disabled(sec_name)
+                                    self._render_section_items(suf, items)
+                        elif imgui.begin_tab_bar(f"OptTabs_{sname}"):
+                            for tname, secs in named_tabs:
+                                if imgui.begin_tab_item(tname)[0]:
+                                    for sec_name, items in secs.items():
+                                        if sec_name:
+                                            imgui.spacing()
+                                            imgui.text_colored(self._theme_accent(), sec_name)
+                                            imgui.separator()
+                                        self._render_section_items(suf, items)
+                                    imgui.end_tab_item()
+                            imgui.end_tab_bar()
+            imgui.end_child()
+
+            if imgui.begin_child(f"CoreOptHelp_{suf}", imgui.ImVec2(0.0, help_h), imgui.ChildFlags_.borders):
+                if self._core_opt_hovered is not None:
+                    h_lbl, h_desc, h_key = self._core_opt_hovered
+                    imgui.text_colored(self._theme_accent(), f"{h_lbl}  ({h_key})")
+                    imgui.text_wrapped(h_desc if h_desc else "No additional description available.")
+                else:
+                    imgui.text_disabled("Hover over any option above to view its description.")
+            imgui.end_child()
+            return
+
+        # Compact / popup view
+        child_size = imgui.ImVec2(430.0, 320.0) if is_popup else imgui.ImVec2(0.0, 0.0)
+        if imgui.begin_child(f"CoreOptsScroll{suf}", child_size, imgui.ChildFlags_.borders):
+            combo_w = 220.0 if is_popup else min(240.0, max(150.0, imgui.get_content_region_avail().x - 12.0))
+            for cat_name, items in flat_grouped.items():
+                if has_cats:
+                    hdr_flags = imgui.TreeNodeFlags_.default_open if filt or cat_name == next(iter(flat_grouped)) else 0
+                    if not imgui.collapsing_header(f"{cat_name} ({len(items)})##cat_{suf}_{cat_name}", hdr_flags):
+                        continue
+                for key, choices, label in items:
+                    self._render_single_core_option(suf, key, choices, label, combo_w, inline_form=False)
+                    imgui.separator()
         imgui.end_child()
 
     def _render_core_options_window(self) -> None:
-        imgui.set_next_window_size((460.0, 440.0), imgui.Cond_.first_use_ever)
+        imgui.set_next_window_size((720.0, 560.0), imgui.Cond_.first_use_ever)
         expanded, self.show_core_options = imgui.begin(
             f"{self.core_name} Options###CoreOptionsFloatingWin",
             self.show_core_options,
