@@ -172,6 +172,7 @@ class VideoSettings:
         )
     )
     shader_path: Path | None = None
+    shader_params: dict[str, dict[str, float]] = field(default_factory=dict)
 
     def save(self) -> None:
         self.CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -184,6 +185,7 @@ class VideoSettings:
             "radv_gpl": self.radv_gpl,
             "shader_dir": str(self.shader_dir),
             "shader_path": str(self.shader_path) if self.shader_path else None,
+            "shader_params": self.shader_params,
         }
         self.CONFIG_PATH.write_text(json.dumps(payload, indent=2))
 
@@ -208,6 +210,12 @@ class VideoSettings:
                 sp = Path(data["shader_path"]).expanduser()
                 if sp.is_file():
                     cfg.shader_path = sp
+            if isinstance(data.get("shader_params"), dict):
+                cfg.shader_params = {
+                    str(k): {str(pk): float(pv) for pk, pv in v.items()}
+                    for k, v in data["shader_params"].items()
+                    if isinstance(v, dict)
+                }
         except Exception:
             pass
         return cfg
@@ -661,6 +669,8 @@ class UIFontManager:
         if name in self.fonts:
             return self.fonts[name]
         io = imgui.get_io()
+        if hasattr(imgui, "ConfigFlags_") and hasattr(imgui.ConfigFlags_, "docking_enable"):
+            io.config_flags |= imgui.ConfigFlags_.docking_enable
         if name == "Default (ProggyClean)":
             fnt = io.fonts.add_font_default()
             self.fonts[name] = fnt
@@ -866,6 +876,12 @@ class SDL2ImGuiRenderer:
         io.delta_time = 1.0 / 60.0
         self.font_mgr.process_pending()
         imgui.new_frame()
+        if hasattr(imgui, "dock_space_over_viewport") and hasattr(imgui, "DockNodeFlags_"):
+            self._dockspace_id = imgui.dock_space_over_viewport(
+                0,
+                imgui.get_main_viewport(),
+                imgui.DockNodeFlags_.passthru_central_node,
+            )
         self._pushed_font = self.font_mgr.push_active()
 
     def _sync_textures(self, draw_data: imgui.ImDrawData) -> None:
@@ -891,6 +907,34 @@ class SDL2ImGuiRenderer:
                     sdl_tex, None, arr.ctypes.data_as(ctypes.c_void_p), tex.get_pitch()
                 )
                 tex.set_status(imgui.ImTextureStatus.ok)
+
+    def get_central_viewport_rect(self) -> tuple[int, int, int, int] | None:
+        return getattr(self, "_cached_central_rect", None)
+
+    def _update_central_viewport_rect(self, status_bar_h: float = 0.0) -> None:
+        vp = imgui.get_main_viewport()
+        if vp is None:
+            return
+        x0, y0 = float(vp.work_pos.x), float(vp.work_pos.y)
+        w0, h0 = float(vp.work_size.x), float(vp.work_size.y)
+
+        dock_id = getattr(self, "_dockspace_id", 0)
+        if dock_id and hasattr(imgui, "internal") and hasattr(imgui.internal, "dock_builder_get_central_node"):
+            node = imgui.internal.dock_builder_get_central_node(dock_id)
+            if node is not None and node.size.x > 32.0 and node.size.y > 32.0:
+                x0, y0 = float(node.pos.x), float(node.pos.y)
+                w0, h0 = float(node.size.x), float(node.size.y)
+
+        if status_bar_h > 0.0:
+            bottom = min(y0 + h0, float(vp.pos.y + vp.size.y) - status_bar_h)
+            h0 = max(32.0, bottom - y0)
+
+        self._cached_central_rect = (
+            int(round(x0)),
+            int(round(y0)),
+            int(round(w0)),
+            int(round(h0)),
+        )
 
     def render(self) -> None:
         imgui.set_current_context(self.ctx)
@@ -1052,6 +1096,8 @@ class VyperOverlay:
         core_dir: Path | None = None,
         on_load_core: Callable[[Path], None] | None = None,
         on_shader_changed: Callable[[Path | None], None] | None = None,
+        get_shader_parameters: Callable[[], list[dict]] | None = None,
+        on_shader_param_changed: Callable[[str, float], None] | None = None,
         on_toggle_fullscreen: Callable[[], None] | None = None,
         on_launch_p2_instance: Callable[[], str] | None = None,
         on_theme_changed: Callable[[str], None] | None = None,
@@ -1152,6 +1198,8 @@ class VyperOverlay:
 
         self.video = VideoSettings.load()
         self.on_shader_changed = on_shader_changed
+        self.get_shader_parameters = get_shader_parameters
+        self.on_shader_param_changed = on_shader_param_changed
         self._shader_dir_input: str = str(self.video.shader_dir)
         self.shader_sub_dirs: list[Path] = []
         self.shader_files: list[Path] = []
@@ -1183,6 +1231,8 @@ class VyperOverlay:
         self.core = None
         self.show_vxor_window: bool = False
         self.show_code_editor: bool = False
+        self.show_shader_params: bool = False
+        self.show_core_options: bool = False
         self._code_editor = None
         self._code_editor_path: str = ""
         self._code_editor_lang: int = 0
@@ -1589,7 +1639,7 @@ class VyperOverlay:
 
     @property
     def _has_open_windows(self) -> bool:
-        return self.show_cpu_vdp or self.show_mem_viewer or self.show_py_console or self.show_coop_script or self.show_vxor_window or self.show_code_editor
+        return self.show_cpu_vdp or self.show_mem_viewer or self.show_py_console or self.show_coop_script or self.show_vxor_window or self.show_code_editor or self.show_shader_params or self.show_core_options
 
     def handle_event(self, event: sdl2.SDL_Event) -> bool:
         """Intercepts Esc toggle and active button-remapping capture. Returns True if consumed."""
@@ -1647,6 +1697,9 @@ class VyperOverlay:
             return self.ui.process_event(event)
         return False
 
+    def get_central_viewport_rect(self) -> tuple[int, int, int, int] | None:
+        return self.ui.get_central_viewport_rect() if hasattr(self.ui, "get_central_viewport_rect") else None
+
     def render(self, current_rom_name: str, fps: float, rewinding: bool = False) -> None:
         if not self.visible and not rewinding and not self._has_open_windows:
             return
@@ -1692,7 +1745,13 @@ class VyperOverlay:
             self._render_vxor_window(self.core)
         if self.show_code_editor:
             self._render_code_editor_window()
+        if self.show_shader_params:
+            self._render_shader_params_window()
+        if self.show_core_options:
+            self._render_core_options_window()
 
+        bar_h = (imgui.get_frame_height() + 4.0) if self.visible else 0.0
+        self.ui._update_central_viewport_rect(status_bar_h=bar_h)
         self.ui.render()
 
     def _render_main_menu_bar(self, current_rom_name: str, fps: float) -> None:
@@ -1783,50 +1842,7 @@ class VyperOverlay:
                     imgui.end_menu()
 
                 if self.dynamic_option_choices and self.on_core_option_changed is not None:
-                    imgui.text_colored(self._theme_accent(), f"{self.core_name} Options:")
-                    imgui.set_next_item_width(340.0)
-                    _, self._core_opt_filter = imgui.input_text_with_hint(
-                        "##CoreOptFilter",
-                        "Filter options (e.g. screensize, resolution)...",
-                        self._core_opt_filter,
-                    )
-                    filt = self._core_opt_filter.strip().lower()
-
-                if imgui.begin_child(
-                    "CoreOptsScroll", imgui.ImVec2(430.0, 280.0), imgui.ChildFlags_.borders
-                ):
-                    for key, choices in self.dynamic_option_choices.items():
-                        if not self.dynamic_option_visible.get(key, True):
-                            continue
-                        label = self.dynamic_option_labels.get(key, key)
-                        if filt and filt not in key.lower() and filt not in label.lower():
-                            continue
-                        cur_val = self.dynamic_core_options.get(key, choices[0])
-                        imgui.text(label)
-                        if imgui.is_item_hovered():
-                            desc_txt = self.dynamic_option_descriptions.get(key, "")
-                            imgui.set_tooltip(f"{desc_txt}\n({key})" if desc_txt else key)
-                        imgui.set_next_item_width(220.0)
-                        if imgui.begin_combo(f"##opt_{key}", cur_val):
-                            for choice in choices:
-                                is_sel = choice == cur_val
-                                clicked, _ = imgui.selectable(choice, is_sel)
-                                if clicked:
-                                    self.dynamic_core_options[key] = choice
-                                    self.on_core_option_changed(key, choice)
-                                    try:
-                                        opt_path = self._core_options_path_for(self.core_name)
-                                        opt_path.parent.mkdir(parents=True, exist_ok=True)
-                                        opt_path.write_text(
-                                            json.dumps(self.dynamic_core_options, indent=2)
-                                        )
-                                    except Exception:
-                                        pass
-                                if is_sel:
-                                    imgui.set_item_default_focus()
-                            imgui.end_combo()
-                        imgui.separator()
-                imgui.end_child()
+                    self._render_core_options_contents(is_popup=True)
                 imgui.separator()
                 if imgui.button("Core Downloader...", imgui.ImVec2(-1.0, 0.0)):
                     subprocess.Popen([sys.executable, "-m", "vyperdrive.core_downloader"])
@@ -2238,6 +2254,15 @@ class VyperOverlay:
                                     if self.on_shader_changed is not None:
                                         self.on_shader_changed(s_path)
                         imgui.end_child()
+                    imgui.end_menu()
+
+                sh_params = (
+                    self.get_shader_parameters()
+                    if (self.video.shader_path is not None and self.get_shader_parameters is not None)
+                    else []
+                )
+                if imgui.begin_menu(f"Shader Parameters ({len(sh_params)})###ShaderParamsMenu", bool(sh_params)):
+                    self._render_shader_params_contents(sh_params, is_popup=True)
                     imgui.end_menu()
 
                 imgui.separator()
@@ -3613,6 +3638,152 @@ class VyperOverlay:
             for i, item in enumerate(matches):
                 if imgui.selectable(item, i == idx)[0]:
                     apply_choice(item)
+        imgui.end()
+
+    def _render_core_options_contents(self, is_popup: bool) -> None:
+        suf = "Menu" if is_popup else "Win"
+        if is_popup:
+            imgui.text_colored(self._theme_accent(), f"{self.core_name} Options:")
+        filter_w = 340.0 if is_popup else max(160.0, imgui.get_content_region_avail().x)
+        imgui.set_next_item_width(filter_w)
+        _, self._core_opt_filter = imgui.input_text_with_hint(
+            f"##CoreOptFilter{suf}",
+            "Filter options (e.g. screensize, resolution)...",
+            self._core_opt_filter,
+        )
+        if is_popup:
+            imgui.same_line()
+            if imgui.button("Float"):
+                self.show_core_options = True
+                imgui.close_current_popup()
+        filt = self._core_opt_filter.strip().lower()
+
+        child_size = imgui.ImVec2(430.0, 280.0) if is_popup else imgui.ImVec2(0.0, 0.0)
+        if imgui.begin_child(
+            f"CoreOptsScroll{suf}", child_size, imgui.ChildFlags_.borders
+        ):
+            for key, choices in self.dynamic_option_choices.items():
+                if not self.dynamic_option_visible.get(key, True):
+                    continue
+                label = self.dynamic_option_labels.get(key, key)
+                if filt and filt not in key.lower() and filt not in label.lower():
+                    continue
+                cur_val = self.dynamic_core_options.get(key, choices[0])
+                imgui.text_wrapped(label)
+                if imgui.is_item_hovered():
+                    desc_txt = self.dynamic_option_descriptions.get(key, "")
+                    imgui.set_tooltip(f"{desc_txt}\n({key})" if desc_txt else key)
+                combo_w = 220.0 if is_popup else max(160.0, imgui.get_content_region_avail().x - 8.0)
+                imgui.set_next_item_width(combo_w)
+                if imgui.begin_combo(f"##opt_{suf}_{key}", cur_val):
+                    for choice in choices:
+                        is_sel = choice == cur_val
+                        clicked, _ = imgui.selectable(choice, is_sel)
+                        if clicked:
+                            self.dynamic_core_options[key] = choice
+                            if self.on_core_option_changed is not None:
+                                self.on_core_option_changed(key, choice)
+                            try:
+                                opt_path = self._core_options_path_for(self.core_name)
+                                opt_path.parent.mkdir(parents=True, exist_ok=True)
+                                opt_path.write_text(
+                                    json.dumps(self.dynamic_core_options, indent=2)
+                                )
+                            except Exception:
+                                pass
+                        if is_sel:
+                            imgui.set_item_default_focus()
+                    imgui.end_combo()
+                imgui.separator()
+        imgui.end_child()
+
+    def _render_core_options_window(self) -> None:
+        imgui.set_next_window_size((460.0, 440.0), imgui.Cond_.first_use_ever)
+        expanded, self.show_core_options = imgui.begin(
+            f"{self.core_name} Options###CoreOptionsFloatingWin",
+            self.show_core_options,
+        )
+        if expanded:
+            if not self.dynamic_option_choices or self.on_core_option_changed is None:
+                imgui.text_disabled("No core options available.")
+            else:
+                self._render_core_options_contents(is_popup=False)
+        imgui.end()
+
+    def _render_shader_params_contents(self, sh_params: list[dict], is_popup: bool) -> None:
+        sh_key = str(self.video.shader_path)
+        suf = "Menu" if is_popup else "Win"
+        if imgui.button(f"Reset All to Defaults##ResetShaderParams{suf}"):
+            self.video.shader_params.pop(sh_key, None)
+            self.video.save()
+            for meta in sh_params:
+                if self.on_shader_param_changed is not None:
+                    self.on_shader_param_changed(meta["name"], float(meta["default"]))
+        if is_popup:
+            imgui.same_line()
+            if imgui.button("Float / Dock"):
+                self.show_shader_params = True
+                imgui.close_current_popup()
+        imgui.separator()
+        child_size = imgui.ImVec2(410.0, 310.0) if is_popup else imgui.ImVec2(0.0, 0.0)
+        if imgui.begin_child(
+            f"ShaderParamsScroll{suf}",
+            child_size,
+            imgui.ChildFlags_.borders,
+        ):
+            for meta in sh_params:
+                p_name = meta["name"]
+                p_desc = meta.get("desc") or p_name
+                p_min = float(meta["min"])
+                p_max = float(meta["max"])
+                p_step = float(meta.get("step", 0.01))
+                cur_v = float(meta["val"])
+                fmt = "%.4f" if p_step < 0.005 else ("%.3f" if p_step < 0.05 else "%.2f")
+                imgui.text_wrapped(p_desc)
+                if imgui.is_item_hovered() and p_desc != p_name:
+                    imgui.set_tooltip(f"{p_name} (default: {meta['default']})")
+                slider_w = 290.0 if is_popup else max(140.0, imgui.get_content_region_avail().x - 52.0)
+                imgui.set_next_item_width(slider_w)
+                ch_p, new_v = imgui.slider_float(
+                    f"##sp_{suf}_{p_name}",
+                    cur_v,
+                    p_min,
+                    p_max,
+                    fmt,
+                )
+                if ch_p:
+                    if self.on_shader_param_changed is not None:
+                        self.on_shader_param_changed(p_name, float(new_v))
+                    self.video.shader_params.setdefault(sh_key, {})[p_name] = float(new_v)
+                    self.video.save()
+                imgui.same_line()
+                if imgui.small_button(f"Def##rst_{suf}_{p_name}"):
+                    def_v = float(meta["default"])
+                    if self.on_shader_param_changed is not None:
+                        self.on_shader_param_changed(p_name, def_v)
+                    if sh_key in self.video.shader_params:
+                        self.video.shader_params[sh_key].pop(p_name, None)
+                        self.video.save()
+                imgui.separator()
+        imgui.end_child()
+
+    def _render_shader_params_window(self) -> None:
+        imgui.set_next_window_size((440.0, 420.0), imgui.Cond_.first_use_ever)
+        sh_title = self.video.shader_path.name if self.video.shader_path else "None"
+        expanded, self.show_shader_params = imgui.begin(
+            f"Shader Parameters ({sh_title})###ShaderParamsFloatingWin",
+            self.show_shader_params,
+        )
+        if expanded:
+            sh_params = (
+                self.get_shader_parameters()
+                if (self.video.shader_path is not None and self.get_shader_parameters is not None)
+                else []
+            )
+            if not sh_params:
+                imgui.text_disabled("No adjustable parameters for the active shader.")
+            else:
+                self._render_shader_params_contents(sh_params, is_popup=False)
         imgui.end()
 
     def _render_code_editor_window(self) -> None:

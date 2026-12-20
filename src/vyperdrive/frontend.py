@@ -815,12 +815,13 @@ class SDLGLFramebuffer:
             )
         return passes
 
-    def _build_libretro_program(self, glsl_path: Path) -> tuple[int, dict[str, float]]:
+    def _build_libretro_program(self, glsl_path: Path) -> tuple[int, dict[str, float], list[dict]]:
         """Wraps a Libretro single-file .glsl shader for OpenGL 3.3 Compatibility."""
         raw_src = glsl_path.read_text(encoding="utf-8", errors="replace")
 
-        # Extract #pragma parameter defaults and strip #version / #pragma lines
+        # Extract #pragma parameter metadata + defaults and strip #version / #pragma lines
         params: dict[str, float] = {}
+        param_meta: list[dict] = []
         cleaned_lines: list[str] = []
         for line in raw_src.splitlines():
             stripped = line.strip()
@@ -829,13 +830,37 @@ class SDLGLFramebuffer:
                 # Format: #pragma parameter NAME "Desc" default min max step
                 if len(parts) >= 4:
                     name = parts[2]
-                    # Find first numeric token after the quoted description
-                    after_quote = stripped.split('"')[-1].split() if '"' in stripped else parts[3:]
-                    if after_quote:
+                    desc = name
+                    if '"' in stripped:
+                        q_parts = stripped.split('"')
+                        if len(q_parts) >= 3 and q_parts[1].strip():
+                            desc = q_parts[1].strip()
+                        num_tokens = q_parts[-1].split()
+                    else:
+                        num_tokens = parts[3:]
+                    nums: list[float] = []
+                    for tok in num_tokens:
                         try:
-                            params[name] = float(after_quote[0])
+                            nums.append(float(tok))
                         except ValueError:
-                            pass
+                            break
+                    if nums:
+                        default_v = nums[0]
+                        min_v = nums[1] if len(nums) > 1 else (default_v - abs(default_v) * 2.0 - 1.0)
+                        max_v = nums[2] if len(nums) > 2 else (default_v + abs(default_v) * 2.0 + 1.0)
+                        step_v = nums[3] if len(nums) > 3 else max(0.001, (max_v - min_v) / 100.0)
+                        if min_v > max_v:
+                            min_v, max_v = max_v, min_v
+                        params[name] = default_v
+                        param_meta.append({
+                            "name": name,
+                            "desc": desc,
+                            "default": default_v,
+                            "val": default_v,
+                            "min": min_v,
+                            "max": max_v,
+                            "step": step_v,
+                        })
                 continue
             if stripped.startswith("#version"):
                 continue
@@ -887,7 +912,7 @@ class SDLGLFramebuffer:
                 f"Shader link error ({glsl_path.name}):\n{buf.value.decode('utf-8', errors='replace')}"
             )
 
-        return prog, params
+        return prog, params, param_meta
 
     def _ensure_lr_quad(self) -> None:
         if self._lr_vao:
@@ -988,12 +1013,13 @@ class SDLGLFramebuffer:
 
         try:
             for spec in pass_specs:
-                prog, params = self._build_libretro_program(spec["path"])
+                prog, params, param_meta = self._build_libretro_program(spec["path"])
                 self._lr_passes.append(
                     {
                         **spec,
                         "prog": prog,
                         "params": params,
+                        "param_meta": param_meta,
                         "fbo": 0,
                         "tex": 0,
                         "w": 0,
@@ -1003,6 +1029,23 @@ class SDLGLFramebuffer:
         except Exception:
             self._destroy_libretro_passes()
             raise
+
+    def get_shader_parameters(self) -> list[dict]:
+        seen: dict[str, dict] = {}
+        for p in self._lr_passes:
+            for meta in p.get("param_meta", []):
+                name = meta["name"]
+                if name not in seen:
+                    seen[name] = dict(meta)
+        return list(seen.values())
+
+    def set_shader_parameter(self, name: str, val: float) -> None:
+        for p in self._lr_passes:
+            if name in p["params"]:
+                p["params"][name] = float(val)
+            for meta in p.get("param_meta", []):
+                if meta["name"] == name:
+                    meta["val"] = float(val)
 
     def _run_libretro_passes(
         self,
@@ -1122,7 +1165,7 @@ class SDLGLFramebuffer:
             if idx == 0:
                 u_max = min(1.0, float(src_w) / max(1.0, float(tex_w)))
                 v_max = min(1.0, float(src_h) / max(1.0, float(tex_h)))
-                v0, v1 = (0.0, v_max) if bottom_left else (v_max, 0.0)
+                v0, v1 = (v_max, 0.0) if bottom_left else (0.0, v_max)
 
                 p0_verts = (ctypes.c_float * 24)(
                     0.0,
@@ -1360,6 +1403,7 @@ class SDLGLFramebuffer:
         linear: bool = False,
         gamma: float = 1.0,
         brightness: float = 0.0,
+        dst_rect: tuple[int, int, int, int] | None = None,
     ) -> None:
         if not self.fbo:
             return
@@ -1377,6 +1421,8 @@ class SDLGLFramebuffer:
         uv_sy = min(1.0, src_h / max(1, self.height))
         use_bl = bottom_left
 
+        vp_x, vp_y, vp_w, vp_h = dst_rect if dst_rect is not None else (0, 0, win_w, win_h)
+
         if self._lr_passes:
             lr_res = self._run_libretro_passes(
                 self.color_tex,
@@ -1384,25 +1430,25 @@ class SDLGLFramebuffer:
                 src_h,
                 self.width,
                 self.height,
-                win_w,
-                win_h,
+                vp_w,
+                vp_h,
                 bottom_left,
-                to_fbo=need_grade,
+                to_fbo=need_grade or (dst_rect is not None),
             )
             if lr_res == -1:
                 return
             if lr_res > 0:
                 active_tex = lr_res
                 uv_sx, uv_sy = 1.0, 1.0
-                use_bl = True
+                use_bl = False
 
         self.glBindFramebuffer(self.GL_DRAW_FRAMEBUFFER, 0)
         self.glViewport(0, 0, win_w, win_h)
         self.glClearColor(0.0, 0.0, 0.0, 1.0)
         self.glClear(self.GL_COLOR_BUFFER_BIT)
 
-        # Fast path when gamma/brightness are at neutral defaults
-        if abs(gamma - 1.0) < 1e-3 and abs(brightness) < 1e-3:
+        # Fast path when gamma/brightness are at neutral defaults and no shaders active
+        if not self._lr_passes and abs(gamma - 1.0) < 1e-3 and abs(brightness) < 1e-3:
             self.glBindFramebuffer(self.GL_READ_FRAMEBUFFER, self.fbo)
             src_y0 = 0 if bottom_left else src_h
             src_y1 = src_h if bottom_left else 0
@@ -1412,10 +1458,10 @@ class SDLGLFramebuffer:
                 src_y0,
                 src_w,
                 src_y1,
-                0,
-                0,
-                win_w,
-                win_h,
+                vp_x,
+                vp_y,
+                vp_x + vp_w,
+                vp_y + vp_h,
                 self.GL_COLOR_BUFFER_BIT,
                 filt,
             )
@@ -1424,6 +1470,8 @@ class SDLGLFramebuffer:
 
         self._ensure_shader()
         self.glBindFramebuffer(self.GL_FRAMEBUFFER, 0)
+        if dst_rect is not None:
+            self.glViewport(vp_x, vp_y, vp_w, vp_h)
         self.glUseProgram(self._prog)
         self.glActiveTexture(self.GL_TEXTURE0)
         self.glBindTexture(self.GL_TEXTURE_2D, active_tex)
@@ -1495,7 +1543,7 @@ class SDLGLFramebuffer:
                 return
             if lr_res > 0:
                 active_tex = lr_res
-                use_bl = True
+                use_bl = False
 
         self.glBindFramebuffer(self.GL_FRAMEBUFFER, 0)
         self.glViewport(0, 0, win_w, win_h)
@@ -1908,7 +1956,7 @@ def run_core(
 
     texture = create_stream_texture(renderer, tex_fmt, tex_w, tex_h, linear=cur_linear)
     scanline_tex = build_scanline_texture(renderer, tex_h, opacity=cur_scanline_alpha)
-    sdl2.SDL_RenderSetLogicalSize(renderer, tex_w, tex_h)
+    sdl2.SDL_RenderSetLogicalSize(renderer, 0, 0)
 
     rewind_buffer: deque[bytes] = deque(maxlen=90)
     running = True
@@ -1930,25 +1978,34 @@ def run_core(
         overlay.script_engine.bind_wram(wram_view, endian="<" if is_le else ">")
 
     def apply_logical_aspect(aspect: float, height: int) -> None:
-        base_h = height // 2 if height > 240 else height
-        target_aspect = aspect if aspect > 0.0 else (4.0 / 3.0)
-        logical_w = max(1, int(round(base_h * target_aspect)))
-        sdl2.SDL_RenderSetLogicalSize(renderer, logical_w, base_h)
+        sdl2.SDL_RenderSetLogicalSize(renderer, 0, 0)
+
+    def _calc_dock_rects(ww: int, wh: int, aspect: float = 0.0):
+        crect = overlay.get_central_viewport_rect() if hasattr(overlay, "get_central_viewport_rect") else None
+        bx, by, bw, bh = crect if crect is not None else (0, 0, ww, wh)
+        if aspect > 0.0:
+            if bw / max(1.0, float(bh)) > aspect:
+                dh = bh
+                dw = max(1, int(round(dh * aspect)))
+            else:
+                dw = bw
+                dh = max(1, int(round(dw / aspect)))
+            dx = bx + (bw - dw) // 2
+            dy = by + (bh - dh) // 2
+        else:
+            dx, dy, dw, dh = bx, by, bw, bh
+        return (dx, dy, dw, dh), (dx, wh - (dy + dh), dw, dh)
 
     def update_core_pointer(win_x: int, win_y: int, pressed: bool) -> None:
         if core is None or not core.game_loaded:
             return
-        if core.hw_render_enabled:
-            w, h = ctypes.c_int(0), ctypes.c_int(0)
-            sdl2.SDL_GetWindowSize(window, ctypes.byref(w), ctypes.byref(h))
-            vx, vy, vw, vh = 0.0, 0.0, float(max(1, w.value)), float(max(1, h.value))
-        else:
-            rect = sdl2.SDL_Rect()
-            sdl2.SDL_RenderGetViewport(renderer, ctypes.byref(rect))
-            sx, sy = ctypes.c_float(1.0), ctypes.c_float(1.0)
-            sdl2.SDL_RenderGetScale(renderer, ctypes.byref(sx), ctypes.byref(sy))
-            vx, vy = rect.x * sx.value, rect.y * sy.value
-            vw, vh = max(1.0, rect.w * sx.value), max(1.0, rect.h * sy.value)
+        w, h = ctypes.c_int(0), ctypes.c_int(0)
+        sdl2.SDL_GetWindowSize(window, ctypes.byref(w), ctypes.byref(h))
+        aspect = getattr(core, "aspect_ratio", 0.0)
+        if aspect <= 0.0:
+            aspect = core.frame_width / max(1.0, float(core.frame_height))
+        (dx, dy, dw, dh), _ = _calc_dock_rects(w.value, h.value, aspect)
+        vx, vy, vw, vh = float(dx), float(dy), float(max(1, dw)), float(max(1, dh))
 
         nx = int(((win_x - vx) / vw) * 65534.0 - 32767.0)
         ny = int(((win_y - vy) / vh) * 65534.0 - 32767.0)
@@ -2279,7 +2336,7 @@ def run_core(
             texture, None, fg_rgba_base.ctypes.data_as(ctypes.c_void_p), tex_w * 4
         )
         scanline_tex = build_scanline_texture(renderer, tex_h, opacity=overlay.video.scanline_alpha)
-        sdl2.SDL_RenderSetLogicalSize(renderer, tex_w, tex_h)
+        sdl2.SDL_RenderSetLogicalSize(renderer, 0, 0)
         sync_overlay_hw()
 
         # remove gpgx!!!
@@ -2448,6 +2505,9 @@ def run_core(
         sdl2.SDL_GL_MakeCurrent(window, core_gl_ctx)
         try:
             gl_fbo.load_libretro_shader(shader_path)
+            if shader_path is not None:
+                for k, v in overlay.video.shader_params.get(str(shader_path), {}).items():
+                    gl_fbo.set_shader_parameter(k, float(v))
             print(f"[SHADER] Loaded -> {shader_path.name if shader_path else 'None'}")
         except Exception as exc:
             print(f"[SHADER] Failed to load {shader_path}: {exc}")
@@ -2472,6 +2532,8 @@ def run_core(
             core.set_core_option(k, v) if core is not None else None
         ),
         on_shader_changed=handle_shader_changed,
+        get_shader_parameters=gl_fbo.get_shader_parameters,
+        on_shader_param_changed=gl_fbo.set_shader_parameter,
         on_launch_p2_instance=handle_launch_p2_instance,
         # net_host=net_host,
     )
@@ -2602,7 +2664,7 @@ def run_core(
         tex_fmt = sdl2.SDL_PIXELFORMAT_ABGR8888
         texture = create_stream_texture(renderer, tex_fmt, tex_w, tex_h, linear=False)
         sdl2.SDL_SetTextureBlendMode(texture, sdl2.SDL_BLENDMODE_BLEND)
-        sdl2.SDL_RenderSetLogicalSize(renderer, tex_w, tex_h)
+        sdl2.SDL_RenderSetLogicalSize(renderer, 0, 0)
         sdl2.SDL_UpdateTexture(
             texture, None, fg_rgba_base.ctypes.data_as(ctypes.c_void_p), tex_w * 4
         )
@@ -3087,10 +3149,16 @@ def run_core(
                 if core.frame_buffer:
                     sdl2.SDL_UpdateTexture(texture, None, core.frame_buffer, core.frame_pitch)
 
+            sdl_dst = None
             if not is_idle and core.hw_frame_rendered:
                 sdl2.SDL_GL_MakeCurrent(window, core_gl_ctx)
                 win_w, win_h = ctypes.c_int(0), ctypes.c_int(0)
                 sdl2.SDL_GetWindowSize(window, ctypes.byref(win_w), ctypes.byref(win_h))
+                hw_aspect = getattr(core, "aspect_ratio", 0.0)
+                if hw_aspect <= 0.0:
+                    hw_aspect = core.frame_width / max(1.0, float(core.frame_height))
+                (sdx, sdy, sdw, sdh), hw_gl_rect = _calc_dock_rects(win_w.value, win_h.value, hw_aspect)
+                sdl_dst = sdl2.SDL_Rect(sdx, sdy, sdw, sdh)
                 is_xemu = any(k in f"{core.core_name} {core_path or ''}".lower() for k in ("xemu", "xbox"))
                 eff_bottom_left = True if (is_xemu and core.vk_context is not None) else core.hw_bottom_left_origin
                 if core.vk_context is not None:
@@ -3111,6 +3179,7 @@ def run_core(
                         linear=overlay.video.linear_filter,
                         gamma=overlay.video.gamma,
                         brightness=overlay.video.brightness,
+                        dst_rect=hw_gl_rect,
                     )
                 else:
                     gl_fbo.blit_to_window(
@@ -3122,6 +3191,7 @@ def run_core(
                         linear=overlay.video.linear_filter,
                         gamma=overlay.video.gamma,
                         brightness=overlay.video.brightness,
+                        dst_rect=hw_gl_rect,
                     )
                 if pending_hw_thumb is not None:
                     try:
@@ -3180,14 +3250,8 @@ def run_core(
                 aspect = getattr(core, "aspect_ratio", 0.0)
                 if aspect <= 0.0:
                     aspect = core.frame_width / max(1.0, float(core.frame_height))
-                if win_w.value / max(1.0, float(win_h.value)) > aspect:
-                    dst_h = win_h.value
-                    dst_w = max(1, int(round(dst_h * aspect)))
-                else:
-                    dst_w = win_w.value
-                    dst_h = max(1, int(round(dst_w / aspect)))
-                dst_x = (win_w.value - dst_w) // 2
-                dst_y = (win_h.value - dst_h) // 2
+                (sdx, sdy, sdw, sdh), (dst_x, dst_y, dst_w, dst_h) = _calc_dock_rects(win_w.value, win_h.value, aspect)
+                sdl_dst = sdl2.SDL_Rect(sdx, sdy, sdw, sdh)
 
                 sw_tex = gl_fbo.upload_sw_frame(
                     core.frame_buffer,
@@ -3218,6 +3282,8 @@ def run_core(
                 sw_tex = gl_fbo.upload_rgb24_frame(
                     splash_composite_rgb.ctypes.data_as(ctypes.c_void_p), tex_w, tex_h
                 )
+                (sdx, sdy, sdw, sdh), idle_gl_rect = _calc_dock_rects(win_w.value, win_h.value, 0.0)
+                sdl_dst = sdl2.SDL_Rect(sdx, sdy, sdw, sdh)
                 gl_fbo.blit_external_texture(
                     sw_tex,
                     tex_w,
@@ -3228,18 +3294,28 @@ def run_core(
                     linear=overlay.video.linear_filter,
                     gamma=overlay.video.gamma,
                     brightness=overlay.video.brightness,
+                    dst_rect=idle_gl_rect,
                 )
                 sdl2.SDL_GL_MakeCurrent(window, gl_ctx)
                 sdl2.SDL_RenderFlush(renderer)
 
             else:
                 sdl2.SDL_RenderClear(renderer)
+                win_w, win_h = ctypes.c_int(0), ctypes.c_int(0)
+                sdl2.SDL_GetWindowSize(window, ctypes.byref(win_w), ctypes.byref(win_h))
+                sdl_aspect = 0.0
+                if not is_idle:
+                    sdl_aspect = getattr(core, "aspect_ratio", 0.0)
+                    if sdl_aspect <= 0.0:
+                        sdl_aspect = core.frame_width / max(1.0, float(core.frame_height))
+                (sdx, sdy, sdw, sdh), _ = _calc_dock_rects(win_w.value, win_h.value, sdl_aspect)
+                sdl_dst = sdl2.SDL_Rect(sdx, sdy, sdw, sdh)
                 if is_idle and overlay.theme.doom_fire:
-                    sdl2.SDL_RenderCopy(renderer, fire_tex, None, None)
-                sdl2.SDL_RenderCopy(renderer, texture, None, None)
+                    sdl2.SDL_RenderCopy(renderer, fire_tex, None, sdl_dst)
+                sdl2.SDL_RenderCopy(renderer, texture, None, sdl_dst)
 
             if overlay.video.scanlines:
-                sdl2.SDL_RenderCopy(renderer, scanline_tex, None, None)
+                sdl2.SDL_RenderCopy(renderer, scanline_tex, None, sdl_dst)
 
             rom_label = current_rom.name if current_rom is not None else "No ROM Loaded"
             overlay.render(rom_label, last_fps, rewinding=is_rewinding)
