@@ -43,6 +43,11 @@ CORES_DIR="$HOME/.local/share/vyperdrive/cores"
 RES_DIR="$HOME/.local/share/vyperdrive/system/pcsx2/resources"
 
 # Ensure symlink and local git exclude exist
+if [ -d "$PCSX2_DIR/.git" ]; then
+    echo "Updating PCSX2 git submodules..."
+    git -C "$PCSX2_DIR" submodule update --init --recursive
+fi
+
 if [ ! -L "$PCSX2_DIR/pcsx2-vyper" ]; then
     ln -s "$VYPER_ROOT/src/vyperdrive/bridges/pcsx2" "$PCSX2_DIR/pcsx2-vyper"
 fi
