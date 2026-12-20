@@ -12,7 +12,7 @@ if [ "${REPO_NAME,,}" = "vyperdrive" ] && [ "$REPO_NAME" != "vyperdrive" ] && [ 
     echo "Renamed repository directory to $VYPER_ROOT"
 fi
 
-PCSX2_FORK_URL="${PCSX2_FORK_URL:-https://github.com}"
+PCSX2_FORK_URL="${PCSX2_FORK_URL:-https://github.com/InZane84/pcsx2.git}"
 
 PROXY_CMD=()
 if [ "${TUNNEL:-${_TUNNEL:-false}}" = "true" ] || [ "${TUNNEL:-${_TUNNEL:-0}}" = "1" ]; then
