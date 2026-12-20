@@ -35,7 +35,7 @@ from typing import Any
 
 import numpy as np
 import sdl2
-from imgui_bundle import imgui
+from imgui_bundle import imgui, imgui_color_text_edit as ed
 
 from .artwork import ArtworkManager
 from .script_engine import LiveScriptEngine
@@ -1182,6 +1182,12 @@ class VyperOverlay:
         self.show_coop_script: bool = False
         self.core = None
         self.show_vxor_window: bool = False
+        self.show_code_editor: bool = False
+        self._code_editor = None
+        self._code_editor_path: str = ""
+        self._code_editor_lang: int = 0
+        self._code_editor_status: str = ""
+        self._code_editor_minimap: bool = True
         self.vxor_session = VxorReplaySession(keyframe_interval=120)
         self.vxor_path: str = "replays/session.vxor"
         self.script_engine = LiveScriptEngine()
@@ -1583,7 +1589,7 @@ class VyperOverlay:
 
     @property
     def _has_open_windows(self) -> bool:
-        return self.show_cpu_vdp or self.show_mem_viewer or self.show_py_console or self.show_coop_script or self.show_vxor_window
+        return self.show_cpu_vdp or self.show_mem_viewer or self.show_py_console or self.show_coop_script or self.show_vxor_window or self.show_code_editor
 
     def handle_event(self, event: sdl2.SDL_Event) -> bool:
         """Intercepts Esc toggle and active button-remapping capture. Returns True if consumed."""
@@ -1684,6 +1690,8 @@ class VyperOverlay:
             self._render_coop_script_window()
         if self.show_vxor_window:
             self._render_vxor_window(self.core)
+        if self.show_code_editor:
+            self._render_code_editor_window()
 
         self.ui.render()
 
@@ -2424,6 +2432,9 @@ class VyperOverlay:
                 _, self.show_vxor_window = imgui.menu_item(
                     "Time-Travel Replay (.vxor)", "", self.show_vxor_window, True
                 )
+                _, self.show_code_editor = imgui.menu_item(
+                    "Code / Shader Editor", "", self.show_code_editor, True
+                )
                 imgui.end_menu()
 
             # --- Theme & Sprites Dropdown ---
@@ -3088,4 +3099,686 @@ class VyperOverlay:
                     except Exception as exc:
                         s.status_msg = f"Load err: {exc}"
                 imgui.text_colored((0.55, 0.9, 0.65, 1.0), s.status_msg)
+        imgui.end()
+
+
+    def _lookup_buffer_symbol(self, text: str, word: str, lang_idx: int) -> tuple[str, str] | None:
+        import ast, re
+        w = re.escape(word)
+        lines = text.splitlines()
+
+        def leading_comments(line_idx: int, prefix: str) -> str:
+            acc = []
+            i = line_idx - 1
+            while i >= 0 and lines[i].strip().startswith(prefix):
+                acc.append(lines[i].strip()[len(prefix):].strip())
+                i -= 1
+            return "\n".join(reversed(acc))
+
+        if lang_idx == 0:
+            try:
+                tree = ast.parse(text)
+                for node in ast.walk(tree):
+                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == word:
+                        args = ast.unparse(node.args) if hasattr(ast, "unparse") else "..."
+                        ret = f" -> {ast.unparse(node.returns)}" if getattr(node, "returns", None) and hasattr(ast, "unparse") else ""
+                        pfx = "async def" if isinstance(node, ast.AsyncFunctionDef) else "def"
+                        return f"{pfx} {word}({args}){ret}", ast.get_docstring(node) or f"Defined at line {node.lineno}"
+                    if isinstance(node, ast.ClassDef) and node.name == word:
+                        return f"class {word}", ast.get_docstring(node) or f"Class at line {node.lineno}"
+                    if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.target.id == word:
+                        ann = ast.unparse(node.annotation) if hasattr(ast, "unparse") else "Any"
+                        val = f" = {ast.unparse(node.value)[:60]}" if getattr(node, "value", None) is not None and hasattr(ast, "unparse") else ""
+                        return f"{word}: {ann}{val}", f"Annotated variable (line {node.lineno})"
+                    if isinstance(node, ast.Assign):
+                        for t in node.targets:
+                            if isinstance(t, ast.Name) and t.id == word:
+                                val = ast.unparse(node.value) if hasattr(ast, "unparse") else "..."
+                                return f"{word} = {val[:70]}", f"Variable assigned at line {node.lineno}"
+                    if isinstance(node, ast.Import):
+                        for alias in node.names:
+                            bound = alias.asname or alias.name.split(".", 1)[0]
+                            if bound == word:
+                                import importlib, inspect
+                                mod_name = alias.name if alias.asname else bound
+                                try:
+                                    mod = importlib.import_module(mod_name)
+                                    doc = inspect.getdoc(mod) or f"Module {mod_name}"
+                                    return f"(module) {mod_name}", doc
+                                except Exception:
+                                    return f"(module) {mod_name}", f"Imported at line {node.lineno}"
+                    if isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
+                        import importlib, inspect, typing
+                        if word == node.module or word in node.module.split("."):
+                            try:
+                                mod = importlib.import_module(node.module)
+                                return f"(module) {node.module}", inspect.getdoc(mod) or f"Module {node.module}"
+                            except Exception:
+                                return f"(module) {node.module}", f"Imported at line {node.lineno}"
+                        for alias in node.names:
+                            bound = alias.asname or alias.name
+                            if bound == word:
+                                try:
+                                    mod = importlib.import_module(node.module)
+                                    obj = getattr(mod, alias.name)
+                                    tname = type(obj).__name__
+                                    try:
+                                        sig_obj = inspect.signature(obj)
+                                        ret = ""
+                                        if sig_obj.return_annotation is inspect.Signature.empty:
+                                            hints = typing.get_type_hints(obj) if callable(obj) else {}
+                                            if "return" in hints:
+                                                r = hints["return"]
+                                                ret = f" -> {getattr(r, '__name__', str(r))}"
+                                        sig = f"({tname}) {alias.name}{sig_obj}{ret}"
+                                    except (ValueError, TypeError):
+                                        sig = f"({tname}) {node.module}.{alias.name}"
+                                    doc = inspect.getdoc(obj) or f"Imported from {node.module}"
+                                    return sig, doc
+                                except AttributeError:
+                                    return f"from {node.module} import {alias.name}", f"Attribute '{alias.name}' not found in {node.module} (check capitalization?)"
+                                except Exception:
+                                    return f"from {node.module} import {alias.name}", f"Imported at line {node.lineno}"
+
+
+            except SyntaxError:
+                pass
+
+        if lang_idx == 1:
+            for idx, ln in enumerate(lines):
+                m = re.match(rf"^\s*(local\s+)?function\s+([\w.:]*\b{w})\s*\(([^)]*)\)", ln)
+                if m:
+                    return f"{m.group(1) or ""}function {m.group(2)}({m.group(3)})", leading_comments(idx, "--") or f"Lua function (line {idx + 1})"
+                m = re.match(rf"^\s*(local\s+)?{w}\s*=\s*(.+)$", ln)
+                if m:
+                    return f"{m.group(1) or ""}{word} = {m.group(2).strip()[:70]}", leading_comments(idx, "--") or f"Lua variable (line {idx + 1})"
+        if lang_idx in (2, 3):
+            cq = r"(?:const|uniform|attribute|varying|in|out|inout|flat|smooth|highp|mediump|lowp|static|extern|inline|COMPAT_ATTRIBUTE|COMPAT_VARYING|COMPAT_PRECISION)"
+            ct = r"[A-Za-z_][A-Za-z0-9_]*(?:\s*[*&]+)?"
+            for idx, ln in enumerate(lines):
+                m = re.match(rf"^\s*#define\s+{w}\b(.*)$", ln)
+                if m:
+                    return f"#define {word} {m.group(1).strip() or "(flag)"}", leading_comments(idx, "//") or f"Macro at line {idx + 1}"
+                m = re.match(rf"^\s*struct\s+{w}\b", ln)
+                if m:
+                    return f"struct {word}", leading_comments(idx, "//") or f"Struct at line {idx + 1}"
+                m = re.match(rf"^\s*((?:{cq}\s+)*{ct})\s+{w}\s*\(([^;{{}}]*)\)", ln)
+                if m and m.group(1).strip() not in ("return", "if", "while", "for", "switch"):
+                    return f"{m.group(1).strip()} {word}({m.group(2).strip()})", leading_comments(idx, "//") or f"Function at line {idx + 1}"
+                m = re.match(rf"^\s*((?:{cq}\s+)*{ct})\s+(?:[^;()]*,\s*)?{w}\b([^;()]*);", ln)
+                if m and m.group(1).strip() not in ("return", "else", "case"):
+                    return f"{m.group(1).strip()} {word}{m.group(2).strip()}"[:100], leading_comments(idx, "//") or f"Variable at line {idx + 1}"
+        return None
+
+    def _render_code_editor_api_tooltip(self, editor) -> None:
+        import builtins, inspect
+        if not imgui.is_window_hovered(imgui.HoveredFlags_.child_windows) or not hasattr(editor, "get_word_at_mouse_pos"):
+            return
+        word = editor.get_word_at_mouse_pos(imgui.get_mouse_pos())
+        if not word:
+            return
+        glsl_docs = {
+            "MVPMatrix": ("uniform mat4 MVPMatrix", "Model-View-Projection matrix."),
+            "OutputSize": ("uniform vec2 OutputSize", "Viewport output size in pixels."),
+            "TextureSize": ("uniform vec2 TextureSize", "Input texture dimensions in pixels."),
+            "InputSize": ("uniform vec2 InputSize", "Active core video dimensions."),
+            "FrameCount": ("uniform int FrameCount", "Rendered frame counter."),
+            "FrameDirection": ("uniform int FrameDirection", "1 forward, -1 rewinding."),
+            "VertexCoord": ("attribute vec4 VertexCoord", "Quad vertex position."),
+            "TexCoord": ("attribute vec4 TexCoord", "Normalized UV coordinates."),
+            "FragColor": ("out vec4 FragColor", "Output pixel color."),
+            "float": ("GLSL type: float", "32-bit floating-point scalar."),
+            "int": ("GLSL type: int", "32-bit signed integer scalar."),
+            "bool": ("GLSL type: bool", "Boolean type (true/false)."),
+            "vec2": ("GLSL type: vec2(x, y)", "2-component float vector."),
+            "vec3": ("GLSL type: vec3(x, y, z)", "3-component float vector."),
+            "vec4": ("GLSL type: vec4(x, y, z, w)", "4-component float vector."),
+            "mat3": ("GLSL type: mat3", "3x3 float matrix."),
+            "mat4": ("GLSL type: mat4", "4x4 float matrix."),
+            "sampler2D": ("GLSL type: sampler2D", "2D texture sampler."),
+            "pow": ("genType pow(genType x, genType y)", "Returns x raised to power y."),
+            "mix": ("genType mix(genType x, genType y, genType a)", "Linear interpolation: x*(1-a) + y*a."),
+            "clamp": ("genType clamp(genType x, genType minVal, genType maxVal)", "Clamps x to [minVal, maxVal]."),
+            "smoothstep": ("genType smoothstep(genType edge0, genType edge1, genType x)", "Smooth Hermite interpolation."),
+            "dot": ("float dot(genType x, genType y)", "Dot product of x and y."),
+            "length": ("float length(genType x)", "Euclidean length of x."),
+            "normalize": ("genType normalize(genType x)", "Unit vector in direction of x."),
+            "fract": ("genType fract(genType x)", "Fractional part: x - floor(x)."),
+            "floor": ("genType floor(genType x)", "Nearest integer <= x."),
+            "abs": ("genType abs(genType x)", "Absolute value of x."),
+            "min": ("genType min(genType x, genType y)", "Minimum of x and y."),
+            "max": ("genType max(genType x, genType y)", "Maximum of x and y."),
+            "texture": ("vec4 texture(sampler2D sampler, vec2 P)", "Samples texel at UV P."),
+            "texture2D": ("vec4 texture2D(sampler2D sampler, vec2 P)", "GLSL 1.20 2D texture lookup."),
+        }
+        vyper_docs = {
+            "on_frame": ("def on_frame() -> None", "Invoked once per emulated frame."),
+            "get_input": ("get_input(port: int) -> dict[str, bool]", "Pressed RetroPad buttons for port 1 or 2."),
+            "log": ("log(*args) -> None", "Prints to Live Script Injector log."),
+            "frame": ("frame() -> int", "Current emulation frame index."),
+        }
+        sig, desc = None, None
+        hit = self._lookup_buffer_symbol(editor.get_text(), word, self._code_editor_lang)
+        if hit is not None:
+            sig, desc = hit
+        elif self._code_editor_lang == 2:
+            if word in glsl_docs:
+                sig, desc = glsl_docs[word]
+        else:
+            if word in vyper_docs:
+                sig, desc = vyper_docs[word]
+            elif self._code_editor_lang == 0:
+                ns = {**self._py_ns, **getattr(self.script_engine, "active_ns", {})}
+                obj = ns.get(word) or getattr(builtins, word, None)
+                if obj is not None:
+                    tname = type(obj).__name__
+                    try:
+                        sig = f"({tname}) {word}{inspect.signature(obj)}"
+                    except (ValueError, TypeError):
+                        sig = f"({tname}) {word}"
+                    desc = inspect.getdoc(obj) or ""
+
+        if sig is not None:
+            imgui.begin_tooltip()
+            imgui.push_text_wrap_pos(440.0)
+            imgui.text_colored(self._theme_accent(), sig)
+            if desc:
+                imgui.separator()
+                imgui.text_wrapped(desc[:600])
+            imgui.pop_text_wrap_pos()
+            imgui.end_tooltip()
+
+    def _ensure_code_editor(self):
+        if self._code_editor is None:
+            editor = ed.TextEditor()
+            if hasattr(editor, "set_palette"):
+                if hasattr(ed.TextEditor, "get_dark_palette"):
+                    editor.set_palette(ed.TextEditor.get_dark_palette())
+                elif hasattr(ed.TextEditor, "PaletteId"):
+                    editor.set_palette(ed.TextEditor.PaletteId.dark)
+            if hasattr(editor, "set_show_mini_map_enabled"):
+                editor.set_show_mini_map_enabled(True)
+            if hasattr(editor, "set_show_whitespaces_enabled"):
+                editor.set_show_whitespaces_enabled(False)
+            if hasattr(editor, "set_tab_size"):
+                editor.set_tab_size(4)
+            self._code_editor = editor
+            self._apply_code_editor_lang(self._code_editor_lang)
+            editor.set_text(
+                "# VyperDrive Code / Shader Editor\n"
+                "# Load a .py script, .glsl shader, or .json config above.\n\n"
+                "def on_frame():\n"
+                "    pass\n"
+            )
+        return self._code_editor
+
+    def _apply_code_editor_lang(self, lang_idx: int) -> None:
+        editor = self._ensure_code_editor()
+        if hasattr(editor, "set_language") and hasattr(ed.TextEditor, "Language"):
+            lang_enum = ed.TextEditor.Language
+            langs = [
+                getattr(lang_enum, "python", None),
+                getattr(lang_enum, "lua", None),
+                getattr(lang_enum, "glsl", None),
+                getattr(lang_enum, "cpp", getattr(lang_enum, "c_plus_plus", None)),
+                getattr(lang_enum, "json", None),
+            ]
+            if 0 <= lang_idx < len(langs) and langs[lang_idx] is not None:
+                lang_obj = langs[lang_idx]() if callable(langs[lang_idx]) else langs[lang_idx]
+                editor.set_language(lang_obj)
+        elif hasattr(editor, "set_language_definition") and hasattr(ed.TextEditor, "LanguageDefinition"):
+            ld = ed.TextEditor.LanguageDefinition
+            langs = [ld.python(), ld.lua(), ld.glsl(), ld.c_plus_plus(), ld.json()]
+            if 0 <= lang_idx < len(langs):
+                editor.set_language_definition(langs[lang_idx])
+
+    def _on_code_path_tab_complete(self, data: imgui.InputTextCallbackData) -> int:
+        import os
+        raw = data.buf
+        if not raw:
+            return 0
+        has_tilde = raw.startswith("~")
+        home = os.path.expanduser("~")
+        expanded = os.path.expanduser(raw)
+        if expanded.endswith(os.sep) and os.path.isdir(expanded):
+            parent, prefix = expanded, ""
+        else:
+            parent = os.path.dirname(expanded) or "."
+            prefix = os.path.basename(expanded)
+        if not os.path.isdir(parent):
+            return 0
+        try:
+            entries = sorted(os.listdir(parent), key=str.lower)
+        except OSError:
+            return 0
+        matches = []
+        for name in entries:
+            if not prefix and name.startswith("."):
+                continue
+            if name.startswith(prefix):
+                full = os.path.join(parent, name)
+                is_dir = os.path.isdir(full)
+                disp = ("~" + full[len(home):]) if (has_tilde and full.startswith(home)) else full
+                if is_dir and not disp.endswith(os.sep):
+                    disp += os.sep
+                matches.append(disp)
+        self._code_path_matches = matches
+        if not matches:
+            return 0
+        target = matches[0] if len(matches) == 1 else os.path.commonprefix(matches)
+        if len(target) > len(raw):
+            data.delete_chars(0, data.buf_text_len)
+            data.insert_chars(0, target)
+            self._code_editor_path = target
+        return 0
+
+    def _update_code_editor_diagnostics(self, editor) -> None:
+        from imgui_bundle import imgui_color_text_edit as ed
+        if not hasattr(editor, "add_squiggle"):
+            return
+        if self._code_editor_lang != 0:
+            if getattr(self, "_last_diag_key", None) is not None:
+                editor.clear_squiggles()
+                if hasattr(editor, "clear_markers"):
+                    editor.clear_markers()
+                self._last_diag_key = None
+            return
+        text = editor.get_text()
+        key = (self._code_editor_lang, text)
+        if getattr(self, "_last_diag_key", None) == key:
+            return
+        self._last_diag_key = key
+
+        editor.clear_squiggles()
+        if hasattr(editor, "clear_markers"):
+            editor.clear_markers()
+
+        import ast, builtins, importlib
+        lines = text.splitlines()
+        red_wave = 0xFF3B3BFF
+        red_gutter = 0x442222FF
+        sq_style = getattr(getattr(ed.TextEditor, "SquiggleStyle", None), "wave", 0)
+
+        def mark_span(lineno: int, col: int, length: int, msg: str) -> None:
+            r = max(0, lineno - 1)
+            c0 = max(0, col)
+            c1 = max(c0 + 1, c0 + max(1, length))
+            editor.add_squiggle(ed.TextEditor.DocPos(r, c0), ed.TextEditor.DocPos(r, c1), 1, red_wave, msg, sq_style)
+            if hasattr(editor, "add_marker"):
+                editor.add_marker(r, red_gutter, 0x00000000, msg, msg)
+
+        try:
+            tree = ast.parse(text)
+        except SyntaxError as exc:
+            if exc.lineno:
+                ln = lines[exc.lineno - 1] if 0 < exc.lineno <= len(lines) else ""
+                col = max(0, (exc.offset or 1) - 1)
+                mark_span(exc.lineno, col, max(1, len(ln) - col), f"SyntaxError: {exc.msg}")
+            return
+
+        defined = set(dir(builtins)) | {"__name__", "__file__", "__doc__", "on_frame", "get_input", "log", "frame"}
+        defined.update(self._py_ns.keys())
+        defined.update(getattr(self.script_engine, "active_ns", {}).keys())
+
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                defined.add(node.name)
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    for a in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs):
+                        defined.add(a.arg)
+                    if node.args.vararg:
+                        defined.add(node.args.vararg.arg)
+                    if node.args.kwarg:
+                        defined.add(node.args.kwarg.arg)
+            elif isinstance(node, ast.Import):
+                for alias in node.names:
+                    defined.add(alias.asname or alias.name.split(".", 1)[0])
+                    try:
+                        importlib.import_module(alias.name)
+                    except Exception:
+                        ln = lines[node.lineno - 1] if node.lineno <= len(lines) else ""
+                        idx = ln.find(alias.name)
+                        mark_span(node.lineno, idx if idx >= 0 else 0, len(alias.name), f"Unresolved module: '{alias.name}'")
+            elif isinstance(node, ast.ImportFrom):
+                for alias in node.names:
+                    defined.add(alias.asname or alias.name)
+                if node.module and node.level == 0:
+                    ln = lines[node.lineno - 1] if node.lineno <= len(lines) else ""
+                    try:
+                        mod = importlib.import_module(node.module)
+                        for alias in node.names:
+                            if alias.name != "*" and not hasattr(mod, alias.name):
+                                idx = ln.rfind(alias.name)
+                                mark_span(node.lineno, idx if idx >= 0 else 0, len(alias.name), f"'{alias.name}' does not exist in '{node.module}'")
+                    except Exception:
+                        idx = ln.find(node.module)
+                        mark_span(node.lineno, idx if idx >= 0 else 0, len(node.module), f"Unresolved module: '{node.module}'")
+            elif isinstance(node, ast.ExceptHandler) and node.name:
+                defined.add(node.name)
+            elif isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Param)):
+                defined.add(node.id)
+            elif isinstance(node, ast.comprehension):
+                for sub in ast.walk(node.target):
+                    if isinstance(sub, ast.Name):
+                        defined.add(sub.id)
+
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id not in defined:
+                mark_span(node.lineno, node.col_offset, len(node.id), f"Undefined reference: '{node.id}'")
+
+    def _render_code_editor_autocomplete(self, editor) -> None:
+        import ast, builtins, importlib, keyword, re
+        from imgui_bundle import imgui_color_text_edit as ed
+        if not hasattr(editor, "get_main_cursor_position"):
+            return
+        pos = editor.get_main_cursor_position()
+        text = editor.get_text()
+        lines = text.splitlines()
+        if pos.line >= len(lines):
+            return
+        line_str = lines[pos.line][:pos.index]
+        m = re.search(r"(?:([A-Za-z_][A-Za-z0-9_.]*)\.)?([A-Za-z_][A-Za-z0-9_]*)?$", line_str)
+        chain = m.group(1) if m else None
+        prefix = (m.group(2) or "") if m else ""
+        force_open = imgui.is_key_pressed(imgui.Key.space) and imgui.get_io().key_ctrl
+        if not force_open and not chain and len(prefix) < 2:
+            self._ac_open = False
+            return
+
+        pool: set[str] = set()
+        if self._code_editor_lang == 0:
+            env: dict[str, object] = {**builtins.__dict__, **self._py_ns, **getattr(self.script_engine, "active_ns", {})}
+            tree = None
+            candidates = [text]
+            if pos.line < len(lines):
+                fixed_lines = list(lines)
+                fixed_lines[pos.line] = re.sub(r"[A-Za-z_][A-Za-z0-9_.]*\.[A-Za-z0-9_]*$", "pass", fixed_lines[pos.line])
+                candidates.append("\n".join(fixed_lines))
+                candidates.append("\n".join(lines[:pos.line]))
+            for cand in candidates:
+                try:
+                    tree = ast.parse(cand)
+                    break
+                except SyntaxError:
+                    continue
+            if tree is not None:
+                for node in ast.walk(tree):
+                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                        pool.add(node.name)
+                        if isinstance(node, ast.ClassDef):
+                            class_members = {n.name for n in node.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+                            for sub in node.body:
+                                if isinstance(sub, ast.AnnAssign) and isinstance(sub.target, ast.Name):
+                                    class_members.add(sub.target.id)
+                            env[node.name] = type(node.name, (), {k: None for k in class_members})
+                    elif isinstance(node, ast.Import):
+                        for alias in node.names:
+                            bound = alias.asname or alias.name.split(".", 1)[0]
+                            pool.add(bound)
+                            try:
+                                env[bound] = importlib.import_module(alias.name if alias.asname else bound)
+                            except Exception:
+                                pass
+                    elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
+                        try:
+                            mod = importlib.import_module(node.module)
+                            for alias in node.names:
+                                if alias.name == "*":
+                                    for k in getattr(mod, "__all__", [x for x in dir(mod) if not x.startswith("_")]):
+                                        pool.add(k)
+                                        env[k] = getattr(mod, k, None)
+                                else:
+                                    bound = alias.asname or alias.name
+                                    pool.add(bound)
+                                    if hasattr(mod, alias.name):
+                                        env[bound] = getattr(mod, alias.name)
+                        except Exception:
+                            pass
+                    elif isinstance(node, ast.Assign) and isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Name):
+                        cls_obj = env.get(node.value.func.id)
+                        if cls_obj is not None:
+                            for t in node.targets:
+                                if isinstance(t, ast.Name):
+                                    env[t.id] = cls_obj
+
+
+            if chain:
+                parts = chain.split(".")
+                cur = env.get(parts[0])
+                if cur is None:
+                    try:
+                        cur = importlib.import_module(parts[0])
+                    except Exception:
+                        cur = None
+                for part in parts[1:]:
+                    if cur is None:
+                        break
+                    if hasattr(cur, part):
+                        cur = getattr(cur, part)
+                    else:
+                        try:
+                            cur = importlib.import_module(f"{getattr(cur, '__name__', parts[0])}.{part}")
+                        except Exception:
+                            cur = None
+                if cur is not None:
+                    pool = {attr for attr in dir(cur) if not attr.startswith("__")}
+                else:
+                    pool = set()
+            else:
+                pool.update(re.findall(r"\b[A-Za-z_][A-Za-z0-9_]{2,}\b", text))
+                pool.update(keyword.kwlist)
+                pool.update(dir(builtins))
+                pool.update(("on_frame", "get_input", "log", "frame"))
+        else:
+            if chain:
+                return
+            pool.update(re.findall(r"\b[A-Za-z_][A-Za-z0-9_]{2,}\b", text))
+            if self._code_editor_lang == 2:
+                pool.update(("uniform", "attribute", "varying", "vec2", "vec3", "vec4", "mat3", "mat4", "float", "int", "void",
+                             "MVPMatrix", "OutputSize", "TextureSize", "InputSize", "FrameCount", "FrameDirection",
+                             "VertexCoord", "TexCoord", "FragColor", "texture2D", "texture", "mix", "clamp", "smoothstep", "pow", "dot"))
+
+        matches = sorted([w for w in pool if w.startswith(prefix) and w != prefix], key=lambda s: (s.startswith("_"), len(s), s.lower()))[:16]
+        if not matches:
+            self._ac_open = False
+            return
+
+        idx = getattr(self, "_ac_idx", 0) % len(matches)
+        if imgui.is_key_pressed(imgui.Key.down_arrow):
+            idx = (idx + 1) % len(matches)
+        elif imgui.is_key_pressed(imgui.Key.up_arrow):
+            idx = (idx - 1) % len(matches)
+        self._ac_idx = idx
+
+        def apply_choice(choice: str) -> None:
+            start_pos = ed.TextEditor.DocPos(pos.line, pos.index - len(prefix))
+            end_pos = ed.TextEditor.DocPos(pos.line, pos.index)
+            if hasattr(editor, "replace_section_text"):
+                editor.replace_section_text(start_pos, end_pos, choice)
+            elif hasattr(editor, "insert_section_text"):
+                editor.insert_section_text(end_pos, choice[len(prefix):])
+            self._ac_open = False
+
+        if imgui.is_key_pressed(imgui.Key.tab):
+            apply_choice(matches[idx])
+            return
+
+        win_pos = imgui.get_window_pos()
+        imgui.set_next_window_pos((win_pos.x + 70.0, win_pos.y + 115.0))
+        imgui.set_next_window_size((280.0, min(230.0, 22.0 * len(matches) + 12.0)))
+        flags = (imgui.WindowFlags_.no_title_bar | imgui.WindowFlags_.no_resize |
+                 imgui.WindowFlags_.no_move | imgui.WindowFlags_.no_focus_on_appearing |
+                 imgui.WindowFlags_.no_saved_settings)
+        if imgui.begin("##CodeEditorAutocomplete", None, flags):
+            for i, item in enumerate(matches):
+                if imgui.selectable(item, i == idx)[0]:
+                    apply_choice(item)
+        imgui.end()
+
+    def _render_code_editor_window(self) -> None:
+        imgui.set_next_window_size((780.0, 520.0), imgui.Cond_.first_use_ever)
+        expanded, self.show_code_editor = imgui.begin("Code / Shader Editor", self.show_code_editor)
+        if expanded:
+            editor = self._ensure_code_editor()
+
+            imgui.set_next_item_width(310.0)
+            if not hasattr(self, "_code_path_tab_cb"):
+                self._code_path_tab_cb = self._on_code_path_tab_complete
+                self._code_path_matches = []
+            ch_path, self._code_editor_path = imgui.input_text_with_hint(
+                "##CodeEditorPath",
+                "Path to .py, .glsl, .lua, or .json... (Tab to complete)",
+                self._code_editor_path,
+                imgui.InputTextFlags_.callback_completion,
+                self._code_path_tab_cb,
+            )
+            if ch_path:
+                self._code_path_matches = []
+            if getattr(self, "_code_path_matches", None) and len(self._code_path_matches) > 1:
+                imgui.set_next_window_pos((imgui.get_item_rect_min().x, imgui.get_item_rect_max().y + 2.0))
+                imgui.set_next_window_size((460.0, min(180.0, 24.0 * len(self._code_path_matches) + 12.0)))
+                pop_flags = (
+                    imgui.WindowFlags_.no_title_bar
+                    | imgui.WindowFlags_.no_resize
+                    | imgui.WindowFlags_.no_move
+                    | imgui.WindowFlags_.no_saved_settings
+                )
+                if imgui.begin("##CodePathCompletions", None, pop_flags):
+                    for m in self._code_path_matches[:30]:
+                        if imgui.selectable(m, False)[0]:
+                            self._code_editor_path = m
+                            self._code_path_matches = []
+                imgui.end()
+            imgui.same_line()
+            if imgui.button("Open"):
+                fp = Path(self._code_editor_path.strip()).expanduser()
+                if fp.is_file():
+                    editor.set_text(fp.read_text(encoding="utf-8", errors="replace"))
+                    ext = fp.suffix.lower()
+                    ext_map = {".py": 0, ".lua": 1, ".glsl": 2, ".frag": 2, ".vert": 2, ".c": 3, ".cpp": 3, ".h": 3, ".json": 4}
+                    if ext in ext_map:
+                        self._code_editor_lang = ext_map[ext]
+                        self._apply_code_editor_lang(self._code_editor_lang)
+                    self._code_editor_status = f"Loaded {fp.name}"
+                else:
+                    self._code_editor_status = "File not found."
+
+            imgui.same_line()
+            if imgui.button("Save") and self._code_editor_path.strip():
+                fp = Path(self._code_editor_path.strip()).expanduser()
+                try:
+                    fp.parent.mkdir(parents=True, exist_ok=True)
+                    fp.write_text(editor.get_text(), encoding="utf-8")
+                    self._code_editor_status = f"Saved {fp.name}"
+                except Exception as exc:
+                    self._code_editor_status = f"Save error: {exc}"
+
+            imgui.same_line()
+            if self.video.shader_path is not None and imgui.button("Active Shader"):
+                sp = self.video.shader_path
+                if sp.suffix.lower() == ".glslp":
+                    for line in sp.read_text(errors="replace").splitlines():
+                        if line.strip().startswith("shader0"):
+                            rel = line.split("=", 1)[1].strip().strip("\"'")
+                            cand = (sp.parent / rel).resolve()
+                            if cand.is_file():
+                                sp = cand
+                            break
+                if sp.is_file():
+                    self._code_editor_path = str(sp)
+                    editor.set_text(sp.read_text(encoding="utf-8", errors="replace"))
+                    self._code_editor_lang = 2
+                    self._apply_code_editor_lang(2)
+                    self._code_editor_status = f"Loaded {sp.name}"
+
+            imgui.set_next_item_width(115.0)
+            ch_lang, new_lang = imgui.combo(
+                "Syntax", self._code_editor_lang, ["Python", "Lua", "GLSL", "C/C++", "JSON"]
+            )
+            if ch_lang:
+                self._code_editor_lang = new_lang
+                self._apply_code_editor_lang(new_lang)
+
+            imgui.same_line()
+            ch_mm, self._code_editor_minimap = imgui.checkbox("Minimap", self._code_editor_minimap)
+            if ch_mm:
+                editor.set_show_mini_map_enabled(self._code_editor_minimap)
+
+            imgui.same_line()
+            if imgui.button("Run in Live Injector"):
+                lang_str = "lua" if self._code_editor_lang == 1 else "python"
+                self.script_engine.script_path = ""
+                if self.script_engine.inject_code(editor.get_text(), lang=lang_str):
+                    self._code_editor_status = f"Injected {lang_str} hook into LiveScriptEngine!"
+                else:
+                    self._code_editor_status = self.script_engine.last_error or "Injection failed."
+
+            if self._code_editor_status:
+                imgui.same_line()
+                imgui.text_colored(self._theme_accent(), self._code_editor_status)
+
+            imgui.separator()
+
+            # Use a monospace font from UIFontManager if available so cursor columns align accurately
+            mono_fnt = None
+            for k, fnt in self.ui.font_mgr.fonts.items():
+                if any(m in k.lower() for m in ("mono", "code", "hack", "consolas", "courier")):
+                    mono_fnt = fnt
+                    break
+            if mono_fnt is not None:
+                try:
+                    imgui.push_font(mono_fnt, self.ui.font_mgr.font_size * self.ui.font_mgr.font_scale)
+                except TypeError:
+                    imgui.push_font(mono_fnt)
+
+            if imgui.small_button("Undo") and hasattr(editor, "undo") and editor.can_undo():
+                editor.undo()
+            imgui.same_line()
+            if imgui.small_button("Redo") and hasattr(editor, "redo") and editor.can_redo():
+                editor.redo()
+            if hasattr(editor, "is_word_wrap_enabled"):
+                imgui.same_line()
+                ww = editor.is_word_wrap_enabled()
+                ch_ww, ww = imgui.checkbox("Wrap", ww)
+                if ch_ww:
+                    editor.set_word_wrap_enabled(ww)
+            if hasattr(editor, "is_show_whitespaces_enabled"):
+                imgui.same_line()
+                ws = editor.is_show_whitespaces_enabled()
+                ch_ws, ws = imgui.checkbox("Spaces", ws)
+                if ch_ws:
+                    editor.set_show_whitespaces_enabled(ws)
+                    if hasattr(editor, "set_show_indentation_guides_enabled"):
+                        editor.set_show_indentation_guides_enabled(ws)
+            if hasattr(editor, "is_show_scrollbar_mini_map_enabled"):
+                imgui.same_line()
+                sb = editor.is_show_scrollbar_mini_map_enabled()
+                ch_sb, sb = imgui.checkbox("Ticks", sb)
+                if ch_sb:
+                    editor.set_show_scrollbar_mini_map_enabled(sb)
+            imgui.same_line()
+            imgui.set_next_item_width(140.0)
+            _, self._code_find_q = imgui.input_text_with_hint("##CodeFind", "Find (Ctrl+F)...", getattr(self, "_code_find_q", ""))
+            if imgui.is_key_pressed(imgui.Key.f) and imgui.get_io().key_ctrl:
+                imgui.set_keyboard_focus_here(-1)
+            if getattr(self, "_code_find_q", "") and hasattr(editor, "add_squiggle"):
+                from imgui_bundle import imgui_color_text_edit as ed
+                q = self._code_find_q
+                bg_style = getattr(getattr(ed.TextEditor, "SquiggleStyle", None), "background", 1)
+                for li, ln in enumerate(editor.get_text().splitlines()):
+                    pos = ln.find(q)
+                    while pos != -1:
+                        editor.add_squiggle(ed.TextEditor.DocPos(li, pos), ed.TextEditor.DocPos(li, pos + len(q)), 2, 0x5533AAFF, f"Match: {q}", bg_style)
+                        pos = ln.find(q, pos + len(q))
+            avail = imgui.get_content_region_avail()
+            try:
+                editor.render("##VyperCodeEditor", avail, True)
+            except TypeError:
+                editor.render("##VyperCodeEditor", False, avail, True)
+            self._render_code_editor_api_tooltip(editor)
+            self._update_code_editor_diagnostics(editor)
+            self._render_code_editor_autocomplete(editor)
+
+            if mono_fnt is not None:
+                imgui.pop_font()
         imgui.end()
