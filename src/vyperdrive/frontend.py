@@ -1960,11 +1960,14 @@ def run_core(
                 "sram": core.get_memory_view(RETRO_MEMORY_SAVE_RAM),
                 "vram": core.get_memory_view(RETRO_MEMORY_VIDEO_RAM),
                 "gb_telemetry": core.get_memory_view(RETRO_MEMORY_RTC),
+                "rom_path": current_rom,
             }
         )
         wram_view = core.get_memory_view(RETRO_MEMORY_SYSTEM_RAM)
-        is_le = any(k in core.core_name.lower() for k in ("snes", "snes9x", "bsnes", "mgba", "gba", "nes", "fceumm", "mesen", "pcsx", "mednafen_psx"))
+        is_le = any(k in core.core_name.lower() for k in ("snes", "snes9x", "bsnes", "mgba", "gba", "nes", "fceumm", "mesen", "pcsx", "mednafen_psx", "duckstation", "swanstation", "flycast"))
         overlay.script_engine.bind_wram(wram_view, endian="<" if is_le else ">")
+        if hasattr(overlay, "build_script_debugger_api"):
+            overlay.script_engine.bind_debugger(overlay.build_script_debugger_api())
 
     def apply_logical_aspect(aspect: float, height: int) -> None:
         sdl2.SDL_RenderSetLogicalSize(renderer, 0, 0)
@@ -2802,6 +2805,14 @@ def run_core(
                         handle_save_state()
                     elif sym == sdl2.SDLK_F8:
                         handle_load_state()
+                    elif sym == sdl2.SDLK_F6 and getattr(overlay, "show_debugger_lite", False):
+                        overlay.paused = not overlay.paused
+                        overlay.dbg_step_frames_pending = 0
+                        overlay.dbg_status_msg = "Paused (F6)" if overlay.paused else "Running (F6)"
+                    elif sym == sdl2.SDLK_F10 and getattr(overlay, "show_debugger_lite", False):
+                        overlay.paused = True
+                        overlay.dbg_step_frames_pending = 1
+                        overlay.dbg_status_msg = "Stepped +1f (F10)" 
                     elif sym == sdl2.SDLK_F11 or (
                         sym == sdl2.SDLK_RETURN and (event.key.keysym.mod & sdl2.KMOD_ALT)
                     ):
@@ -2991,7 +3002,8 @@ def run_core(
             is_idle = core is None or not core.game_loaded
             vxor_sess = getattr(overlay, "vxor_session", None)
             is_vxor_playing = not is_idle and bool(vxor_sess and vxor_sess.playing_live and not vxor_sess.scrubbing and not vxor_sess.recording)
-            is_paused = (overlay.paused and not is_vxor_playing) or is_idle
+            dbg_stepping = not is_idle and getattr(overlay, "dbg_step_frames_pending", 0) > 0
+            is_paused = (overlay.paused and not is_vxor_playing and not dbg_stepping) or is_idle
             is_vxor_scrubbing = not is_paused and bool(vxor_sess and vxor_sess.scrubbing)
             is_rewinding = kb_rewind and not is_paused and not is_vxor_scrubbing and not is_vxor_playing
 
@@ -3014,6 +3026,10 @@ def run_core(
 
                     overlay.script_engine.step_frame()
                     core.step_frame()
+                    if getattr(overlay, "dbg_step_frames_pending", 0) > 0:
+                        overlay.dbg_step_frames_pending -= 1
+                        if overlay.dbg_step_frames_pending <= 0:
+                            overlay.paused = True
 
                     # Stream framebuffer + PCM audio to connected Guest Client
                     # if net_host.client_addr is not None and core.frame_buffer:
@@ -3326,8 +3342,10 @@ def run_core(
                 sdl2.SDL_RenderCopy(renderer, scanline_tex, None, sdl_dst)
 
             rom_label = current_rom.name if current_rom is not None else ("System BIOS" if (core is not None and core.game_loaded) else "No ROM Loaded")
-            if core is not None and (overlay.show_cpu_vdp or overlay.show_mem_viewer or getattr(overlay, "show_gb_ppu_viewer", False)):
+            if core is not None and (overlay.show_cpu_vdp or overlay.show_mem_viewer or getattr(overlay, "show_gb_ppu_viewer", False) or getattr(overlay, "show_debugger_lite", False) or overlay.script_engine.on_frame_cb is not None):
                 sync_overlay_hw()
+                if getattr(overlay, "show_debugger_lite", False) and not overlay.paused:
+                    overlay.check_debugger_breaks()
             overlay.render(rom_label, last_fps, rewinding=is_rewinding)
             sdl2.SDL_RenderPresent(renderer)
 

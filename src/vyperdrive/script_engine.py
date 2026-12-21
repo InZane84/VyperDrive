@@ -84,6 +84,8 @@ class LiveScriptEngine:
         self.logs: list[str] = []
         self.frame_count: int = 0
         self.on_status = on_status or (lambda msg: None)
+        self.debugger_api: dict = {}
+        self.draw_cmds: list[tuple] = []
 
     def log(self, *args) -> None:
         msg = " ".join(str(a) for a in args)
@@ -95,6 +97,9 @@ class LiveScriptEngine:
     def bind_wram(self, view: Optional[memoryview], endian: str = ">") -> None:
         self.wram = MemoryAPI(view, default_endian=endian) if view is not None else None
         self.frame_count = 0
+
+    def bind_debugger(self, api: dict) -> None:
+        self.debugger_api = dict(api)
 
     def update_bits(self, p1_bits: int, p2_bits: int) -> None:
         d0 = {name: bool(p1_bits & (1 << idx)) for idx, name in RETROPAD_KEYS.items()}
@@ -108,7 +113,7 @@ class LiveScriptEngine:
 
     def _build_env(self) -> dict:
         assert self.wram is not None
-        return {
+        env = {
             "wram": self.wram,
             "read_u8": self.wram.read_u8, "write_u8": self.wram.write_u8,
             "read_s8": self.wram.read_s8, "write_s8": self.wram.write_s8,
@@ -119,6 +124,14 @@ class LiveScriptEngine:
             "log": self.log, "print": self.log,
             "frame": lambda: self.frame_count,
         }
+        env.update({
+            "draw_rect": lambda x, y, w, h, color="#00FF66", thickness=1.5: self.draw_cmds.append(("rect", float(x), float(y), float(w), float(h), str(color), float(thickness))),
+            "draw_box": lambda x, y, w, h, color="#00FF6644": self.draw_cmds.append(("box", float(x), float(y), float(w), float(h), str(color))),
+            "draw_line": lambda x1, y1, x2, y2, color="#FFCC00", thickness=1.5: self.draw_cmds.append(("line", float(x1), float(y1), float(x2), float(y2), str(color), float(thickness))),
+            "draw_text": lambda x, y, text, color="#FFFFFF": self.draw_cmds.append(("text", float(x), float(y), str(text), str(color))),
+        })
+        env.update(self.debugger_api)
+        return env
 
     def load_script(self, path: str) -> bool:
         self.script_path = path
@@ -143,6 +156,7 @@ class LiveScriptEngine:
         self.script_path = ""
         self.on_frame_cb = None
         self.lua_rt = None
+        self.draw_cmds.clear()
         self.last_error = ""
         self.log("[Script] Unloaded hook")
 
@@ -177,6 +191,7 @@ class LiveScriptEngine:
 
     def step_frame(self) -> None:
         self.frame_count += 1
+        self.draw_cmds.clear()
         if self.script_path and os.path.exists(self.script_path):
             mtime = os.path.getmtime(self.script_path)
             if mtime != self.last_mtime:

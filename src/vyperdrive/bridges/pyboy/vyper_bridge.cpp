@@ -861,10 +861,35 @@ VYPER_API bool vyper_get_memory(int32_t region, void** out_ptr, size_t* out_size
             ok = true;
         }
     } else if (region == VYPER_MEM_VIDEO_RAM) {
-        if (ReadSliceFromPyBoyMem(0x8000, 0xA000, g_vram_staging) && !g_vram_staging.empty()) {
-            *out_ptr = g_vram_staging.data();
-            *out_size = g_vram_staging.size();
-            ok = true;
+        PyObject* mem = PyObject_GetAttrString(g_pyboy_inst, "memory");
+        if (mem) {
+            PyObject* vbk_key = PyLong_FromLong(0xFF4F);
+            PyObject* orig_vbk = PyObject_GetItem(mem, vbk_key);
+            PyObject* zero_obj = PyLong_FromLong(0);
+            PyObject* one_obj = PyLong_FromLong(1);
+            std::vector<uint8_t> bank0, bank1;
+            PyObject_SetItem(mem, vbk_key, zero_obj);
+            bool ok0 = ReadSliceFromPyBoyMem(0x8000, 0xA000, bank0);
+            PyObject_SetItem(mem, vbk_key, one_obj);
+            bool ok1 = ReadSliceFromPyBoyMem(0x8000, 0xA000, bank1);
+            if (orig_vbk) {
+                PyObject_SetItem(mem, vbk_key, orig_vbk);
+                Py_DECREF(orig_vbk);
+            }
+            Py_DECREF(zero_obj);
+            Py_DECREF(one_obj);
+            Py_DECREF(vbk_key);
+            Py_DECREF(mem);
+            PyErr_Clear();
+            if (ok0 && bank0.size() == 0x2000) {
+                g_vram_staging = bank0;
+                if (ok1 && bank1.size() == 0x2000) {
+                    g_vram_staging.insert(g_vram_staging.end(), bank1.begin(), bank1.end());
+                }
+                *out_ptr = g_vram_staging.data();
+                *out_size = g_vram_staging.size();
+                ok = true;
+            }
         }
     } else if (region == VYPER_MEM_RTC) {
         // Pack 64-byte SM83 CPU + PPU + I/O debug telemetry snapshot
