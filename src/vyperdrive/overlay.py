@@ -1485,6 +1485,11 @@ class VyperOverlay:
             rows.append((retro_id, action_label, rp_name, key_txt, pad_txt))
         return rows
 
+    def _display_core_name(self) -> str:
+        if not self.core_name or self.core_name == "default":
+            return "No CORE loaded"
+        return self.core_name.replace(" (VyperNative)", " - VyperHost")
+
     def _render_bottom_status_bar(self, current_rom_name: str, fps: float) -> None:
         io = imgui.get_io()
         bar_h = imgui.get_frame_height() + 4.0
@@ -1506,11 +1511,7 @@ class VyperOverlay:
             imgui.text_colored(state_color, f"[{state_tag}]")
             imgui.same_line()
 
-            core_label = (
-                ("PyBoy - VyperHost" if self.core_name == "PyBoy (VyperNative)" else self.core_name)
-                if (self.core_name and self.core_name != "default")
-                else "No CORE loaded"
-            )
+            core_label = self._display_core_name()
             imgui.text(f"  {core_label}")
 
             net_backend = self.dynamic_core_options.get("xemu_network_backend", "").lower()
@@ -2257,7 +2258,7 @@ class VyperOverlay:
                         f"Press any {dev_label} for [{btn_label}] (Del to unbind, Esc to cancel)...",
                     )
                 else:
-                    imgui.text(f"Profile: {self.core_name} — click a cell to rebind:")
+                    imgui.text(f"Profile: {self._display_core_name()} — click a cell to rebind:")
 
                 imgui.separator()
                 table_flags = imgui.TableFlags_.borders_inner_h | imgui.TableFlags_.row_bg
@@ -4104,7 +4105,7 @@ class VyperOverlay:
     def _render_core_options_contents(self, is_popup: bool) -> None:
         suf = "Menu" if is_popup else "Win"
         if is_popup:
-            imgui.text_colored(self._theme_accent(), f"{self.core_name} Options:")
+            imgui.text_colored(self._theme_accent(), f"{self._display_core_name()} Options:")
         filter_w = 340.0 if is_popup else max(160.0, imgui.get_content_region_avail().x)
         imgui.set_next_item_width(filter_w)
         _, self._core_opt_filter = imgui.input_text_with_hint(
@@ -4219,7 +4220,7 @@ class VyperOverlay:
     def _render_core_options_window(self) -> None:
         imgui.set_next_window_size((720.0, 560.0), imgui.Cond_.first_use_ever)
         expanded, self.show_core_options = imgui.begin(
-            f"{self.core_name} Options###CoreOptionsFloatingWin",
+            f"{self._display_core_name()} Options###CoreOptionsFloatingWin",
             self.show_core_options,
         )
         if expanded:

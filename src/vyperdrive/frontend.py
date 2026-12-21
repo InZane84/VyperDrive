@@ -1450,31 +1450,12 @@ class SDLGLFramebuffer:
         self.glClearColor(0.0, 0.0, 0.0, 1.0)
         self.glClear(self.GL_COLOR_BUFFER_BIT)
 
-        # Fast path when gamma/brightness are at neutral defaults and no shaders active
-        if not self._lr_passes and abs(gamma - 1.0) < 1e-3 and abs(brightness) < 1e-3:
-            self.glBindFramebuffer(self.GL_READ_FRAMEBUFFER, self.fbo)
-            src_y0 = 0 if bottom_left else src_h
-            src_y1 = src_h if bottom_left else 0
-            filt = self.GL_LINEAR if linear else self.GL_NEAREST
-            self.glBlitFramebuffer(
-                0,
-                src_y0,
-                src_w,
-                src_y1,
-                vp_x,
-                vp_y,
-                vp_x + vp_w,
-                vp_y + vp_h,
-                self.GL_COLOR_BUFFER_BIT,
-                filt,
-            )
-            self.glBindFramebuffer(self.GL_FRAMEBUFFER, 0)
-            return
-
         self._ensure_shader()
         self.glBindFramebuffer(self.GL_FRAMEBUFFER, 0)
         if dst_rect is not None:
             self.glViewport(vp_x, vp_y, vp_w, vp_h)
+        self.glColorMask(1, 1, 1, 1)
+        self.glBindSampler(0, 0)
         self.glUseProgram(self._prog)
         self.glActiveTexture(self.GL_TEXTURE0)
         self.glBindTexture(self.GL_TEXTURE_2D, active_tex)
@@ -1555,6 +1536,8 @@ class SDLGLFramebuffer:
         if dst_rect is not None:
             self.glViewport(vp_x, vp_y, vp_w, vp_h)
 
+        self.glColorMask(1, 1, 1, 1)
+        self.glBindSampler(0, 0)
         self.glUseProgram(self._prog)
         self.glActiveTexture(self.GL_TEXTURE0)
         self.glBindTexture(self.GL_TEXTURE_2D, active_tex)
