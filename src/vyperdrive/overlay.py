@@ -3991,54 +3991,206 @@ class VyperOverlay:
                 imgui.end_table()
             imgui.end_tab_item()
            if imgui.begin_tab_item("Memory Search")[0]:
-            wram_mv = self.hw.get("wram")
-            wram_b = bytes(wram_mv) if wram_mv is not None else b""
-            is_md = any(k in getattr(self.core, "core_name", "").lower() for k in ("genesis", "picodrive", "vyper"))
-            base_ram = 0xC000 if is_gb else (0xFF0000 if is_md else 0x0000)
-            imgui.set_next_item_width(64.0)
+            core_l = getattr(self.core, "core_name", "").lower()
+            is_md = any(k in core_l for k in ("genesis", "picodrive", "vyper"))
+            is_le = is_gb or any(k in core_l for k in ("snes", "mgba", "gba", "nes", "fceumm", "mesen", "pcsx", "mednafen_psx"))
+            endian_s = "little" if is_le else "big"
+
+            scan_regions = (
+                ["WRAM ($C000-$DFFF)", "SRAM ($A000-$BFFF)", "HRAM ($FF80-$FFFE)", "VRAM ($8000-$9FFF)", "Custom Range"]
+                if is_gb
+                else ["WRAM", "SRAM"]
+            )
+            scan_reg = min(len(scan_regions) - 1, max(0, int(getattr(self, "_dbg_scan_region", 0))))
+            scan_mode = min(1, max(0, int(getattr(self, "_dbg_scan_mode", 0))))
+            scan_start_s = getattr(self, "_dbg_scan_start", "C000")
+            scan_end_s = getattr(self, "_dbg_scan_end", "DFFF")
+
+            imgui.set_next_item_width(165.0)
+            reg_chg, scan_reg = imgui.combo("##ScanReg", scan_reg, scan_regions)
+            self._dbg_scan_region = scan_reg
+            if reg_chg:
+                self.dbg_scan_results = None
+
+            imgui.same_line()
+            imgui.set_next_item_width(72.0)
             _, self.dbg_scan_val = imgui.input_text("##ScanVal", self.dbg_scan_val)
+
             imgui.same_line()
             imgui.set_next_item_width(54.0)
-            _, self.dbg_scan_size = imgui.combo("##ScanSz", self.dbg_scan_size, ["8b", "16b"])
-            step_b = 2 if self.dbg_scan_size == 1 else 1
+            sz_chg, self.dbg_scan_size = imgui.combo("##ScanSz", min(2, max(0, int(self.dbg_scan_size))), ["8b", "16b", "32b"])
+            if sz_chg:
+                self.dbg_scan_results = None
+
             imgui.same_line()
-            if imgui.button("Exact"):
-                try:
-                    target_v = int(self.dbg_scan_val.strip(), 0)
-                    pool = range(0, max(0, len(wram_b) - step_b + 1), step_b) if self.dbg_scan_results is None else [a - base_ram for a, _ in self.dbg_scan_results]
-                    hits = []
-                    for off in pool:
-                        if 0 <= off <= len(wram_b) - step_b:
-                            v = wram_b[off] if step_b == 1 else (int.from_bytes(wram_b[off:off+2], "little" if is_gb else "big"))
-                            if v == target_v:
-                                hits.append((base_ram + off, v))
-                    self.dbg_scan_results = hits
-                except ValueError:
-                    pass
+            imgui.set_next_item_width(58.0)
+            md_chg, scan_mode = imgui.combo("##ScanMode", scan_mode, ["INT", "BCD"])
+            self._dbg_scan_mode = scan_mode
+            if md_chg:
+                self.dbg_scan_results = None
+
             imgui.same_line()
-            if imgui.button("Changed") and self.dbg_scan_results is not None:
-                hits = []
-                for addr_h, old_v in self.dbg_scan_results:
-                    off = addr_h - base_ram
-                    if 0 <= off <= len(wram_b) - step_b:
-                        v = wram_b[off] if step_b == 1 else (int.from_bytes(wram_b[off:off+2], "little" if is_gb else "big"))
-                        if v != old_v:
+            if imgui.button("Reset##ScanReset"):
+                self.dbg_scan_results = None
+
+            if is_gb and scan_reg == 4:
+                imgui.text("Range $")
+                imgui.same_line(0.0, 2.0)
+                imgui.set_next_item_width(58.0)
+                s_chg, scan_start_s = imgui.input_text("##ScanStart", scan_start_s, imgui.InputTextFlags_.chars_hexadecimal.value)
+                imgui.same_line()
+                imgui.text("to $")
+                imgui.same_line(0.0, 2.0)
+                imgui.set_next_item_width(58.0)
+                e_chg, scan_end_s = imgui.input_text("##ScanEnd", scan_end_s, imgui.InputTextFlags_.chars_hexadecimal.value)
+                self._dbg_scan_start = scan_start_s
+                self._dbg_scan_end = scan_end_s
+                if s_chg or e_chg:
+                    self.dbg_scan_results = None
+
+            step_b = (1, 2, 4)[min(2, max(0, int(self.dbg_scan_size)))]
+            stride = 1 if is_gb else step_b
+            base_ram = 0xC000 if is_gb else (0xFF0000 if is_md else 0x0000)
+            scan_buf = b""
+
+            if is_gb:
+                slice_fn = getattr(self.core, "mem_read_slice", None)
+                if scan_reg == 0:
+                    base_ram, span_len = 0xC000, 0x2000
+                elif scan_reg == 1:
+                    base_ram, span_len = 0xA000, 0x2000
+                elif scan_reg == 2:
+                    base_ram, span_len = 0xFF80, 0x007F
+                elif scan_reg == 3:
+                    base_ram, span_len = 0x8000, 0x2000
+                else:
+                    try:
+                        r0 = min(0xFFFF, max(0, int(scan_start_s.strip() or "0", 16)))
+                        r1 = min(0xFFFF, max(r0, int(scan_end_s.strip() or "FFFF", 16)))
+                    except ValueError:
+                        r0, r1 = 0xC000, 0xDFFF
+                    base_ram, span_len = r0, (r1 - r0 + 1)
+
+                if slice_fn is not None and getattr(self.core, "game_loaded", False):
+                    got = slice_fn(base_ram, span_len)
+                    if got is not None:
+                        scan_buf = bytes(got)
+                if not scan_buf:
+                    if scan_reg == 0 and self.hw.get("wram") is not None:
+                        scan_buf = bytes(self.hw.get("wram"))
+                    elif scan_reg == 1 and self.hw.get("sram") is not None:
+                        scan_buf = bytes(self.hw.get("sram"))
+                    elif scan_reg == 3 and self.hw.get("vram") is not None:
+                        scan_buf = bytes(self.hw.get("vram"))
+            else:
+                key = "sram" if scan_reg == 1 else "wram"
+                mv = self.hw.get(key)
+                scan_buf = bytes(mv) if mv is not None else b""
+                base_ram = 0x0000 if key == "sram" else (0xFF0000 if is_md else 0x0000)
+
+            def _dec_scan(off: int) -> int | None:
+                if off < 0 or off + step_b > len(scan_buf):
+                    return None
+                chunk = scan_buf[off : off + step_b]
+                if scan_mode == 1:
+                    val = 0
+                    seq = reversed(chunk) if endian_s == "little" else chunk
+                    for by in seq:
+                        hi, lo = (by >> 4) & 0x0F, by & 0x0F
+                        if hi > 9 or lo > 9:
+                            return None
+                        val = val * 100 + hi * 10 + lo
+                    return val
+                return int.from_bytes(chunk, endian_s)
+
+            def _run_scan(op: str, need_val: bool = True, need_prev: bool = False) -> None:
+                if need_prev and self.dbg_scan_results is None:
+                    return
+                if op == "snap" and len(scan_buf) > 0x200000:
+                    return
+                target_v = 0
+                if need_val:
+                    try:
+                        txt = self.dbg_scan_val.strip()
+                        target_v = int(txt, 10) if scan_mode == 1 else int(txt, 0)
+                    except ValueError:
+                        return
+                hits: list[tuple[int, int]] = []
+                if self.dbg_scan_results is None:
+                    max_off = len(scan_buf) - step_b + 1
+                    for off in range(0, max(0, max_off), stride):
+                        v = _dec_scan(off)
+                        if v is None:
+                            continue
+                        ok = (
+                            op == "snap"
+                            or (op == "==" and v == target_v)
+                            or (op == "!=" and v != target_v)
+                            or (op == ">" and v > target_v)
+                            or (op == ">=" and v >= target_v)
+                            or (op == "<" and v < target_v)
+                            or (op == "<=" and v <= target_v)
+                        )
+                        if ok:
+                            hits.append((base_ram + off, v))
+                else:
+                    for addr_h, old_v in self.dbg_scan_results:
+                        v = _dec_scan(addr_h - base_ram)
+                        if v is None:
+                            continue
+                        ok = (
+                            op == "snap"
+                            or (op == "==" and v == target_v)
+                            or (op == "!=" and v != target_v)
+                            or (op == ">" and v > target_v)
+                            or (op == ">=" and v >= target_v)
+                            or (op == "<" and v < target_v)
+                            or (op == "<=" and v <= target_v)
+                            or (op == "chg" and v != old_v)
+                            or (op == "same" and v == old_v)
+                            or (op == "inc" and v > old_v)
+                            or (op == "dec" and v < old_v)
+                        )
+                        if ok:
                             hits.append((addr_h, v))
                 self.dbg_scan_results = hits
-            imgui.same_line()
-            if imgui.button("Reset"):
-                self.dbg_scan_results = None
-            res_count = len(wram_b) // max(1, step_b) if self.dbg_scan_results is None else len(self.dbg_scan_results)
-            imgui.text_disabled(f"Matches: {res_count}")
-            if self.dbg_scan_results:
-                for addr_h, old_v in self.dbg_scan_results[:40]:
-                    off = addr_h - base_ram
-                    cur_v = wram_b[off] if step_b == 1 else int.from_bytes(wram_b[off:off+2], "little" if is_gb else "big")
-                    imgui.text(f"${addr_h:04X}: {cur_v} (${cur_v:X})")
+
+            for i_b, (lbl, op) in enumerate((("Exact", "=="), ("!=", "!="), (">", ">"), (">=", ">="), ("<", "<"), ("<=", "<="))):
+                if i_b > 0:
                     imgui.same_line()
-                    if imgui.small_button(f"+Watch##sw_{addr_h}"):
-                        self.dbg_watches.append({"name": f"Scan_${addr_h:X}", "addr": addr_h, "size": self.dbg_scan_size, "break_change": False, "last_val": cur_v})
-                        self._dbg_save_profile()
+                if imgui.button(f"{lbl}##sc_{i_b}"):
+                    _run_scan(op, need_val=True, need_prev=False)
+            imgui.same_line()
+            if imgui.button("Snapshot##sc_snap"):
+                self.dbg_scan_results = None
+                _run_scan("snap", need_val=False, need_prev=False)
+
+            has_prev = self.dbg_scan_results is not None
+            imgui.begin_disabled(not has_prev)
+            for i_d, (lbl, op) in enumerate((("Changed", "chg"), ("Unchanged", "same"), ("Increased", "inc"), ("Decreased", "dec"))):
+                if i_d > 0:
+                    imgui.same_line()
+                if imgui.button(f"{lbl}##scd_{i_d}"):
+                    _run_scan(op, need_val=False, need_prev=True)
+            imgui.end_disabled()
+
+            res_count = (max(0, len(scan_buf) - step_b + 1) // max(1, stride)) if self.dbg_scan_results is None else len(self.dbg_scan_results)
+            end_addr = base_ram + max(0, len(scan_buf) - 1)
+            mode_lbl = "BCD" if scan_mode == 1 else "INT"
+            imgui.text_disabled(f"Matches: {res_count} | ${base_ram:04X}-${end_addr:04X} | {mode_lbl} {step_b * 8}b")
+            if self.dbg_scan_results:
+                if imgui.begin_child("ScanHitsScroll", imgui.ImVec2(0.0, 0.0), True):
+                    for addr_h, old_v in self.dbg_scan_results[:80]:
+                        cur_v = _dec_scan(addr_h - base_ram)
+                        if cur_v is None:
+                            continue
+                        disp_v = f"{cur_v} (BCD)" if scan_mode == 1 else f"{cur_v} (${cur_v:X})"
+                        imgui.text(f"${addr_h:04X}: {disp_v} [prev: {old_v}]")
+                        imgui.same_line()
+                        if imgui.small_button(f"+Watch##sw_{addr_h}"):
+                            self.dbg_watches.append({"name": f"Scan_${addr_h:X}", "addr": addr_h, "size": min(2, max(0, int(self.dbg_scan_size))), "break_change": False, "last_val": cur_v})
+                            self._dbg_save_profile()
+                imgui.end_child()
             imgui.end_tab_item()
            if imgui.begin_tab_item("Script Hook")[0]:
             scripts_dir = Path.home() / ".config" / "vyperdrive" / "scripts"
