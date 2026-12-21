@@ -4303,6 +4303,21 @@ class VyperOverlay:
                 return addr, b[addr : addr + length].ljust(length, b"\x00")
         return addr, b"\x00" * length
 
+    def _gb_dmg_lut(self) -> tuple[int, int, int, int]:
+        return {
+            "DMG Pea Soup": (0x8BAC0F, 0x779A0D, 0x306230, 0x0F380F),
+            "Game Boy Light (EL)": (0x4EE2C0, 0x36B398, 0x1D6E5E, 0x0B332C),
+            "BGB 0.3": (0xE0F8D0, 0x88C070, 0x346856, 0x081820),
+            "Super Game Boy 1A": (0xF8E8C8, 0xD89048, 0xA82820, 0x301850),
+            "Classic Green": (0x9BBC0F, 0x8BAC0F, 0x306230, 0x0F380F),
+            "Pocket": (0xC4CFA1, 0x8B956D, 0x4D533C, 0x1F1F1F),
+            "High Contrast": (0xF8F8F8, 0xA8A8A8, 0x505050, 0x080808),
+            "Virtual Boy Red": (0xFF1E1E, 0xA80000, 0x520000, 0x0C0000),
+        }.get(
+            self.dynamic_core_options.get("pyboy_dmg_palette", "Default"),
+            (0xE0F8D0, 0x88C070, 0x346856, 0x081820),
+        )
+
     def _render_gb_cpu_ppu_contents(self) -> None:
         telem = self.hw.get("gb_telemetry")
         if telem is None or len(telem) < 32:
@@ -4444,7 +4459,7 @@ class VyperOverlay:
                     else:
                         spr_b1 = spr_b0
 
-                    has_cgb_obj = len(t_bytes) >= 352 and (any(t_bytes[288:352]) or has_vram_b1)
+                    has_cgb_obj = len(t_bytes) >= 352 and any(t_bytes[288:352])
                     cgb_obj_rgba = np.zeros((8, 4, 4), dtype=np.uint8)
                     if has_cgb_obj and len(t_bytes) >= 352:
                         for pi in range(8):
@@ -4459,7 +4474,7 @@ class VyperOverlay:
                                 ]
 
                     dmg_obj_rgba = np.zeros((2, 4, 4), dtype=np.uint8)
-                    dmg_lut = (0xE0F8D0, 0x88C070, 0x346856, 0x081820)
+                    dmg_lut = self._gb_dmg_lut()
                     for pi, reg_val in enumerate((t_bytes[24], t_bytes[25])):
                         for ci in range(1, 4):
                             rgb24 = dmg_lut[(reg_val >> (ci * 2)) & 0x03]
@@ -4679,7 +4694,7 @@ class VyperOverlay:
 
                 if imgui.begin_tab_item("VRAM Tiles ($8000-$97FF)")[0]:
                     bgp = t_bytes[23]
-                    dmg_lut = (0xE0F8D0, 0x88C070, 0x346856, 0x081820)
+                    dmg_lut = self._gb_dmg_lut()
                     pal_a = np.zeros((4, 4), dtype=np.uint8)
                     for ci in range(4):
                         rgb24 = dmg_lut[(bgp >> (ci * 2)) & 0x03]
