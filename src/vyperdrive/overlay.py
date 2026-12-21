@@ -2010,6 +2010,10 @@ class VyperOverlay:
             self.show_gb_ppu_viewer = False
             self.show_mem_viewer = False
             self.show_coop_script = False
+            self.show_vxor_window = False
+            self.vxor_session.recording = False
+            self.vxor_session.playing_live = False
+            self.vxor_session.scrubbing = False
         if self.show_debugger_lite:
             self._render_debugger_lite_window()
         if self.show_cpu_vdp:
@@ -2805,9 +2809,16 @@ class VyperOverlay:
                 elif not dbg_ok and imgui.is_item_hovered(imgui.HoveredFlags_.allow_when_disabled):
                     imgui.set_tooltip(dis_tip)
 
-                _, self.show_vxor_window = imgui.menu_item(
-                    "Time-Travel Replay (.vxor)", "", self.show_vxor_window, True
+                clicked, val = imgui.menu_item(
+                    "Time-Travel Replay (.vxor)",
+                    "",
+                    self.show_vxor_window if dbg_ok else False,
+                    dbg_ok,
                 )
+                if clicked and dbg_ok:
+                    self.show_vxor_window = val
+                elif not dbg_ok and imgui.is_item_hovered(imgui.HoveredFlags_.allow_when_disabled):
+                    imgui.set_tooltip(dis_tip)
                 _, self.show_code_editor = imgui.menu_item(
                     "Code / Shader Editor", "", self.show_code_editor, True
                 )
@@ -4942,7 +4953,7 @@ class VyperOverlay:
         expanded, self.show_vxor_window = imgui.begin("Time-Travel Replay (.vxor)", self.show_vxor_window)
         if expanded:
             s = self.vxor_session
-            if core is None:
+            if core is None or not getattr(core, "game_loaded", False):
                 imgui.text_colored((1.0, 0.75, 0.35, 1.0), "Boot a ROM to record or scrub .vxor replays.")
             else:
                 if not s.recording:

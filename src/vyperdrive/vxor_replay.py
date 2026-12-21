@@ -42,19 +42,26 @@ class VxorReplaySession:
         self.status_msg = "Recording .vxor..."
 
     def save_resume_point(self, core) -> None:
-        if core is not None and self._resume_state is None:
-            self._resume_state = core.serialize_state(compress_level=1)
+        if core is None or not getattr(core, "game_loaded", False) or self._resume_state is not None:
+            return
+        try:
+            self._resume_state = core.serialize_state(compress_level=0)
+        except Exception as exc:
+            self.status_msg = f"Resume snapshot skipped: {exc}"
 
     def stop_recording(self, core=None):
         self.recording = False
-        self.save_resume_point(core)
         self.cursor = max(0, len(self.frames) - 1)
         self.status_msg = f"Recorded {len(self.frames)} frames"
 
     def resume_live_gameplay(self, core) -> bool:
-        if core is None or not self._resume_state:
+        if core is None or not getattr(core, "game_loaded", False) or not self._resume_state:
             return False
-        core.deserialize_state(self._resume_state)
+        try:
+            ok = core.deserialize_state(self._resume_state)
+        except Exception as exc:
+            self.status_msg = f"Resume failed: {exc}"
+            return False
         if hasattr(core, "audio_buffer") and core.audio_buffer:
             core.audio_buffer.clear()
         self._resume_state = None
@@ -62,14 +69,24 @@ class VxorReplaySession:
         self.playing_live = False
         self.recording = False
         self.status_msg = "Returned to paused live gameplay"
+        return bool(ok)
 
     def capture_frame(self, core, p1_bits: int = 0, p2_bits: int = 0) -> None:
-        if not self.recording:
+        if not self.recording or core is None or not getattr(core, "game_loaded", False):
             return
         idx = len(self.frames)
         is_kf = (idx % self.keyframe_interval == 0)
         if is_kf:
-            state_blob = core.serialize_state(compress_level=1)
+            try:
+                state_blob = core.serialize_state(compress_level=0)
+            except Exception as exc:
+                self.recording = False
+                self.status_msg = f"Recording stopped (serialize error: {exc})"
+                return
+            if not state_blob:
+                self.recording = False
+                self.status_msg = "Recording stopped (core returned empty savestate)"
+                return
             self.frames.append({"idx": idx, "kind": REC_KEYFRAME, "state": state_blob, "p1": p1_bits, "p2": p2_bits, "dlen": 4})
             self.keyframe_count += 1
             self.total_bytes += len(state_blob) + 12
@@ -81,6 +98,8 @@ class VxorReplaySession:
         self.cursor = idx
 
     def _restore_to_frame(self, core, target_idx: int) -> int:
+        if core is None or not getattr(core, "game_loaded", False) or not self.frames:
+            return 0
         target = max(0, min(int(target_idx), len(self.frames) - 1))
         kf_idx = target
         while kf_idx > 0 and self.frames[kf_idx]["kind"] != REC_KEYFRAME:
