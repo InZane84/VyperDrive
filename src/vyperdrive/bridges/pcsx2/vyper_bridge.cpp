@@ -37,6 +37,8 @@
 
 static VyperHostCallbacks g_cbs{};
 static VyperInitConfig g_cfg{};
+static std::string g_system_dir;
+static std::string g_save_dir;
 static MemorySettingsInterface g_base_settings;
 static MemorySettingsInterface g_secrets_settings;
 static std::atomic<bool> g_running{false};
@@ -645,7 +647,13 @@ VYPER_API const VyperOptionDesc* vyper_get_options(size_t *out_count) {
 static bool StartPersistentCPUThread();
 VYPER_API bool vyper_init(const VyperHostCallbacks *cbs, const VyperInitConfig *cfg) {
     if (cbs) g_cbs = *cbs;
-    if (cfg) g_cfg = *cfg;
+    if (cfg) {
+        g_cfg = *cfg;
+        g_system_dir = cfg->system_dir ? cfg->system_dir : "";
+        g_save_dir = cfg->save_dir ? cfg->save_dir : "";
+        g_cfg.system_dir = g_system_dir.empty() ? nullptr : g_system_dir.c_str();
+        g_cfg.save_dir = g_save_dir.empty() ? nullptr : g_save_dir.c_str();
+    }
     CrashHandler::Install();
     Log::SetConsoleOutputLevel(LOGLEVEL_DEV);
     Host::Internal::SetBaseSettingsLayer(&g_base_settings);
