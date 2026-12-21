@@ -3068,9 +3068,9 @@ class VyperOverlay:
                     imgui.table_next_column(); imgui.text_colored((0.4, 0.95, 0.6, 1.0), c2)
                 imgui.end_table()
 
+        lcdc, stat, scy, scx, ly, lyc, dma, bgp, obp0, obp1, wy, wx = raw[16:28]
+        key1, nr51 = raw[30], raw[31]
         if imgui.collapsing_header("Game Boy PPU & Audio I/O ($FF40-$FF4B)", imgui.TreeNodeFlags_.default_open):
-            lcdc, stat, scy, scx, ly, lyc, dma, bgp, obp0, obp1, wy, wx = raw[16:28]
-            key1, nr51 = raw[30], raw[31]
             if imgui.begin_table("GBPPUTable", 4, imgui.TableFlags_.borders_inner_v):
                 ppu_rows = [
                     (f"LCDC: {lcdc:02X}", f"STAT: {stat:02X}", f"LY: {ly:02X} ({ly})", f"LYC: {lyc:02X}"),
