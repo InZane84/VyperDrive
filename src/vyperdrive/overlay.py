@@ -1283,6 +1283,10 @@ class VyperOverlay:
         self.dbg_goto_addr: str = "C000"
         self.dbg_view_addr: int = 0xC000
         self.dbg_breakpoints: dict[int, bool] = {}
+        self._pyboy_hook_core = None
+        self._pyboy_hooked_addrs: set[int] = set()
+        self._pyboy_hook_hit: tuple[int, int, int, int, int, int] | None = None
+        self._pyboy_last_hook_regs: dict[str, int] | None = None
         self.dbg_bp_input: str = ""
         self.dbg_watches: list[dict[str, Any]] = []
         self.dbg_watch_name: str = ""
@@ -3291,7 +3295,58 @@ class VyperOverlay:
             val = (val << 8) | b
         return val
 
+    def _sync_pyboy_hooks(self) -> None:
+        core = self.core
+        is_gb = (
+            core is not None
+            and "pyboy" in getattr(core, "core_name", "").lower()
+            and getattr(core, "game_loaded", False)
+            and hasattr(core, "hook_register")
+            and hasattr(core, "hook_deregister")
+        )
+        if core is not self._pyboy_hook_core:
+            self._pyboy_hooked_addrs.clear()
+            self._pyboy_hook_hit = None
+            self._pyboy_last_hook_regs = None
+            self._pyboy_hook_core = core
+
+        if not is_gb or not self.show_debugger_lite:
+            if is_gb and self._pyboy_hooked_addrs:
+                for addr in list(self._pyboy_hooked_addrs):
+                    bank = 0 if addr < 0x4000 else 1
+                    core.hook_deregister(bank, addr)
+                self._pyboy_hooked_addrs.clear()
+            return
+
+        desired = {
+            int(a) & 0xFFFF
+            for a, en in self.dbg_breakpoints.items()
+            if en and (int(a) & 0xFFFF) < 0x8000
+        }
+        for addr in list(self._pyboy_hooked_addrs - desired):
+            bank = 0 if addr < 0x4000 else 1
+            core.hook_deregister(bank, addr)
+            self._pyboy_hooked_addrs.discard(addr)
+
+        for addr in desired - self._pyboy_hooked_addrs:
+            bank = 0 if addr < 0x4000 else 1
+            def _on_hit(pc, sp, af, bc, de, hl):
+                self._pyboy_hook_hit = (pc, sp, af, bc, de, hl)
+            if core.hook_register(bank, addr, _on_hit):
+                self._pyboy_hooked_addrs.add(addr)
+
     def check_debugger_breaks(self) -> bool:
+        self._sync_pyboy_hooks()
+        if self.show_debugger_lite and self._pyboy_hook_hit is not None:
+            pc, sp, af, bc, de, hl = self._pyboy_hook_hit
+            self._pyboy_hook_hit = None
+            self._pyboy_last_hook_regs = {
+                "PC": pc, "SP": sp, "AF": af, "BC": bc, "DE": de, "HL": hl
+            }
+            self.paused = True
+            self.dbg_step_frames_pending = 0
+            self.dbg_status_msg = f"Hook Break: PC=${pc:04X} AF=${af:04X} BC=${bc:04X} DE=${de:04X} HL=${hl:04X}"
+            return True
         if not self.show_debugger_lite or not self._is_debug_core_supported():
             return False
         pc: int | None = None
@@ -4074,6 +4129,7 @@ class VyperOverlay:
                 if del_bp is not None:
                     self.dbg_breakpoints.pop(del_bp, None)
                 imgui.end_table()
+            self._sync_pyboy_hooks()
         imgui.end_child()
 
         imgui.end()

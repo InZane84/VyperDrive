@@ -10,6 +10,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
+#include <map>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -56,6 +58,16 @@ static std::string g_log_level = "ERROR";
 static std::string g_bios_file;
 
 static std::string g_loaded_rom;
+static std::string g_symbols_path;
+static std::string g_gameshark_codes;
+static std::filesystem::path g_ram_file_path;
+static std::filesystem::path g_rtc_file_path;
+static bool g_paused = false;
+static bool g_tick_has_sound_arg = true;
+static std::string g_cart_title;
+using VyperHookCB = void (*)(uint16_t, uint16_t, uint16_t, uint16_t, uint16_t, uint16_t, void*);
+struct HookEntry { VyperHookCB cb; void* user; int32_t bank; uint16_t addr; };
+static std::map<uint32_t, HookEntry> g_hooks;
 static uint32_t g_prev_buttons = 0;
 static uint64_t g_tick_counter = 0;
 
@@ -460,9 +472,36 @@ static void SyncFrameAndAudio(bool render_video) {
 static void StopPyBoyInstance() {
     if (!g_pyboy_inst) return;
     FlushSaveRamToPyBoy();
-    PyObject* res = PyObject_CallMethod(g_pyboy_inst, "stop", "O", g_auto_sram ? Py_True : Py_False);
+    PyObject* ram_out = (g_auto_sram && g_io_mod && !g_ram_file_path.empty()) ? PyObject_CallMethod(g_io_mod, "BytesIO", nullptr) : nullptr;
+    PyObject* rtc_out = (g_auto_sram && g_io_mod && !g_rtc_file_path.empty()) ? PyObject_CallMethod(g_io_mod, "BytesIO", nullptr) : nullptr;
+    PyObject* res = nullptr;
+    if (ram_out && rtc_out) {
+        res = PyObject_CallMethod(g_pyboy_inst, "stop", "OOO", Py_True, ram_out, rtc_out);
+        if (!res) { PyErr_Clear(); }
+    }
+    if (!res) {
+        res = PyObject_CallMethod(g_pyboy_inst, "stop", "O", g_auto_sram ? Py_True : Py_False);
+    }
+    auto dump_bio = [](PyObject* bio, const std::filesystem::path& dst) {
+        if (!bio || dst.empty()) return;
+        PyObject* data = PyObject_CallMethod(bio, "getvalue", nullptr);
+        char* ptr = nullptr; Py_ssize_t len = 0;
+        if (data && PyBytes_AsStringAndSize(data, &ptr, &len) == 0 && len > 0) {
+            std::error_code ec;
+            std::filesystem::create_directories(dst.parent_path(), ec);
+            if (std::ofstream f(dst, std::ios::binary); f) f.write(ptr, len);
+        }
+        Py_XDECREF(data);
+        PyErr_Clear();
+    };
+    if (res) { dump_bio(ram_out, g_ram_file_path); dump_bio(rtc_out, g_rtc_file_path); }
+    Py_XDECREF(ram_out);
+    Py_XDECREF(rtc_out);
     Py_XDECREF(res);
     LogPyError("pyboy.stop");
+    g_hooks.clear();
+    g_cart_title.clear();
+    g_paused = false;
     Py_CLEAR(g_pyboy_inst);
     g_prev_buttons = 0;
     g_save_ram_exposed = false;
@@ -585,6 +624,52 @@ VYPER_API bool vyper_load_game(const char* path, VyperAVInfo* out_av) {
         PyDict_SetItemString(kwargs, "color_palette", dmg_pal);
         Py_DECREF(dmg_pal);
     }
+    {
+        const std::filesystem::path rp(resolved_rom);
+        const std::filesystem::path sv_dir = std::filesystem::path(g_cfg.save_dir ? g_cfg.save_dir : ".") / "pyboy";
+        std::error_code ec;
+        std::filesystem::create_directories(sv_dir, ec);
+        g_ram_file_path = sv_dir / (rp.stem().string() + ".ram");
+        g_rtc_file_path = sv_dir / (rp.stem().string() + ".rtc");
+        auto load_bio = [&](const std::filesystem::path& src, const char* kw) {
+            if (!g_io_mod || !std::filesystem::is_regular_file(src, ec)) return;
+            std::ifstream f(src, std::ios::binary);
+            std::string buf((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+            if (buf.empty()) return;
+            if (PyObject* bio = PyObject_CallMethod(g_io_mod, "BytesIO", "y#", buf.data(), static_cast<Py_ssize_t>(buf.size()))) {
+                PyDict_SetItemString(kwargs, kw, bio);
+                Py_DECREF(bio);
+            }
+        };
+        load_bio(g_ram_file_path, "ram_file");
+        load_bio(g_rtc_file_path, "rtc_file");
+
+        std::filesystem::path sym_p = !g_symbols_path.empty() ? std::filesystem::path(g_symbols_path) : (rp.parent_path() / (rp.stem().string() + ".sym"));
+        if (std::filesystem::is_regular_file(sym_p, ec)) {
+            PyObject* sp = PyUnicode_FromString(sym_p.c_str());
+            if (sp) { PyDict_SetItemString(kwargs, "symbols", sp); Py_DECREF(sp); }
+        }
+        if (!g_gameshark_codes.empty()) {
+            PyObject* lst = PyList_New(0);
+            size_t i = 0;
+            while (i < g_gameshark_codes.size()) {
+                size_t j = g_gameshark_codes.find_first_of("|;,", i);
+                std::string code = g_gameshark_codes.substr(i, j == std::string::npos ? j : j - i);
+                auto a = code.find_first_not_of(" 	
+");
+                auto b = code.find_last_not_of(" 	
+");
+                if (a != std::string::npos) {
+                    PyObject* cs = PyUnicode_FromString(code.substr(a, b - a + 1).c_str());
+                    if (cs) { PyList_Append(lst, cs); Py_DECREF(cs); }
+                }
+                if (j == std::string::npos) break;
+                i = j + 1;
+            }
+            if (PyList_Size(lst) > 0) PyDict_SetItemString(kwargs, "gameshark", lst);
+            Py_DECREF(lst);
+        }
+    }
     if (PyObject* cgb_pal = BuildCgbPaletteObj(g_cgb_palette)) {
         PyDict_SetItemString(kwargs, "cgb_color_palette", cgb_pal);
         Py_DECREF(cgb_pal);
@@ -669,20 +754,27 @@ VYPER_API void vyper_reset(void) {
 }
 
 VYPER_API void vyper_step_frame(void) {
-    if (!g_pyboy_inst) return;
+    if (!g_pyboy_inst || g_paused) return;
     PyGILState_STATE gstate = PyGILState_Ensure();
     FlushSysMemToPyBoy();
     ApplyLiveHardwareOverrides();
     const bool do_render = (g_frameskip <= 0) || ((g_tick_counter % static_cast<uint64_t>(g_frameskip + 1)) == 0);
     ++g_tick_counter;
-    PyObject* res = PyObject_CallMethod(g_pyboy_inst, "tick", "iOO", 1, do_render ? Py_True : Py_False, g_sound_emulated ? Py_True : Py_False);
+    PyObject* res = g_tick_has_sound_arg
+        ? PyObject_CallMethod(g_pyboy_inst, "tick", "iOO", 1, do_render ? Py_True : Py_False, g_sound_emulated ? Py_True : Py_False)
+        : PyObject_CallMethod(g_pyboy_inst, "tick", "iO", 1, do_render ? Py_True : Py_False);
+    if (!res && g_tick_has_sound_arg && PyErr_ExceptionMatches(PyExc_TypeError)) {
+        PyErr_Clear();
+        g_tick_has_sound_arg = false;
+        res = PyObject_CallMethod(g_pyboy_inst, "tick", "iO", 1, do_render ? Py_True : Py_False);
+    }
     Py_XDECREF(res);
     LogPyError("pyboy.tick");
     SyncFrameAndAudio(do_render);
     PyGILState_Release(gstate);
 }
 
-VYPER_API void vyper_set_paused(bool) {}
+VYPER_API void vyper_set_paused(bool paused) { g_paused = paused; }
 
 VYPER_API void vyper_set_pad(int32_t port, const VyperPadState* state) {
     if (port != 0 || !state || !g_pyboy_inst || !g_win_event) return;
@@ -750,6 +842,8 @@ VYPER_API bool vyper_set_option(const char* key, const char* value) {
     else if (k == "pyboy_randomize") g_randomize_ram = b;
     else if (k == "pyboy_serial_irq") g_serial_irq = b;
     else if (k == "pyboy_log_level") g_log_level = v;
+    else if (k == "pyboy_symbols_path") g_symbols_path = v;
+    else if (k == "pyboy_gameshark") g_gameshark_codes = v;
     else if (k == "vyper_bios_file") g_bios_file = v;
 
     if (g_pyboy_inst && Py_IsInitialized()) {
@@ -1008,6 +1102,72 @@ VYPER_API bool vyper_get_memory(int32_t region, void** out_ptr, size_t* out_size
     PyErr_Clear();
     PyGILState_Release(gstate);
     return ok;
+}
+
+static PyObject* PyHookTrampoline(PyObject*, PyObject* ctx) {
+    auto* e = static_cast<HookEntry*>(PyCapsule_GetPointer(ctx, "vyper_hook"));
+    if (!e || !e->cb || !g_pyboy_inst) Py_RETURN_NONE;
+    PyObject* rf = PyObject_GetAttrString(g_pyboy_inst, "register_file");
+    const uint16_t pc = ReadReg16(rf, "PC");
+    const uint16_t sp = ReadReg16(rf, "SP");
+    const uint16_t af = ((ReadReg16(rf, "A") & 0xFFu) << 8) | (ReadReg16(rf, "F") & 0xFFu);
+    const uint16_t bc = ((ReadReg16(rf, "B") & 0xFFu) << 8) | (ReadReg16(rf, "C") & 0xFFu);
+    const uint16_t de = ((ReadReg16(rf, "D") & 0xFFu) << 8) | (ReadReg16(rf, "E") & 0xFFu);
+    const uint16_t hl = ReadReg16(rf, "HL");
+    Py_XDECREF(rf);
+    e->cb(pc, sp, af, bc, de, hl, e->user);
+    Py_RETURN_NONE;
+}
+
+static PyMethodDef s_hook_def = {"_vyper_hook", PyHookTrampoline, METH_O, nullptr};
+
+VYPER_API bool vyper_hook_register(int32_t bank, uint16_t addr, VyperHookCB cb, void* user) {
+    if (!g_pyboy_inst || !cb) return false;
+    const uint32_t key = (static_cast<uint32_t>(bank & 0xFFFF) << 16) | addr;
+    PyGILState_STATE gstate = PyGILState_Ensure();
+    auto& entry = g_hooks[key];
+    entry = HookEntry{cb, user, bank, addr};
+    PyObject* fn = PyCFunction_New(&s_hook_def, nullptr);
+    PyObject* cap = PyCapsule_New(&entry, "vyper_hook", nullptr);
+    PyObject* addr_obj = PyLong_FromUnsignedLong(addr);
+    PyObject* res = (fn && cap && addr_obj)
+        ? PyObject_CallMethod(g_pyboy_inst, "hook_register", "iOOO", bank, addr_obj, fn, cap)
+        : nullptr;
+    const bool ok = (res != nullptr);
+    Py_XDECREF(res); Py_XDECREF(addr_obj); Py_XDECREF(cap); Py_XDECREF(fn);
+    if (!ok) { LogPyError("hook_register"); g_hooks.erase(key); }
+    PyGILState_Release(gstate);
+    return ok;
+}
+
+VYPER_API bool vyper_hook_deregister(int32_t bank, uint16_t addr) {
+    const uint32_t key = (static_cast<uint32_t>(bank & 0xFFFF) << 16) | addr;
+    g_hooks.erase(key);
+    if (!g_pyboy_inst) return false;
+    PyGILState_STATE gstate = PyGILState_Ensure();
+    PyObject* addr_obj = PyLong_FromUnsignedLong(addr);
+    PyObject* res = addr_obj ? PyObject_CallMethod(g_pyboy_inst, "hook_deregister", "iO", bank, addr_obj) : nullptr;
+    const bool ok = (res != nullptr);
+    Py_XDECREF(res); Py_XDECREF(addr_obj);
+    PyErr_Clear();
+    PyGILState_Release(gstate);
+    return ok;
+}
+
+VYPER_API const char* vyper_get_cartridge_title(void) {
+    if (!g_pyboy_inst) return "";
+    PyGILState_STATE gstate = PyGILState_Ensure();
+    PyObject* t = PyObject_GetAttrString(g_pyboy_inst, "cartridge_title");
+    if (t && PyUnicode_Check(t)) {
+        if (const char* s = PyUnicode_AsUTF8(t)) g_cart_title = s;
+    } else if (t && PyBytes_Check(t)) {
+        char* b = nullptr; Py_ssize_t n = 0;
+        if (PyBytes_AsStringAndSize(t, &b, &n) == 0 && b && n > 0) g_cart_title.assign(b, static_cast<size_t>(n));
+    }
+    Py_XDECREF(t);
+    PyErr_Clear();
+    PyGILState_Release(gstate);
+    return g_cart_title.c_str();
 }
 
 }  // extern "C"

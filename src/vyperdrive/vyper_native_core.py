@@ -66,6 +66,7 @@ class VyperPadState(ctypes.Structure):
 CB_VYPER_VIDEO = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_size_t, ctypes.c_uint64, ctypes.c_void_p)
 CB_VYPER_AUDIO = ctypes.CFUNCTYPE(None, ctypes.POINTER(ctypes.c_int16), ctypes.c_size_t, ctypes.c_void_p)
 CB_VYPER_LOG = ctypes.CFUNCTYPE(None, ctypes.c_int32, ctypes.c_char_p, ctypes.c_void_p)
+CB_VYPER_HOOK = ctypes.CFUNCTYPE(None, ctypes.c_uint16, ctypes.c_uint16, ctypes.c_uint16, ctypes.c_uint16, ctypes.c_uint16, ctypes.c_uint16, ctypes.c_void_p)
 
 class VyperHostCallbacks(ctypes.Structure):
     _fields_ = [("on_video_frame", CB_VYPER_VIDEO), ("on_audio_batch", CB_VYPER_AUDIO),
@@ -96,6 +97,7 @@ class VyperNativeCore:
         self._audio_queue: deque[bytes] = deque(maxlen=32)
         self._state_lock = threading.Lock()
         self._pads = [VyperPadState() for _ in range(4)]
+        self._hook_refs: dict[tuple[int, int], object] = {}
 
         self.game_loaded = False
         self.shutdown_requested = False
@@ -159,6 +161,15 @@ class VyperNativeCore:
         self.lib.vyper_unserialize.restype = ctypes.c_bool
         self.lib.vyper_get_memory.argtypes = [ctypes.c_int32, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_size_t)]
         self.lib.vyper_get_memory.restype = ctypes.c_bool
+        if hasattr(self.lib, "vyper_hook_register"):
+            self.lib.vyper_hook_register.argtypes = [ctypes.c_int32, ctypes.c_uint16, CB_VYPER_HOOK, ctypes.c_void_p]
+            self.lib.vyper_hook_register.restype = ctypes.c_bool
+        if hasattr(self.lib, "vyper_hook_deregister"):
+            self.lib.vyper_hook_deregister.argtypes = [ctypes.c_int32, ctypes.c_uint16]
+            self.lib.vyper_hook_deregister.restype = ctypes.c_bool
+        if hasattr(self.lib, "vyper_get_cartridge_title"):
+            self.lib.vyper_get_cartridge_title.argtypes = []
+            self.lib.vyper_get_cartridge_title.restype = ctypes.c_char_p
 
     def _parse_options(self) -> None:
         cnt = ctypes.c_size_t(0)
@@ -295,11 +306,40 @@ class VyperNativeCore:
     def trigger_hw_context_reset(self) -> None: pass
     def trigger_hw_context_destroy(self) -> None: pass
     def report_audio_buffer_status(self, *_a) -> None: pass
+    def set_paused(self, paused: bool) -> None:
+        self.lib.vyper_set_paused(bool(paused))
+
+    def get_cartridge_title(self) -> str:
+        if not self.game_loaded or not hasattr(self.lib, "vyper_get_cartridge_title"):
+            return ""
+        raw = self.lib.vyper_get_cartridge_title()
+        return raw.decode("utf-8", "replace") if raw else ""
+
+    def hook_register(self, bank: int, addr: int, callback) -> bool:
+        if not self.game_loaded or not hasattr(self.lib, "vyper_hook_register"):
+            return False
+        def _wrap(pc, sp, af, bc, de, hl, _user):
+            callback(pc, sp, af, bc, de, hl)
+        c_cb = CB_VYPER_HOOK(_wrap)
+        key = (int(bank), int(addr) & 0xFFFF)
+        if not self.lib.vyper_hook_register(key[0], key[1], c_cb, None):
+            return False
+        self._hook_refs[key] = c_cb
+        return True
+
+    def hook_deregister(self, bank: int, addr: int) -> bool:
+        key = (int(bank), int(addr) & 0xFFFF)
+        self._hook_refs.pop(key, None)
+        if not self.game_loaded or not hasattr(self.lib, "vyper_hook_deregister"):
+            return False
+        return bool(self.lib.vyper_hook_deregister(key[0], key[1]))
+
     def reset(self) -> None:
         if self.game_loaded: self.lib.vyper_reset()
     def unload_rom(self) -> None:
         with self._state_lock:
             self.osd_messages.clear()
+        self._hook_refs.clear()
         if self.game_loaded:
             self.lib.vyper_unload_game()
             self.game_loaded = False
