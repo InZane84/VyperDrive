@@ -18,7 +18,7 @@
 </p>
 
 <p align="center">
-  <img src="images/vypr_theme_red.png", width = "50%">
+  <img src="images/vypr_theme_red.png", width = "75%">
 </p>
 
 This project is powered by Libretro and the amazing people who work
