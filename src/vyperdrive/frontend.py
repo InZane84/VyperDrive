@@ -1970,7 +1970,8 @@ def run_core(
         sdl2.SDL_RenderSetLogicalSize(renderer, 0, 0)
 
     def _calc_dock_rects(ww: int, wh: int, aspect: float = 0.0):
-        crect = overlay.get_central_viewport_rect() if hasattr(overlay, "get_central_viewport_rect") else None
+        ui_active = bool(getattr(overlay, "visible", False) or getattr(overlay, "_has_open_windows", False))
+        crect = overlay.get_central_viewport_rect() if (ui_active and hasattr(overlay, "get_central_viewport_rect")) else None
         bx, by, bw, bh = crect if crect is not None else (0, 0, ww, wh)
         if aspect > 0.0:
             if bw / max(1.0, float(bh)) > aspect:
