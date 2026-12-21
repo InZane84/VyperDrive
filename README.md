@@ -2,7 +2,7 @@
 
 
 <p align="center">
-  <img src="images/vyper_pyboy_debug.png", width = "75%">
+  <img src="images/vypr_pyboy_debugging.png", width = "75%">
 </p>
 
 <p align="center">
