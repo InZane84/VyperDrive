@@ -18,7 +18,7 @@ This project is powered by LibRetro and the amazing people who work
 on emulators and their associated LibRetro cores!!!!
 
 
-**VyperDrive** is a Libretro frontend written in Python, powered by SDL2, OpenGL, Vulkan, and Dear ImGui.
+**VyperDrive** is a multi-ABI Libretro and native-core frontend written in Python, powered by SDL2, OpenGL, Vulkan, and Dear ImGui.
 
 Currently targetting Linux systems. Some shaders are bugged. Not all cores have been thoroughly tested.
 Windows(win86_64) support is in the works.
@@ -35,6 +35,8 @@ I haven't tested it on X11. It should work?
 
 * **Multi-System Libretro Support:** Run 2D and 3D Libretro cores.
 
+* **Native Core ABI(WIP):** Supports a second first-party C ABI designed for async, multi-threaded emulators so shared libraries can compile directly against upstream repositories without forcing them into synchronous, single-threaded callbacks.
+
 * **OpenGL & Vulkan Hardware Rendering:** Supports native `RETRO_HW_CONTEXT_OPENGL` and `RETRO_HW_CONTEXT_VULKAN` cores alongside software-rendered cores.
 
 * **Libretro Shaders & Post-Processing:** Load single-pass `.glsl` and multi-pass `.glslp` shader presets, toggle CRT scanlines, and adjust live gamma and brightness across both 3D hardware and 2D software cores.
@@ -48,6 +50,7 @@ Play original Xbox System Link games locally, over LAN, or via external UDP hubs
 * **Enable UDP Tunneling:** Open **Core → Network Backend** (`xemu_network_backend`) and set it to `udp` (**UDP Tunnel**).
 * **Configure Endpoints:** Open **Network** in the top menu bar to set your **Local Bind** (`bind_addr`) and **Remote Peer** (`remote_addr`) addresses, or select a built-in preset for local P1/P2, XLink Kai, or `xemu` public hubs. VyperDrive automatically writes these to `system/xemu/net.cfg` on boot.
 * **Single-PC Two-Player Testing:** Click **Network → Launch 2nd Instance (Isolated P2 Link)** to automatically clone your Xbox BIOS/HDD into an isolated `system_p2` directory with a randomized `xbox_eeprom.bin` MAC address and pre-configured local UDP ports (`9998 ↔ 9999`).
+
 
 ## Notes
 
