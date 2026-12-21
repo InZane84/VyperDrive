@@ -2,18 +2,43 @@ from __future__ import annotations
 from collections import deque
 import ctypes, os, threading, time, zlib
 from pathlib import Path
+from dataclasses import dataclass
 
-# ======================================================================
-# TODO: decouple this module from the below!
-# ======================================================================
-from .libretro_core import (
-    RETRO_DEVICE_ID_ANALOG_X, RETRO_DEVICE_ID_ANALOG_Y, RETRO_DEVICE_ID_JOYPAD_L2,
-    RETRO_DEVICE_ID_JOYPAD_R2, RETRO_DEVICE_INDEX_ANALOG_BUTTON, RETRO_DEVICE_INDEX_ANALOG_LEFT,
-    RETRO_DEVICE_INDEX_ANALOG_RIGHT, RETRO_HW_CONTEXT_OPENGL_CORE, RETRO_MEMORY_SAVE_RAM,
-    RETRO_PIXEL_FORMAT_XRGB8888, RetroGameGeometry, RetroSystemAVInfo, RetroSystemTiming,
-)
-# ...will be decoupled tomorrow - 12/21/26 =============================
-# ======================================================================
+# Native Vyper ABI constants (wire-compatible with host frontend)
+VYPER_PIXEL_FORMAT_XRGB8888 = 1
+VYPER_GFX_CONTEXT_OPENGL_CORE = 3
+VYPER_MEM_SAVE_RAM = 0
+VYPER_MEM_RTC = 1
+VYPER_MEM_SYSTEM_RAM = 2
+VYPER_MEM_VIDEO_RAM = 3
+VYPER_ANALOG_LEFT = 0
+VYPER_ANALOG_RIGHT = 1
+VYPER_ANALOG_BUTTON = 2
+VYPER_AXIS_X = 0
+VYPER_AXIS_Y = 1
+VYPER_BTN_L2 = 12
+VYPER_BTN_R2 = 13
+
+
+@dataclass
+class VyperGameGeometry:
+    base_width: int
+    base_height: int
+    max_width: int
+    max_height: int
+    aspect_ratio: float
+
+
+@dataclass
+class VyperSystemTiming:
+    fps: float
+    sample_rate: float
+
+
+@dataclass
+class VyperSystemAVInfo:
+    geometry: VyperGameGeometry
+    timing: VyperSystemTiming
 
 class VyperSystemInfo(ctypes.Structure):
     _fields_ = [("abi_version", ctypes.c_uint32), ("core_name", ctypes.c_char_p),
@@ -62,7 +87,7 @@ class VyperNativeCore:
         os.makedirs(self.system_dir, exist_ok=True)
         os.makedirs(self.save_dir, exist_ok=True)
 
-        self.pixel_format = RETRO_PIXEL_FORMAT_XRGB8888
+        self.pixel_format = VYPER_PIXEL_FORMAT_XRGB8888
         self.frame_width, self.frame_height, self.frame_pitch = 640, 480, 2560
         self.aspect_ratio = 4.0 / 3.0
         self.frame_buffer: bytes | None = None
@@ -75,7 +100,7 @@ class VyperNativeCore:
         self.game_loaded = False
         self.shutdown_requested = False
         self.hw_render_enabled = False
-        self.hw_context_type = RETRO_HW_CONTEXT_OPENGL_CORE
+        self.hw_context_type = VYPER_GFX_CONTEXT_OPENGL_CORE
         self.hw_depth, self.hw_stencil, self.hw_bottom_left_origin = True, False, True
         self.hw_fbo_id = 0
         self.hw_frame_rendered = False
@@ -207,7 +232,7 @@ class VyperNativeCore:
         self.core_options[key] = value
         self.lib.vyper_set_option(key.encode("utf-8"), value.encode("utf-8"))
 
-    def load_rom(self, rom_path: str | os.PathLike[str] | None = None) -> RetroSystemAVInfo:
+    def load_rom(self, rom_path: str | os.PathLike[str] | None = None) -> VyperSystemAVInfo:
         if self.game_loaded:
             self.unload_rom()
         vav = VyperAVInfo()
@@ -217,9 +242,9 @@ class VyperNativeCore:
         self.game_loaded = True
         self.frame_width, self.frame_height = vav.base_width or 640, vav.base_height or 480
         self.aspect_ratio = float(vav.aspect_ratio) if vav.aspect_ratio > 0 else (4.0 / 3.0)
-        return RetroSystemAVInfo(
-            geometry=RetroGameGeometry(self.frame_width, self.frame_height, vav.max_width or 1920, vav.max_height or 1440, self.aspect_ratio),
-            timing=RetroSystemTiming(vav.fps or 59.94, vav.sample_rate or 48000.0),
+        return VyperSystemAVInfo(
+            geometry=VyperGameGeometry(self.frame_width, self.frame_height, vav.max_width or 1920, vav.max_height or 1440, self.aspect_ratio),
+            timing=VyperSystemTiming(vav.fps or 59.94, vav.sample_rate or 48000.0),
         )
 
     def step_frame(self) -> None:
@@ -253,16 +278,16 @@ class VyperNativeCore:
     def set_analog(self, port: int, index: int, axis_id: int, value: int) -> None:
         if not (0 <= port < 4): return
         v = max(-32767, min(32767, int(value)))
-        if index == RETRO_DEVICE_INDEX_ANALOG_LEFT:
-            if axis_id == RETRO_DEVICE_ID_ANALOG_X: self._pads[port].lx = v
-            elif axis_id == RETRO_DEVICE_ID_ANALOG_Y: self._pads[port].ly = v
-        elif index == RETRO_DEVICE_INDEX_ANALOG_RIGHT:
-            if axis_id == RETRO_DEVICE_ID_ANALOG_X: self._pads[port].rx = v
-            elif axis_id == RETRO_DEVICE_ID_ANALOG_Y: self._pads[port].ry = v
-        elif index == RETRO_DEVICE_INDEX_ANALOG_BUTTON:
+        if index == VYPER_ANALOG_LEFT:
+            if axis_id == VYPER_AXIS_X: self._pads[port].lx = v
+            elif axis_id == VYPER_AXIS_Y: self._pads[port].ly = v
+        elif index == VYPER_ANALOG_RIGHT:
+            if axis_id == VYPER_AXIS_X: self._pads[port].rx = v
+            elif axis_id == VYPER_AXIS_Y: self._pads[port].ry = v
+        elif index == VYPER_ANALOG_BUTTON:
             u8 = max(0, min(255, v >> 7))
-            if axis_id == RETRO_DEVICE_ID_JOYPAD_L2: self._pads[port].l2 = u8
-            elif axis_id == RETRO_DEVICE_ID_JOYPAD_R2: self._pads[port].r2 = u8
+            if axis_id == VYPER_BTN_L2: self._pads[port].l2 = u8
+            elif axis_id == VYPER_BTN_R2: self._pads[port].r2 = u8
 
     def add_mouse_motion(self, *_a) -> None: pass
     def set_mouse_button(self, *_a) -> None: pass
@@ -297,12 +322,12 @@ class VyperNativeCore:
         return memoryview((ctypes.c_uint8 * sz.value).from_address(ptr.value))
 
     def load_sram(self, p: Path) -> None:
-        v = self.get_memory_view(RETRO_MEMORY_SAVE_RAM)
+        v = self.get_memory_view(VYPER_MEM_SAVE_RAM)
         if v is not None and p.exists():
             d = p.read_bytes(); n = min(len(v), len(d)); v.cast("B")[:n] = d[:n]
 
     def save_sram(self, p: Path) -> None:
-        v = self.get_memory_view(RETRO_MEMORY_SAVE_RAM)
+        v = self.get_memory_view(VYPER_MEM_SAVE_RAM)
         if v is not None: p.write_bytes(bytes(v))
 
     def close(self) -> None:

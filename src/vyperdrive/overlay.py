@@ -2004,6 +2004,12 @@ class VyperOverlay:
             self._render_bottom_status_bar(current_rom_name, fps)
 
         # 2. Floating Hardware Inspector Windows (stay open & live even when top bar closes)
+        if not self._is_debug_core_supported():
+            self.show_debugger_lite = False
+            self.show_cpu_vdp = False
+            self.show_gb_ppu_viewer = False
+            self.show_mem_viewer = False
+            self.show_coop_script = False
         if self.show_debugger_lite:
             self._render_debugger_lite_window()
         if self.show_cpu_vdp:
@@ -2028,6 +2034,31 @@ class VyperOverlay:
         bar_h = (imgui.get_frame_height() + 4.0) if self.visible else 0.0
         self.ui._update_central_viewport_rect(status_bar_h=bar_h)
         self.ui.render()
+
+    def _is_debug_core_supported(self) -> bool:
+        if self.core is None:
+            return False
+        if bool(getattr(self.core, "hw_render_enabled", False)):
+            return False
+        name = " ".join(str(x) for x in (
+            getattr(self.core, "core_name", ""),
+            self.core_name or "",
+            getattr(self.core, "core_path", ""),
+        )).lower()
+        blocked_3d = (
+            "mupen", "parallel", "flycast", "pcsx", "mednafen_psx", "beetle_psx",
+            "ppsspp", "dolphin", "lrps2", "swanstation", "azahar", "citra",
+            "melonds", "desmume", "pcee", "xemu", "xbox", "kronos", "yabause",
+            "beetle_saturn", "play!", "reicast", "n64", "3ds", "ps2", "psp",
+            "dreamcast", "saturn", "gamecube", "wii", "psx", "nds",
+        )
+        if any(k in name for k in blocked_3d):
+            return False
+        supported = (
+            "pyboy", "genesis", "picodrive", "blastem", "smsplus",
+            "snes", "bsnes", "fceumm", "mesen", "nestopia", "quicknes",
+        )
+        return any(k in name for k in supported)
 
     def _render_main_menu_bar(self, current_rom_name: str, fps: float) -> None:
         if imgui.begin_main_menu_bar():
@@ -2720,27 +2751,60 @@ class VyperOverlay:
             # --- Debug Dropdown ---
             if imgui.begin_menu("Debug"):
                 is_gb_menu = self.core is not None and "pyboy" in getattr(self.core, "core_name", "").lower()
-                _, self.show_debugger_lite = imgui.menu_item(
-                    "VyperHost Debugger", "", self.show_debugger_lite, True
+                dbg_ok = self._is_debug_core_supported()
+                gb_ok = dbg_ok and is_gb_menu
+                dis_tip = "Disabled for 3D / unsupported cores."
+
+                clicked, val = imgui.menu_item(
+                    "VyperHost Debugger", "", self.show_debugger_lite if dbg_ok else False, dbg_ok
                 )
-                _, self.show_cpu_vdp = imgui.menu_item(
+                if clicked and dbg_ok:
+                    self.show_debugger_lite = val
+                elif not dbg_ok and imgui.is_item_hovered(imgui.HoveredFlags_.allow_when_disabled):
+                    imgui.set_tooltip(dis_tip)
+
+                clicked, val = imgui.menu_item(
                     "CPU / PPU & Palette Inspector" if is_gb_menu else "CPU / VDP & CRAM Inspector",
                     "",
-                    self.show_cpu_vdp,
-                    True,
+                    self.show_cpu_vdp if dbg_ok else False,
+                    dbg_ok,
                 )
-                _, self.show_mem_viewer = imgui.menu_item(
-                    "Memory Hex Viewer", "", self.show_mem_viewer, True
+                if clicked and dbg_ok:
+                    self.show_cpu_vdp = val
+                elif not dbg_ok and imgui.is_item_hovered(imgui.HoveredFlags_.allow_when_disabled):
+                    imgui.set_tooltip(dis_tip)
+
+                clicked, val = imgui.menu_item(
+                    "Memory Hex Viewer", "", self.show_mem_viewer if dbg_ok else False, dbg_ok
                 )
-                _, self.show_gb_ppu_viewer = imgui.menu_item(
-                    "Game Boy PPU / OAM & Tilemap Viewer", "", self.show_gb_ppu_viewer, True
+                if clicked and dbg_ok:
+                    self.show_mem_viewer = val
+                elif not dbg_ok and imgui.is_item_hovered(imgui.HoveredFlags_.allow_when_disabled):
+                    imgui.set_tooltip(dis_tip)
+
+                clicked, val = imgui.menu_item(
+                    "Game Boy PPU / OAM & Tilemap Viewer",
+                    "",
+                    self.show_gb_ppu_viewer if gb_ok else False,
+                    gb_ok,
                 )
+                if clicked and gb_ok:
+                    self.show_gb_ppu_viewer = val
+                elif not gb_ok and imgui.is_item_hovered(imgui.HoveredFlags_.allow_when_disabled):
+                    imgui.set_tooltip("Requires a PyBoy (Game Boy / GBC) core." if dbg_ok else dis_tip)
+
                 _, self.show_py_console = imgui.menu_item(
-                    "Python Hardware Console", "", self.show_py_console, True
+                    "IPython Environment Console", "", self.show_py_console, True
                 )
-                _, self.show_coop_script = imgui.menu_item(
-                    "Co-Op / Live Script Injector", "", self.show_coop_script, True
+
+                clicked, val = imgui.menu_item(
+                    "Co-Op / Live Script Injector", "", self.show_coop_script if dbg_ok else False, dbg_ok
                 )
+                if clicked and dbg_ok:
+                    self.show_coop_script = val
+                elif not dbg_ok and imgui.is_item_hovered(imgui.HoveredFlags_.allow_when_disabled):
+                    imgui.set_tooltip(dis_tip)
+
                 _, self.show_vxor_window = imgui.menu_item(
                     "Time-Travel Replay (.vxor)", "", self.show_vxor_window, True
                 )
@@ -3217,7 +3281,7 @@ class VyperOverlay:
         return val
 
     def check_debugger_breaks(self) -> bool:
-        if not self.show_debugger_lite:
+        if not self.show_debugger_lite or not self._is_debug_core_supported():
             return False
         pc: int | None = None
         is_gb = self.core is not None and "pyboy" in getattr(self.core, "core_name", "").lower()
@@ -4774,7 +4838,7 @@ class VyperOverlay:
     def _render_python_console_window(self) -> None:
         imgui.set_next_window_size((640.0, 380.0), imgui.Cond_.first_use_ever)
         has_ipy = bool(self._ensure_ipython_shell())
-        win_title = ("IPython Hardware Console###PyHwConsole" if has_ipy else "Python Hardware Console###PyHwConsole")
+        win_title = "IPython Environment Console###PyHwConsole"
         opened, self.show_py_console = imgui.begin(win_title, self.show_py_console)
         if opened:
             if imgui.button("Clear"):
