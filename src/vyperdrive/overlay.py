@@ -2587,8 +2587,12 @@ class VyperOverlay:
 
             # --- Debug Dropdown ---
             if imgui.begin_menu("Debug"):
+                is_gb_menu = self.core is not None and "pyboy" in getattr(self.core, "core_name", "").lower()
                 _, self.show_cpu_vdp = imgui.menu_item(
-                    "CPU / VDP & CRAM Inspector", "", self.show_cpu_vdp, True
+                    "CPU / PPU & Palette Inspector" if is_gb_menu else "CPU / VDP & CRAM Inspector",
+                    "",
+                    self.show_cpu_vdp,
+                    True,
                 )
                 _, self.show_mem_viewer = imgui.menu_item(
                     "Memory Hex Viewer", "", self.show_mem_viewer, True
@@ -2807,8 +2811,14 @@ class VyperOverlay:
             return None
 
     def _render_cpu_vdp_window(self) -> None:
-        imgui.set_next_window_size((540.0, 520.0), imgui.Cond_.first_use_ever)
-        opened, self.show_cpu_vdp = imgui.begin("CPU / VDP & CRAM Inspector", self.show_cpu_vdp)
+        imgui.set_next_window_size((640.0, 520.0), imgui.Cond_.first_use_ever)
+        is_gb_win = self.core is not None and "pyboy" in getattr(self.core, "core_name", "").lower()
+        win_title = (
+            "CPU / PPU & Palette Inspector###CpuVdpInspectorWin"
+            if is_gb_win
+            else "CPU / VDP & CRAM Inspector###CpuVdpInspectorWin"
+        )
+        opened, self.show_cpu_vdp = imgui.begin(win_title, self.show_cpu_vdp)
         if opened:
             is_gb = self.core is not None and "pyboy" in getattr(self.core, "core_name", "").lower()
             if is_gb:
@@ -3075,6 +3085,65 @@ class VyperOverlay:
                     imgui.table_next_column(); imgui.text(r3)
                 imgui.end_table()
 
+        if imgui.collapsing_header("Live Palettes (DMG Registers & CGB CRAM)", imgui.TreeNodeFlags_.default_open):
+            dmg_lut = {
+                "DMG Pea Soup": (0x8BAC0F, 0x779A0D, 0x306230, 0x0F380F),
+                "Game Boy Light (EL)": (0x4EE2C0, 0x36B398, 0x1D6E5E, 0x0B332C),
+                "BGB 0.3": (0xE0F8D0, 0x88C070, 0x346856, 0x081820),
+                "Super Game Boy 1A": (0xF8E8C8, 0xD89048, 0xA82820, 0x301850),
+                "Classic Green": (0x9BBC0F, 0x8BAC0F, 0x306230, 0x0F380F),
+                "Pocket": (0xC4CFA1, 0x8B956D, 0x4D533C, 0x1F1F1F),
+                "High Contrast": (0xF8F8F8, 0xA8A8A8, 0x505050, 0x080808),
+                "Virtual Boy Red": (0xFF1E1E, 0xA80000, 0x520000, 0x0C0000),
+            }.get(self.dynamic_core_options.get("pyboy_dmg_palette", "Default"), (0xFFFFFF, 0xAAAAAA, 0x555555, 0x000000))
+
+            for reg_label, reg_val in (("BGP ", bgp), ("OBP0", obp0), ("OBP1", obp1)):
+                imgui.text(f"{reg_label} (${reg_val:02X}):")
+                imgui.same_line()
+                for c_idx in range(4):
+                    shade = (reg_val >> (c_idx * 2)) & 0x03
+                    rgb24 = dmg_lut[shade]
+                    r8, g8, b8 = (rgb24 >> 16) & 0xFF, (rgb24 >> 8) & 0xFF, rgb24 & 0xFF
+                    imgui.color_button(
+                        f"##gb_dmg_{reg_label}_{c_idx}",
+                        (r8 / 255.0, g8 / 255.0, b8 / 255.0, 1.0),
+                        imgui.ColorEditFlags_.no_tooltip,
+                        (20.0, 20.0),
+                    )
+                    if imgui.is_item_hovered():
+                        imgui.set_tooltip(f"{reg_label}[{c_idx}] -> Shade {shade} (#{rgb24:06X})")
+                    if c_idx < 3:
+                        imgui.same_line(0.0, 4.0)
+
+            full_t = bytes(telem)
+            if len(full_t) >= 352 and any(full_t[224:352]):
+                imgui.separator()
+                for bank_lbl, base_off in (("GBC BG ", 224), ("GBC OBJ", 288)):
+                    for pal_i in range(8):
+                        imgui.text(f"{bank_lbl} {pal_i}:")
+                        imgui.same_line()
+                        for col_i in range(4):
+                            off = base_off + pal_i * 8 + col_i * 2
+                            w15 = full_t[off] | (full_t[off + 1] << 8)
+                            r8 = ((w15 & 0x1F) * 255) // 31
+                            g8 = (((w15 >> 5) & 0x1F) * 255) // 31
+                            b8 = (((w15 >> 10) & 0x1F) * 255) // 31
+                            imgui.color_button(
+                                f"##gbc_{bank_lbl}_{pal_i}_{col_i}",
+                                (r8 / 255.0, g8 / 255.0, b8 / 255.0, 1.0),
+                                imgui.ColorEditFlags_.no_tooltip,
+                                (18.0, 18.0),
+                            )
+                            if imgui.is_item_hovered():
+                                imgui.set_tooltip(
+                                    f"{bank_lbl} Pal {pal_i}, Color {col_i}\n"
+                                    f"RGB555: 0x{w15:04X} | #{r8:02X}{g8:02X}{b8:02X}"
+                                )
+                            if col_i < 3:
+                                imgui.same_line(0.0, 3.0)
+                        if pal_i % 2 == 0:
+                            imgui.same_line(0.0, 14.0)
+
     def _render_gb_ppu_window(self) -> None:
         imgui.set_next_window_size((640.0, 500.0), imgui.Cond_.first_use_ever)
         opened, self.show_gb_ppu_viewer = imgui.begin("Game Boy PPU / OAM & Tilemap Viewer", self.show_gb_ppu_viewer)
@@ -3101,7 +3170,7 @@ class VyperOverlay:
                         imgui.table_setup_column("X", imgui.TableColumnFlags_.width_fixed, 56.0)
                         imgui.table_setup_column("Y", imgui.TableColumnFlags_.width_fixed, 56.0)
                         imgui.table_setup_column("Tile ID", imgui.TableColumnFlags_.width_fixed, 66.0)
-                        imgui.table_setup_column("Pal / Bank", imgui.TableColumnFlags_.width_fixed, 84.0)
+                        imgui.table_setup_column("Pal / Bank", imgui.TableColumnFlags_.width_fixed, 116.0)
                         imgui.table_setup_column("Flags", imgui.TableColumnFlags_.width_stretch)
                         imgui.table_headers_row()
                         oam = t_bytes[64:224]

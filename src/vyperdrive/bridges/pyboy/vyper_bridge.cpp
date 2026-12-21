@@ -66,7 +66,7 @@ static std::vector<uint8_t> g_sys_mem_staging;
 static std::vector<uint8_t> g_sys_mem_shadow;
 static long g_sys_mem_base_addr = 0xC000;
 static std::vector<uint8_t> g_vram_staging;
-static std::array<uint8_t, 224> g_gb_telemetry{};
+static std::array<uint8_t, 352> g_gb_telemetry{};
 static std::vector<uint8_t> g_save_ram_staging;
 static bool g_save_ram_exposed = false;
 
@@ -896,6 +896,21 @@ VYPER_API bool vyper_get_memory(int32_t region, void** out_ptr, size_t* out_size
         if (ReadSliceFromPyBoyMem(0xFE00, 0xFEA0, oam_tmp) && oam_tmp.size() == 160) {
             std::memcpy(g_gb_telemetry.data() + 64, oam_tmp.data(), 160);
         }
+        // Bytes 224..287: GBC BG Palette RAM via $FF68/$FF69, 288..351: GBC OBJ Palette RAM via $FF6A/$FF6B
+        const uint8_t orig_bcps = ReadMemByte(0xFF68);
+        for (uint8_t idx = 0; idx < 64; ++idx) {
+            WriteMemByte(0xFF68, idx);
+            g_gb_telemetry[224 + idx] = ReadMemByte(0xFF69);
+        }
+        WriteMemByte(0xFF68, orig_bcps);
+
+        const uint8_t orig_ocps = ReadMemByte(0xFF6A);
+        for (uint8_t idx = 0; idx < 64; ++idx) {
+            WriteMemByte(0xFF6A, idx);
+            g_gb_telemetry[288 + idx] = ReadMemByte(0xFF6B);
+        }
+        WriteMemByte(0xFF6A, orig_ocps);
+        PyErr_Clear();
         *out_ptr = g_gb_telemetry.data();
         *out_size = g_gb_telemetry.size();
         ok = true;
