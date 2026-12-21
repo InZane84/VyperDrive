@@ -13,6 +13,7 @@ if [ "${REPO_NAME,,}" = "vyperdrive" ] && [ "$REPO_NAME" != "vyperdrive" ] && [ 
 fi
 
 PCSX2_FORK_URL="${PCSX2_FORK_URL:-https://github.com/InZane84/pcsx2.git}"
+DEFAULT_DEPS_CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/vyperdrive/pcsx2_build_deps"
 
 PROXY_CMD=()
 if [ "${TUNNEL:-${_TUNNEL:-false}}" = "true" ] || [ "${TUNNEL:-${_TUNNEL:-0}}" = "1" ]; then
@@ -25,9 +26,11 @@ if [ "${TUNNEL:-${_TUNNEL:-false}}" = "true" ] || [ "${TUNNEL:-${_TUNNEL:-0}}" =
     fi
 fi
 
+# Resolve PCSX2 source directory portably (env override -> $HOME/softdevel -> copley -> sibling dir)
 if [ -z "${PCSX2_DIR:-}" ]; then
-    if [ -d "/home/inzane84/softdevel/pcsx2" ]; then
-        PCSX2_DIR="/home/inzane84/softdevel/pcsx2"
+    if [ -d "$HOME/softdevel/pcsx2" ]; then
+        PCSX2_DIR="$HOME/softdevel/pcsx2"
+
     else
         PCSX2_DIR="$PARENT_DIR/pcsx2"
     fi
@@ -35,21 +38,30 @@ fi
 
 if [ ! -d "$PCSX2_DIR/.git" ]; then
     echo "Cloning PCSX2 fork into $PCSX2_DIR..."
+    mkdir -p "$(dirname "$PCSX2_DIR")"
     "${PROXY_CMD[@]}" git clone --depth 1 "$PCSX2_FORK_URL" "$PCSX2_DIR"
 fi
 
+# Resolve portable persistent dependency cache (override with PCSX2_DEPS_CACHE)
+DEPS_CACHE_ROOT="${PCSX2_DEPS_CACHE:-$DEFAULT_DEPS_CACHE}"
+
 BUILD_DIR="$PCSX2_DIR/build-vyper"
-DEPS_DIR="$PCSX2_DIR/deps"
+DEPS_DIR="$DEPS_CACHE_ROOT/deps"
+DEPS_STAMP="$DEPS_DIR/.built"
 CORES_DIR="$HOME/.local/share/vyperdrive/cores"
 RES_DIR="$HOME/.local/share/vyperdrive/system/pcsx2/resources"
+
+# Keep compiler temp files (.s, .gch) off RAM-backed /tmp
+mkdir -p "$DEPS_CACHE_ROOT/tmp"
+export TMPDIR="$DEPS_CACHE_ROOT/tmp"
 
 if [ -d "$PCSX2_DIR/.git" ]; then
     echo "Updating PCSX2 git submodules..."
     "${PROXY_CMD[@]}" git -C "$PCSX2_DIR" submodule update --init --recursive
 fi
 
-# Build PCSX2 dependencies automatically if deps/ is not present yet
-if [ ! -d "$DEPS_DIR/lib/cmake/plutovg" ]; then
+# Build PCSX2 dependencies only if not already completed
+if [ "${1:-}" = "--rebuild-deps" ] || [ ! -f "$DEPS_STAMP" ] || [ ! -d "$DEPS_DIR/lib/cmake/KDDockWidgets-qt6" ]; then
     DEPS_SCRIPT=""
     for candidate in \
         "$PCSX2_DIR/.github/workflows/scripts/linux/build-dependencies.sh" \
@@ -68,13 +80,18 @@ if [ ! -d "$DEPS_DIR/lib/cmake/plutovg" ]; then
     if [ -n "$DEPS_SCRIPT" ]; then
         echo "Building PCSX2 dependencies into $DEPS_DIR using $DEPS_SCRIPT..."
         mkdir -p "$DEPS_DIR"
-        (
-            cd "$PCSX2_DIR"
+
+                (
+            # Running inside $DEPS_CACHE_ROOT reuses $DEPS_CACHE_ROOT/deps-build automatically
+            cd "$DEPS_CACHE_ROOT"
             "${PROXY_CMD[@]}" bash "$DEPS_SCRIPT" "$DEPS_DIR"
         )
+        touch "$DEPS_STAMP"
     else
         echo "Warning: Could not locate PCSX2 dependency build script; relying on system libraries." >&2
     fi
+else
+    echo "Dependencies already built ($DEPS_STAMP exists); skipping download and rebuild."
 fi
 
 # Ensure symlink and local git exclude exist
