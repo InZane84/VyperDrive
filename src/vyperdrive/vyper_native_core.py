@@ -2,12 +2,18 @@ from __future__ import annotations
 from collections import deque
 import ctypes, os, threading, time, zlib
 from pathlib import Path
+
+# ======================================================================
+# TODO: decouple this module from the below!
+# ======================================================================
 from .libretro_core import (
     RETRO_DEVICE_ID_ANALOG_X, RETRO_DEVICE_ID_ANALOG_Y, RETRO_DEVICE_ID_JOYPAD_L2,
     RETRO_DEVICE_ID_JOYPAD_R2, RETRO_DEVICE_INDEX_ANALOG_BUTTON, RETRO_DEVICE_INDEX_ANALOG_LEFT,
     RETRO_DEVICE_INDEX_ANALOG_RIGHT, RETRO_HW_CONTEXT_OPENGL_CORE, RETRO_MEMORY_SAVE_RAM,
     RETRO_PIXEL_FORMAT_XRGB8888, RetroGameGeometry, RetroSystemAVInfo, RetroSystemTiming,
 )
+# ...will be decoupled tomorrow - 12/21/26 =============================
+# ======================================================================
 
 class VyperSystemInfo(ctypes.Structure):
     _fields_ = [("abi_version", ctypes.c_uint32), ("core_name", ctypes.c_char_p),
