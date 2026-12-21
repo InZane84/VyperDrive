@@ -1,18 +1,19 @@
 # VyperDrive
 
+<p align="center">
+  <img src="images/vypr_theme_red.png", width = "50%">
+</p>
 
 <p align="center">
   <img src="images/vypr_theme1.png", width = "25%">
   <img src="images/vypr_theme2.png", width = "25%">
   <img src="images/vypr_theme3.png", width = "25%">
-  <img src="images/vypr_theme4.png", width = "25%">
-  <img src="images/vypr_shot_mFusion.png", width = "25%">
 </p>
 
 <p align="center">
-  <img src="images/core_options_menu.png" width="32%" alt="Core Options Menu">
-  <img src="images/rom_selection_menu.png" width="32%" alt="ROM Selection Menu">
-  <img src="images/shaders_menu.png" width="32%" alt="Shaders Menu">
+  <img src="images/core_options_menu.png" width="35%" alt="Core Options Menu">
+  <img src="images/rom_selection_menu.png" width="35%" alt="ROM Selection Menu">
+  <img src="images/shaders_menu.png" width="35%" alt="Shaders Menu">
 </p>
 This project is powered by LibRetro and the amazing people who work
 on emulators and their associated LibRetro cores!!!!
