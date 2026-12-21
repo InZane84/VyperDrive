@@ -11,6 +11,8 @@ VYPER_MEM_SAVE_RAM = 0
 VYPER_MEM_RTC = 1
 VYPER_MEM_SYSTEM_RAM = 2
 VYPER_MEM_VIDEO_RAM = 3
+VYPER_BANK_NONE = -2
+VYPER_BANK_BOOTROM = -1
 VYPER_ANALOG_LEFT = 0
 VYPER_ANALOG_RIGHT = 1
 VYPER_ANALOG_BUTTON = 2
@@ -161,6 +163,15 @@ class VyperNativeCore:
         self.lib.vyper_unserialize.restype = ctypes.c_bool
         self.lib.vyper_get_memory.argtypes = [ctypes.c_int32, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_size_t)]
         self.lib.vyper_get_memory.restype = ctypes.c_bool
+        if hasattr(self.lib, "vyper_mem_read"):
+            self.lib.vyper_mem_read.argtypes = [ctypes.c_int32, ctypes.c_uint16, ctypes.POINTER(ctypes.c_uint8)]
+            self.lib.vyper_mem_read.restype = ctypes.c_bool
+        if hasattr(self.lib, "vyper_mem_write"):
+            self.lib.vyper_mem_write.argtypes = [ctypes.c_int32, ctypes.c_uint16, ctypes.c_uint8]
+            self.lib.vyper_mem_write.restype = ctypes.c_bool
+        if hasattr(self.lib, "vyper_mem_read_slice"):
+            self.lib.vyper_mem_read_slice.argtypes = [ctypes.c_int32, ctypes.c_uint16, ctypes.c_uint16, ctypes.c_void_p]
+            self.lib.vyper_mem_read_slice.restype = ctypes.c_bool
         if hasattr(self.lib, "vyper_hook_register"):
             self.lib.vyper_hook_register.argtypes = [ctypes.c_int32, ctypes.c_uint16, CB_VYPER_HOOK, ctypes.c_void_p]
             self.lib.vyper_hook_register.restype = ctypes.c_bool
@@ -354,6 +365,33 @@ class VyperNativeCore:
         if not self.game_loaded or not blob: return False
         raw = zlib.decompress(blob)
         return bool(self.lib.vyper_unserialize(ctypes.create_string_buffer(raw, len(raw)), len(raw)))
+
+    def mem_read(self, addr: int, bank: int | None = None) -> int | None:
+        if not self.game_loaded or not hasattr(self.lib, "vyper_mem_read"):
+            return None
+        b = VYPER_BANK_NONE if bank is None else int(bank)
+        out = ctypes.c_uint8(0)
+        if not self.lib.vyper_mem_read(b, int(addr) & 0xFFFF, ctypes.byref(out)):
+            return None
+        return int(out.value)
+
+    def mem_write(self, addr: int, val: int, bank: int | None = None) -> bool:
+        if not self.game_loaded or not hasattr(self.lib, "vyper_mem_write"):
+            return False
+        b = VYPER_BANK_NONE if bank is None else int(bank)
+        return bool(self.lib.vyper_mem_write(b, int(addr) & 0xFFFF, int(val) & 0xFF))
+
+    def mem_read_slice(self, start_addr: int, length: int, bank: int | None = None) -> bytes | None:
+        if not self.game_loaded or length <= 0 or not hasattr(self.lib, "vyper_mem_read_slice"):
+            return None
+        b = VYPER_BANK_NONE if bank is None else int(bank)
+        n = min(int(length), 0x10000 - (int(start_addr) & 0xFFFF))
+        if n <= 0:
+            return None
+        buf = ctypes.create_string_buffer(n)
+        if not self.lib.vyper_mem_read_slice(b, int(start_addr) & 0xFFFF, n, buf):
+            return None
+        return buf.raw
 
     def get_memory_view(self, region: int) -> memoryview | None:
         ptr, sz = ctypes.c_void_p(), ctypes.c_size_t(0)

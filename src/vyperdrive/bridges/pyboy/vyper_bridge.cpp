@@ -77,6 +77,7 @@ static std::vector<uint8_t> g_state_staging;
 static std::vector<uint8_t> g_sys_mem_staging;
 static std::vector<uint8_t> g_sys_mem_shadow;
 static long g_sys_mem_base_addr = 0xC000;
+static bool g_sys_mem_readonly = false;
 static std::vector<uint8_t> g_vram_staging;
 static std::array<uint8_t, 352> g_gb_telemetry{};
 static std::vector<uint8_t> g_save_ram_staging;
@@ -109,7 +110,7 @@ static const VyperOptionDesc g_options[] = {
     {"pyboy_apu_ch4", "Channel 4 (Noise)", "Audio", "true", "false|true", VYPER_OPT_BOOL, 0, 1, 1},
 
     // Advanced
-    {"pyboy_mem_region", "Memory Viewer Bus Region", "Advanced", "WRAM (8 KB)", "WRAM (8 KB)|VRAM (8 KB)|OAM Sprites (160 B)|Cartridge SRAM", VYPER_OPT_ENUM, 0, 0, 1},
+    {"pyboy_mem_region", "Memory Viewer Bus Region", "Advanced", "WRAM (8 KB)", "WRAM (8 KB)|VRAM (8 KB)|OAM Sprites (160 B)|Cartridge SRAM|ROM Bank 0 (16 KB)|I/O & HRAM ($FF00)|Full Bus (64 KB)", VYPER_OPT_ENUM, 0, 0, 1},
     {"pyboy_cgb_speed", "CGB CPU Speed Lock", "Advanced", "Auto", "Auto|Force 1x (4.19 MHz)|Force 2x (8.38 MHz)", VYPER_OPT_ENUM, 0, 0, 1},
     {"pyboy_randomize", "Randomize Power-On RAM", "Advanced", "false", "false|true", VYPER_OPT_BOOL, 0, 1, 1},
     {"pyboy_serial_irq", "Interrupt-Based Serial Link", "Advanced", "false", "false|true", VYPER_OPT_BOOL, 0, 1, 1},
@@ -342,7 +343,7 @@ static std::string ResolveRomPathMaybeZip(const char* raw_path) {
 }
 
 static void FlushSysMemToPyBoy() {
-    if (!g_pyboy_inst || g_sys_mem_staging.empty() || g_sys_mem_staging.size() != g_sys_mem_shadow.size()) return;
+    if (!g_pyboy_inst || g_sys_mem_readonly || g_sys_mem_staging.empty() || g_sys_mem_staging.size() != g_sys_mem_shadow.size()) return;
     if (std::memcmp(g_sys_mem_staging.data(), g_sys_mem_shadow.data(), g_sys_mem_staging.size()) == 0) return;
 
     PyObject* mem = PyObject_GetAttrString(g_pyboy_inst, "memory");
@@ -655,10 +656,8 @@ VYPER_API bool vyper_load_game(const char* path, VyperAVInfo* out_av) {
             while (i < g_gameshark_codes.size()) {
                 size_t j = g_gameshark_codes.find_first_of("|;,", i);
                 std::string code = g_gameshark_codes.substr(i, j == std::string::npos ? j : j - i);
-                auto a = code.find_first_not_of(" 	
-");
-                auto b = code.find_last_not_of(" 	
-");
+                auto a = code.find_first_not_of(" \t\r\n");
+                auto b = code.find_last_not_of(" \t\r\n");
                 if (a != std::string::npos) {
                     PyObject* cs = PyUnicode_FromString(code.substr(a, b - a + 1).c_str());
                     if (cs) { PyList_Append(lst, cs); Py_DECREF(cs); }
@@ -964,6 +963,15 @@ static bool ReadBankSliceFromPyBoyMem(int bank, long start_addr, long end_addr, 
     return ok;
 }
 
+static bool IsCgbMode() {
+    if (!g_pyboy_inst) return false;
+    if (g_cgb_mode == "false") return false;
+    if (g_cgb_mode == "true") return true;
+    const uint8_t cgb_flag = ReadMemByte(0x0143);
+    const uint8_t key1 = ReadMemByte(0xFF4D);
+    return ((cgb_flag & 0x80u) != 0) && (key1 != 0xFFu);
+}
+
 static bool ReadCartridgeSaveRam(std::vector<uint8_t>& out_buf) {
     bool ok = ReadSliceFromPyBoyMem(0xA000, 0xC000, out_buf);
     PyErr_Clear();
@@ -993,9 +1001,10 @@ VYPER_API bool vyper_get_memory(int32_t region, void** out_ptr, size_t* out_size
             ok = true;
         }
     } else if (region == VYPER_MEM_VIDEO_RAM) {
+        const bool is_cgb = IsCgbMode();
         std::vector<uint8_t> bank0, bank1;
         bool ok0 = ReadBankSliceFromPyBoyMem(0, 0x8000, 0xA000, bank0);
-        bool ok1 = ok0 && ReadBankSliceFromPyBoyMem(1, 0x8000, 0xA000, bank1);
+        bool ok1 = is_cgb && ok0 && ReadBankSliceFromPyBoyMem(1, 0x8000, 0xA000, bank1);
         if (!ok0) {
             PyObject* mem = PyObject_GetAttrString(g_pyboy_inst, "memory");
             if (mem) {
@@ -1006,7 +1015,7 @@ VYPER_API bool vyper_get_memory(int32_t region, void** out_ptr, size_t* out_size
                 PyObject_SetItem(mem, vbk_key, zero_obj);
                 ok0 = ReadSliceFromPyBoyMem(0x8000, 0xA000, bank0);
                 PyObject_SetItem(mem, vbk_key, one_obj);
-                ok1 = ReadSliceFromPyBoyMem(0x8000, 0xA000, bank1);
+                ok1 = is_cgb && ReadSliceFromPyBoyMem(0x8000, 0xA000, bank1);
                 if (orig_vbk) {
                     PyObject_SetItem(mem, vbk_key, orig_vbk);
                     Py_DECREF(orig_vbk);
@@ -1060,20 +1069,24 @@ VYPER_API bool vyper_get_memory(int32_t region, void** out_ptr, size_t* out_size
         if (ReadSliceFromPyBoyMem(0xFE00, 0xFEA0, oam_tmp) && oam_tmp.size() == 160) {
             std::memcpy(g_gb_telemetry.data() + 64, oam_tmp.data(), 160);
         }
-        // Bytes 224..287: GBC BG Palette RAM via $FF68/$FF69, 288..351: GBC OBJ Palette RAM via $FF6A/$FF6B
-        const uint8_t orig_bcps = ReadMemByte(0xFF68);
-        for (uint8_t idx = 0; idx < 64; ++idx) {
-            WriteMemByte(0xFF68, idx);
-            g_gb_telemetry[224 + idx] = ReadMemByte(0xFF69);
-        }
-        WriteMemByte(0xFF68, orig_bcps);
+        const bool is_cgb = IsCgbMode();
+        g_gb_telemetry[32] = is_cgb ? 1 : 0;
+        if (is_cgb) {
+            // Bytes 224..287: GBC BG Palette RAM ($FF68/$FF69), 288..351: GBC OBJ ($FF6A/$FF6B)
+            const uint8_t orig_bcps = ReadMemByte(0xFF68);
+            for (uint8_t idx = 0; idx < 64; ++idx) {
+                WriteMemByte(0xFF68, idx);
+                g_gb_telemetry[224 + idx] = ReadMemByte(0xFF69);
+            }
+            WriteMemByte(0xFF68, orig_bcps);
 
-        const uint8_t orig_ocps = ReadMemByte(0xFF6A);
-        for (uint8_t idx = 0; idx < 64; ++idx) {
-            WriteMemByte(0xFF6A, idx);
-            g_gb_telemetry[288 + idx] = ReadMemByte(0xFF6B);
+            const uint8_t orig_ocps = ReadMemByte(0xFF6A);
+            for (uint8_t idx = 0; idx < 64; ++idx) {
+                WriteMemByte(0xFF6A, idx);
+                g_gb_telemetry[288 + idx] = ReadMemByte(0xFF6B);
+            }
+            WriteMemByte(0xFF6A, orig_ocps);
         }
-        WriteMemByte(0xFF6A, orig_ocps);
         PyErr_Clear();
         *out_ptr = g_gb_telemetry.data();
         *out_size = g_gb_telemetry.size();
@@ -1081,15 +1094,31 @@ VYPER_API bool vyper_get_memory(int32_t region, void** out_ptr, size_t* out_size
     } else if (region == VYPER_MEM_SYSTEM_RAM) {
         if (g_mem_region_mode == "Cartridge SRAM") {
             g_sys_mem_base_addr = 0xA000;
+            g_sys_mem_readonly = false;
             ok = ReadCartridgeSaveRam(g_sys_mem_staging);
         } else if (g_mem_region_mode == "VRAM (8 KB)") {
             g_sys_mem_base_addr = 0x8000;
+            g_sys_mem_readonly = false;
             ok = ReadSliceFromPyBoyMem(0x8000, 0xA000, g_sys_mem_staging);
         } else if (g_mem_region_mode == "OAM Sprites (160 B)") {
             g_sys_mem_base_addr = 0xFE00;
+            g_sys_mem_readonly = false;
             ok = ReadSliceFromPyBoyMem(0xFE00, 0xFEA0, g_sys_mem_staging);
+        } else if (g_mem_region_mode == "ROM Bank 0 (16 KB)") {
+            g_sys_mem_base_addr = 0x0000;
+            g_sys_mem_readonly = true;
+            ok = ReadBankSliceFromPyBoyMem(0, 0x0000, 0x4000, g_sys_mem_staging);
+        } else if (g_mem_region_mode == "I/O & HRAM ($FF00)") {
+            g_sys_mem_base_addr = 0xFF00;
+            g_sys_mem_readonly = false;
+            ok = ReadSliceFromPyBoyMem(0xFF00, 0x10000, g_sys_mem_staging);
+        } else if (g_mem_region_mode == "Full Bus (64 KB)") {
+            g_sys_mem_base_addr = 0x0000;
+            g_sys_mem_readonly = true;
+            ok = ReadSliceFromPyBoyMem(0x0000, 0x10000, g_sys_mem_staging);
         } else {
             g_sys_mem_base_addr = 0xC000;
+            g_sys_mem_readonly = false;
             ok = ReadSliceFromPyBoyMem(0xC000, 0xE000, g_sys_mem_staging);
         }
         if (ok && !g_sys_mem_staging.empty()) {
@@ -1168,6 +1197,80 @@ VYPER_API const char* vyper_get_cartridge_title(void) {
     PyErr_Clear();
     PyGILState_Release(gstate);
     return g_cart_title.c_str();
+}
+
+VYPER_API bool vyper_mem_read(int32_t bank, uint16_t addr, uint8_t* out_val) {
+    if (!g_pyboy_inst || !out_val) return false;
+    PyGILState_STATE gstate = PyGILState_Ensure();
+    PyObject* mem = PyObject_GetAttrString(g_pyboy_inst, "memory");
+    bool ok = false;
+    if (mem) {
+        PyObject* a_obj = PyLong_FromUnsignedLong(addr);
+        PyObject* key = nullptr;
+        if (bank >= -1) {
+            PyObject* b_obj = PyLong_FromLong(bank);
+            key = (b_obj && a_obj) ? PyTuple_Pack(2, b_obj, a_obj) : nullptr;
+            Py_XDECREF(b_obj);
+            Py_XDECREF(a_obj);
+        } else {
+            key = a_obj;
+        }
+        PyObject* item = key ? PyObject_GetItem(mem, key) : nullptr;
+        Py_XDECREF(key);
+        if (item) {
+            *out_val = static_cast<uint8_t>(PyLong_AsUnsignedLong(item) & 0xFFu);
+            Py_DECREF(item);
+            ok = true;
+        }
+        PyErr_Clear();
+        Py_DECREF(mem);
+    }
+    PyGILState_Release(gstate);
+    return ok;
+}
+
+VYPER_API bool vyper_mem_write(int32_t bank, uint16_t addr, uint8_t val) {
+    if (!g_pyboy_inst) return false;
+    PyGILState_STATE gstate = PyGILState_Ensure();
+    PyObject* mem = PyObject_GetAttrString(g_pyboy_inst, "memory");
+    bool ok = false;
+    if (mem) {
+        PyObject* a_obj = PyLong_FromUnsignedLong(addr);
+        PyObject* key = nullptr;
+        if (bank >= -1) {
+            PyObject* b_obj = PyLong_FromLong(bank);
+            key = (b_obj && a_obj) ? PyTuple_Pack(2, b_obj, a_obj) : nullptr;
+            Py_XDECREF(b_obj);
+            Py_XDECREF(a_obj);
+        } else {
+            key = a_obj;
+        }
+        PyObject* v_obj = PyLong_FromUnsignedLong(val);
+        if (key && v_obj) ok = (PyObject_SetItem(mem, key, v_obj) == 0);
+        Py_XDECREF(key);
+        Py_XDECREF(v_obj);
+        PyErr_Clear();
+        Py_DECREF(mem);
+    }
+    PyGILState_Release(gstate);
+    return ok;
+}
+
+VYPER_API bool vyper_mem_read_slice(int32_t bank, uint16_t start_addr, uint16_t length, uint8_t* out_buf) {
+    if (!g_pyboy_inst || !out_buf || length == 0) return false;
+    const long end_addr = std::min<long>(0x10000, static_cast<long>(start_addr) + static_cast<long>(length));
+    if (end_addr <= start_addr) return false;
+    PyGILState_STATE gstate = PyGILState_Ensure();
+    std::vector<uint8_t> tmp;
+    const bool ok = (bank >= -1)
+        ? ReadBankSliceFromPyBoyMem(bank, start_addr, end_addr, tmp)
+        : ReadSliceFromPyBoyMem(start_addr, end_addr, tmp);
+    if (ok && !tmp.empty()) {
+        std::memcpy(out_buf, tmp.data(), std::min<size_t>(tmp.size(), length));
+    }
+    PyErr_Clear();
+    PyGILState_Release(gstate);
+    return ok && !tmp.empty();
 }
 
 }  // extern "C"

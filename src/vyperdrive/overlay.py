@@ -3888,7 +3888,7 @@ class VyperOverlay:
                 imgui.text(f"LCDC: ${lcdc:02X}  STAT: ${stat:02X}")
                 imgui.text(f"Scroll: ({scx}, {scy})")
                 imgui.text(f"IE: ${raw[29]:02X}   IF: ${raw[28]:02X}")
-                imgui.text(f"Speed: {'2x CGB' if raw[30] & 0x80 else '1x Normal'}")
+                imgui.text(f"Speed: {'1x DMG' if raw[30] == 0xFF else ('2x CGB' if raw[30] & 0x80 else '1x Normal')}")
                 imgui.separator()
                 imgui.text_colored(self._theme_accent(), "Call Stack (SP)")
                 for s_off in range(0, 12, 2):
@@ -4304,6 +4304,17 @@ class VyperOverlay:
                     raw = bytes(telem[64:224])
                     return addr, raw[:length].ljust(length, b"\x00")
                 return addr, b"\x00" * length
+            if region in (4, 5, 6) and self.core is not None and hasattr(self.core, "mem_read_slice"):
+                if region == 4:
+                    addr = min(0x4000 - length, max(0, base & 0x3FFF))
+                    raw = self.core.mem_read_slice(addr, length, bank=0)
+                elif region == 5:
+                    addr = 0xFF00
+                    raw = self.core.mem_read_slice(0xFF00, length, bank=None)
+                else:
+                    addr = min(0x10000 - length, max(0, base & 0xFFFF))
+                    raw = self.core.mem_read_slice(addr, length, bank=None)
+                return addr, (raw if raw is not None else b"").ljust(length, b"\x00")
             addr = base if 0xA000 <= base <= 0xBFFF else (0xA000 | (base & 0x1FFF))
             if sram is not None:
                 b = bytes(sram)
@@ -4358,6 +4369,16 @@ class VyperOverlay:
                 addr = min(max(0, len(b) - length), addr)
                 return addr, b[addr : addr + length].ljust(length, b"\x00")
         return addr, b"\x00" * length
+
+    def _gb_is_cgb(self, t_bytes: bytes) -> bool:
+        if len(t_bytes) >= 33 and t_bytes[32] == 1:
+            return True
+        if len(t_bytes) >= 31 and t_bytes[30] == 0xFF:
+            return False
+        if len(t_bytes) >= 352:
+            bg, obj = t_bytes[224:288], t_bytes[288:352]
+            return (any(bg) and not all(b == 0xFF for b in bg)) or (any(obj) and not all(b == 0xFF for b in obj))
+        return False
 
     def _gb_dmg_lut(self) -> tuple[int, int, int, int]:
         return {
@@ -4414,7 +4435,7 @@ class VyperOverlay:
                     (f"LCDC: {lcdc:02X}", f"STAT: {stat:02X}", f"LY: {ly:02X} ({ly})", f"LYC: {lyc:02X}"),
                     (f"SCX: {scx:02X} ({scx})", f"SCY: {scy:02X} ({scy})", f"WX: {wx:02X} ({wx})", f"WY: {wy:02X} ({wy})"),
                     (f"BGP: {bgp:02X}", f"OBP0: {obp0:02X}", f"OBP1: {obp1:02X}", f"DMA: {dma:02X}"),
-                    (f"KEY1: {key1:02X} ({'2x' if key1 & 0x80 else '1x'})", f"NR51: {nr51:02X}", f"BG: {'ON' if lcdc & 1 else 'OFF'}", f"OBJ: {'ON' if lcdc & 2 else 'OFF'}"),
+                    (f"KEY1: {key1:02X} ({'DMG' if key1 == 0xFF else ('2x' if key1 & 0x80 else '1x')})", f"NR51: {nr51:02X}", f"BG: {'ON' if lcdc & 1 else 'OFF'}", f"OBJ: {'ON' if lcdc & 2 else 'OFF'}"),
                 ]
                 for r0, r1, r2, r3 in ppu_rows:
                     imgui.table_next_row()
@@ -4455,7 +4476,7 @@ class VyperOverlay:
                         imgui.same_line(0.0, 4.0)
 
             full_t = bytes(telem)
-            if len(full_t) >= 352 and any(full_t[224:352]):
+            if self._gb_is_cgb(full_t) and len(full_t) >= 352 and any(full_t[224:352]):
                 imgui.separator()
                 for bank_lbl, base_off in (("GBC BG ", 224), ("GBC OBJ", 288)):
                     for pal_i in range(8):
@@ -4508,14 +4529,14 @@ class VyperOverlay:
                     bits = np.arange(7, -1, -1, dtype=np.uint8)
                     v_spr0 = np.frombuffer(v_bytes[:0x1000], dtype=np.uint8).reshape(256, 8, 2)
                     spr_b0 = (((v_spr0[:, :, 0:1] >> bits) & 1) | (((v_spr0[:, :, 1:2] >> bits) & 1) << 1))
-                    has_vram_b1 = len(v_bytes) >= 0x4000
+                    has_vram_b1 = self._gb_is_cgb(t_bytes) and len(v_bytes) >= 0x4000
                     if has_vram_b1:
                         v_spr1 = np.frombuffer(v_bytes[0x2000:0x3000], dtype=np.uint8).reshape(256, 8, 2)
                         spr_b1 = (((v_spr1[:, :, 0:1] >> bits) & 1) | (((v_spr1[:, :, 1:2] >> bits) & 1) << 1))
                     else:
                         spr_b1 = spr_b0
 
-                    has_cgb_obj = len(t_bytes) >= 352 and any(t_bytes[288:352])
+                    has_cgb_obj = self._gb_is_cgb(t_bytes) and len(t_bytes) >= 352 and any(t_bytes[288:352])
                     cgb_obj_rgba = np.zeros((8, 4, 4), dtype=np.uint8)
                     if has_cgb_obj and len(t_bytes) >= 352:
                         for pi in range(8):
@@ -4659,8 +4680,8 @@ class VyperOverlay:
                         rgb24 = dmg_lut[(bgp >> (ci * 2)) & 0x03]
                         dmg_rgba[ci] = [(rgb24 >> 16) & 0xFF, (rgb24 >> 8) & 0xFF, rgb24 & 0xFF, 255]
 
-                    has_cgb_pal = len(t_bytes) >= 288 and any(t_bytes[224:288])
-                    has_vram_b1 = len(v_bytes) >= 0x4000
+                    has_cgb_pal = self._gb_is_cgb(t_bytes) and len(t_bytes) >= 288 and any(t_bytes[224:288])
+                    has_vram_b1 = self._gb_is_cgb(t_bytes) and len(v_bytes) >= 0x4000
                     cgb_rgba = np.zeros((8, 4, 4), dtype=np.uint8)
                     if has_cgb_pal:
                         for pi in range(8):
@@ -4755,7 +4776,7 @@ class VyperOverlay:
                     for ci in range(4):
                         rgb24 = dmg_lut[(bgp >> (ci * 2)) & 0x03]
                         pal_a[ci] = [(rgb24 >> 16) & 0xFF, (rgb24 >> 8) & 0xFF, rgb24 & 0xFF, 255]
-                    has_vram_b1 = len(v_bytes) >= 0x4000
+                    has_vram_b1 = self._gb_is_cgb(t_bytes) and len(v_bytes) >= 0x4000
                     bank_sel = getattr(self, "_gb_tileset_bank", 0)
                     if has_vram_b1:
                         _, self._gb_tileset_bank = imgui.combo("VRAM Bank", bank_sel, ["Bank 0 (384 tiles)", "Bank 1 (384 tiles)"])
@@ -4792,15 +4813,16 @@ class VyperOverlay:
         if opened:
             is_gb = self.core is not None and "pyboy" in getattr(self.core, "core_name", "").lower()
             regions = (
-                ["GB Work RAM ($C000)", "GB VRAM ($8000)", "GB OAM ($FE00)", "Cart SRAM ($A000)"]
+                ["GB Work RAM ($C000)", "GB VRAM ($8000)", "GB OAM ($FE00)", "Cart SRAM ($A000)", "GB ROM Bank 0 ($0000)", "GB I/O & HRAM ($FF00)", "GB Full Bus ($0000-$FFFF)"]
                 if is_gb
                 else ["68K Work RAM ($FF0000)", "VDP VRAM (64 KB)", "Z80 RAM (8 KB)", "Cart SRAM"]
             )
             imgui.set_next_item_width(210.0)
+            self._mem_region = min(self._mem_region, len(regions) - 1)
             changed, new_reg = imgui.combo("##MemRegion", self._mem_region, regions)
             if changed:
                 self._mem_region = new_reg
-                default_bases = [0xC000, 0x8000, 0xFE00, 0xA000] if is_gb else [0xFF0000, 0x0000, 0x0000, 0x0000]
+                default_bases = [0xC000, 0x8000, 0xFE00, 0xA000, 0x0000, 0xFF00, 0x0000] if is_gb else [0xFF0000, 0x0000, 0x0000, 0x0000]
                 self._mem_base_addr = default_bases[new_reg]
                 self._mem_addr_input = f"{self._mem_base_addr:06X}"
 
