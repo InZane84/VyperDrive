@@ -19,6 +19,8 @@
 
 static VyperHostCallbacks g_cbs{};
 static VyperInitConfig g_cfg{};
+static std::string g_system_dir;
+static std::string g_save_dir;
 
 static bool g_py_owned = false;
 static PyObject* g_pyboy_cls = nullptr;
@@ -168,6 +170,8 @@ static void LogPyError(const char* prefix) {
     PyErr_Print();
     if (g_cbs.on_log) g_cbs.on_log(3, prefix, g_cbs.user_data);
 }
+
+static bool IsCgbMode();
 
 static PyObject* MakeQuadTuple(uint32_t c0, uint32_t c1, uint32_t c2, uint32_t c3) {
     return Py_BuildValue("(IIII)", c0, c1, c2, c3);
@@ -405,14 +409,15 @@ static void SyncFrameAndAudio(bool render_video) {
                         g_video_staging.resize(px_count);
                         const auto* rgba = reinterpret_cast<const uint8_t*>(ptr);
                         uint32_t dmg_lut[4]{};
-                        const bool apply_dmg = GetDmgPaletteColors(g_dmg_palette, dmg_lut);
+                        const bool apply_dmg = !IsCgbMode() && GetDmgPaletteColors(g_dmg_palette, dmg_lut);
                         for (size_t i = 0; i < px_count; ++i) {
                             const uint32_t r = rgba[i * 4 + 0];
                             const uint32_t g = rgba[i * 4 + 1];
                             const uint32_t b = rgba[i * 4 + 2];
-                            if (apply_dmg && r == g && g == b) {
-                                // Map 4 DMG grayscale shades (255, 170, 85, 0) live
-                                const size_t shade = (r >= 212) ? 0 : (r >= 128) ? 1 : (r >= 42) ? 2 : 3;
+                            if (apply_dmg) {
+                                // Map 4 DMG shades live; fall back to luma for CGB-compat colorized DMG games
+                                const uint32_t v = (r == g && g == b) ? r : ((77u * r + 150u * g + 29u * b) >> 8);
+                                const size_t shade = (v >= 212) ? 0 : (v >= 128) ? 1 : (v >= 42) ? 2 : 3;
                                 g_video_staging[i] = 0xFF000000u | dmg_lut[shade];
                             } else if (g_cgb_color_correct) {
                                 g_video_staging[i] = CorrectCgbPixel(r, g, b);
@@ -538,7 +543,13 @@ VYPER_API const VyperOptionDesc* vyper_get_options(size_t* out_count) {
 
 VYPER_API bool vyper_init(const VyperHostCallbacks* cbs, const VyperInitConfig* cfg) {
     if (cbs) g_cbs = *cbs;
-    if (cfg) g_cfg = *cfg;
+    if (cfg) {
+        g_cfg = *cfg;
+        g_system_dir = cfg->system_dir ? cfg->system_dir : "";
+        g_save_dir = cfg->save_dir ? cfg->save_dir : "";
+        g_cfg.system_dir = g_system_dir.empty() ? nullptr : g_system_dir.c_str();
+        g_cfg.save_dir = g_save_dir.empty() ? nullptr : g_save_dir.c_str();
+    }
 
     if (!Py_IsInitialized()) {
         Py_InitializeEx(0);
@@ -621,7 +632,7 @@ VYPER_API bool vyper_load_game(const char* path, VyperAVInfo* out_av) {
     if (g_cgb_mode == "true") PyDict_SetItemString(kwargs, "cgb", Py_True);
     else if (g_cgb_mode == "false") PyDict_SetItemString(kwargs, "cgb", Py_False);
 
-    if (PyObject* dmg_pal = BuildDmgPaletteObj(g_dmg_palette)) {
+    if (PyObject* dmg_pal = BuildDmgPaletteObj("Grayscale")) {
         PyDict_SetItemString(kwargs, "color_palette", dmg_pal);
         Py_DECREF(dmg_pal);
     }

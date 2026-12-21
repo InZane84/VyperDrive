@@ -136,8 +136,10 @@ class VyperNativeCore:
         self._cb_a = CB_VYPER_AUDIO(self._on_audio)
         self._cb_l = CB_VYPER_LOG(self._on_log)
         cbs = VyperHostCallbacks(self._cb_v, self._cb_a, self._cb_l, None)
-        cfg = VyperInitConfig(self.system_dir.encode(), self.save_dir.encode(), 1, 48000, None, None)
-        if not self.lib.vyper_init(ctypes.byref(cbs), ctypes.byref(cfg)):
+        self._sys_dir_bytes = self.system_dir.encode()
+        self._save_dir_bytes = self.save_dir.encode()
+        self._init_cfg = VyperInitConfig(self._sys_dir_bytes, self._save_dir_bytes, 1, 48000, None, None)
+        if not self.lib.vyper_init(ctypes.byref(cbs), ctypes.byref(self._init_cfg)):
             raise RuntimeError(f"{self.core_name}: vyper_init failed")
         self._initialized = True
 

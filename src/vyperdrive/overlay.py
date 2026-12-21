@@ -2139,9 +2139,9 @@ class VyperOverlay:
                         ):
                             for d in self.core_sub_dirs:
                                 clicked, _ = imgui.selectable(
-                                    f"[DIR] {d.name}/",
+                                    "[DIR] " + d.name.encode("utf-8", "replace").decode("utf-8") + "/",
                                     False,
-                                    imgui.SelectableFlags_.no_auto_close_popups,
+                                    imgui.SelectableFlags_.no_auto_close_popups.value,
                                 )
                                 if clicked:
                                     self.core_dir = d
@@ -2149,7 +2149,7 @@ class VyperOverlay:
                                     break
                             for c_path in self.core_files:
                                 is_active = self.core_name.lower() in c_path.stem.lower()
-                                clicked, _ = imgui.selectable(c_path.name, is_active)
+                                clicked, _ = imgui.selectable(c_path.name.encode("utf-8", "replace").decode("utf-8"), is_active)
                                 if clicked and self.on_load_core is not None:
                                     self.on_load_core(c_path)
                         imgui.end_child()
@@ -2250,9 +2250,9 @@ class VyperOverlay:
                     ):
                         for d in self.sub_dirs:
                             clicked, _ = imgui.selectable(
-                                f"[DIR] {d.name}/",
+                                "[DIR] " + d.name.encode("utf-8", "replace").decode("utf-8") + "/",
                                 False,
-                                imgui.SelectableFlags_.no_auto_close_popups,
+                                imgui.SelectableFlags_.no_auto_close_popups.value,
                             )
                             if clicked:
                                 self.rom_dir = d
@@ -2263,10 +2263,10 @@ class VyperOverlay:
                                 self._hovered_rom is None and rom_path.name == current_rom_name
                             )
                             clicked, _ = imgui.selectable(
-                                rom_path.name,
+                                rom_path.name.encode("utf-8", "replace").decode("utf-8"),
                                 is_selected,
-                                imgui.SelectableFlags_.allow_double_click
-                                | imgui.SelectableFlags_.no_auto_close_popups,
+                                imgui.SelectableFlags_.allow_double_click.value
+                                | imgui.SelectableFlags_.no_auto_close_popups.value,
                             )
                             if clicked:
                                 self._hovered_rom = rom_path
@@ -2528,7 +2528,7 @@ class VyperOverlay:
                     clicked_none, _ = imgui.selectable(
                         "None (Disable Shader)",
                         self.video.shader_path is None,
-                        imgui.SelectableFlags_.no_auto_close_popups,
+                        imgui.SelectableFlags_.no_auto_close_popups.value,
                     )
                     if clicked_none:
                         self.video.shader_path = None
@@ -2548,9 +2548,9 @@ class VyperOverlay:
                         ):
                             for d in self.shader_sub_dirs:
                                 clicked, _ = imgui.selectable(
-                                    f"[DIR] {d.name}/",
+                                    "[DIR] " + d.name.encode("utf-8", "replace").decode("utf-8") + "/",
                                     False,
-                                    imgui.SelectableFlags_.no_auto_close_popups,
+                                    imgui.SelectableFlags_.no_auto_close_popups.value,
                                 )
                                 if clicked:
                                     self.video.shader_dir = d
@@ -2560,9 +2560,9 @@ class VyperOverlay:
                             for s_path in self.shader_files:
                                 is_active = self.video.shader_path == s_path
                                 clicked, _ = imgui.selectable(
-                                    s_path.name,
+                                    s_path.name.encode("utf-8", "replace").decode("utf-8"),
                                     is_active,
-                                    imgui.SelectableFlags_.no_auto_close_popups,
+                                    imgui.SelectableFlags_.no_auto_close_popups.value,
                                 )
                                 if clicked:
                                     self.video.shader_path = s_path
@@ -2870,7 +2870,7 @@ class VyperOverlay:
                         clicked, _ = imgui.selectable(
                             png.name,
                             self.theme.button_sprite_path == png,
-                            imgui.SelectableFlags_.no_auto_close_popups,
+                            imgui.SelectableFlags_.no_auto_close_popups.value,
                         )
                         if clicked:
                             self.theme.button_sprite_path = png
@@ -3151,7 +3151,7 @@ class VyperOverlay:
                     "obp0": raw[24], "obp1": raw[25],
                     "wy": raw[26], "wx": raw[27],
                     "if": raw[28], "ie": raw[29],
-                    "cgb_2x": bool(raw[30] & 0x80),
+                    "cgb_2x": bool(self._gb_is_cgb(bytes(telem)) and (raw[30] & 0x80)),
                 }
             return {}
 
@@ -3183,6 +3183,21 @@ class VyperOverlay:
             lo = self._dbg_read_byte(addr)
             hi = self._dbg_read_byte((addr + 1) & 0xFFFF)
             return lo | (hi << 8)
+
+        def _mem_read(addr: int, bank: int | None = None) -> int | None:
+            fn = getattr(self.core, "mem_read", None)
+            if fn is not None and getattr(self.core, "game_loaded", False):
+                return fn(int(addr) & 0xFFFF, bank)
+            return None
+
+        def _mem_write(addr: int, val: int, bank: int | None = None) -> bool:
+            fn = getattr(self.core, "mem_write", None)
+            if fn is not None and getattr(self.core, "game_loaded", False):
+                return bool(fn(int(addr) & 0xFFFF, int(val) & 0xFF, bank))
+            return False
+
+        def _gb_write(addr: int, val: int, bank: int | None = None) -> bool:
+            return _mem_write(addr, val, bank)
 
         def _pause(msg: str = "Script Break") -> None:
             self.paused = True
@@ -3230,6 +3245,9 @@ class VyperOverlay:
             "oam": _oam,
             "gb_read": _gb_read,
             "gb_read16": _gb_read16,
+            "gb_write": _gb_write,
+            "mem_read": _mem_read,
+            "mem_write": _mem_write,
             "pause": _pause,
             "resume": _resume,
             "step_dbg": _step_dbg,
@@ -3243,6 +3261,11 @@ class VyperOverlay:
         is_gb = self.core is not None and "pyboy" in getattr(self.core, "core_name", "").lower()
         if is_gb:
             a = addr & 0xFFFF
+            fn = getattr(self.core, "mem_read", None)
+            if fn is not None and getattr(self.core, "game_loaded", False):
+                val = fn(a)
+                if val is not None:
+                    return int(val) & 0xFF
             if a < 0x8000 and self._dbg_rom_bytes and a < len(self._dbg_rom_bytes):
                 return self._dbg_rom_bytes[a]
             wram_mv = self.hw.get("wram")
@@ -4657,7 +4680,10 @@ class VyperOverlay:
                     _, self._gb_tm_show_vp = imgui.checkbox("Viewport Box", show_vp)
                     imgui.same_line()
                     use_cgb = getattr(self, "_gb_tm_use_cgb", True)
+                    is_cgb_tm = self._gb_is_cgb(t_bytes)
+                    imgui.begin_disabled(not is_cgb_tm)
                     _, self._gb_tm_use_cgb = imgui.checkbox("GBC Colors", use_cgb)
+                    imgui.end_disabled()
 
                     bg_map = 1 if (lcdc & 0x08) else 0
                     win_map = 1 if (lcdc & 0x40) else 0
@@ -4948,7 +4974,7 @@ class VyperOverlay:
             if imgui.button("Clear"):
                 self._py_history.clear()
             imgui.same_line()
-            imgui.text_disabled("Vars: regs(), ppu(), oam(i), gb_read(), wram, cpu, bus, peek8/16, poke8/16")
+            imgui.text_disabled("Vars: regs(), ppu(), oam(i), gb_read/write(), mem_read/write(), wram, peek8/16, poke8/16")
             imgui.separator()
 
             footer_h = imgui.get_frame_height_with_spacing() + 6.0
