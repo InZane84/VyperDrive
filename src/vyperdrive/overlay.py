@@ -1246,6 +1246,9 @@ class VyperOverlay:
 
         # Floating inspector window visibility (remain open even when top bar closes)
         self.show_cpu_vdp: bool = False
+        self.show_gb_ppu_viewer: bool = False
+        self._gb_tilemap_sel: int = 0
+        self._gb_oam_active_only: bool = True
         self.show_mem_viewer: bool = False
         self.show_py_console: bool = False
         self.show_coop_script: bool = False
@@ -1504,7 +1507,7 @@ class VyperOverlay:
             imgui.same_line()
 
             core_label = (
-                self.core_name
+                ("PyBoy - VyperHost" if self.core_name == "PyBoy (VyperNative)" else self.core_name)
                 if (self.core_name and self.core_name != "default")
                 else "No CORE loaded"
             )
@@ -1750,7 +1753,7 @@ class VyperOverlay:
 
     @property
     def _has_open_windows(self) -> bool:
-        return self.show_cpu_vdp or self.show_mem_viewer or self.show_py_console or self.show_coop_script or self.show_vxor_window or self.show_code_editor or self.show_shader_params or self.show_core_options
+        return self.show_cpu_vdp or self.show_mem_viewer or self.show_gb_ppu_viewer or self.show_py_console or self.show_coop_script or self.show_vxor_window or self.show_code_editor or self.show_shader_params or self.show_core_options
 
     def handle_event(self, event: sdl2.SDL_Event) -> bool:
         """Intercepts Esc toggle and active button-remapping capture. Returns True if consumed."""
@@ -1873,6 +1876,8 @@ class VyperOverlay:
         # 2. Floating Hardware Inspector Windows (stay open & live even when top bar closes)
         if self.show_cpu_vdp:
             self._render_cpu_vdp_window()
+        if self.show_gb_ppu_viewer:
+            self._render_gb_ppu_window()
         if self.show_mem_viewer:
             self._render_memory_viewer_window()
         if self.show_py_console:
@@ -2588,6 +2593,9 @@ class VyperOverlay:
                 _, self.show_mem_viewer = imgui.menu_item(
                     "Memory Hex Viewer", "", self.show_mem_viewer, True
                 )
+                _, self.show_gb_ppu_viewer = imgui.menu_item(
+                    "Game Boy PPU / OAM & Tilemap Viewer", "", self.show_gb_ppu_viewer, True
+                )
                 _, self.show_py_console = imgui.menu_item(
                     "Python Hardware Console", "", self.show_py_console, True
                 )
@@ -2802,6 +2810,11 @@ class VyperOverlay:
         imgui.set_next_window_size((540.0, 520.0), imgui.Cond_.first_use_ever)
         opened, self.show_cpu_vdp = imgui.begin("CPU / VDP & CRAM Inspector", self.show_cpu_vdp)
         if opened:
+            is_gb = self.core is not None and "pyboy" in getattr(self.core, "core_name", "").lower()
+            if is_gb:
+                self._render_gb_cpu_ppu_contents()
+                imgui.end()
+                return
             # --- 68K Registers ---
             if imgui.collapsing_header(
                 "Motorola 68000 Registers", imgui.TreeNodeFlags_.default_open
@@ -2931,6 +2944,40 @@ class VyperOverlay:
         z80 = self.hw.get("z80")
         sram = self.hw.get("sram")
 
+        is_gb = self.core is not None and "pyboy" in getattr(self.core, "core_name", "").lower()
+        if is_gb:
+            vram_gb = self.hw.get("vram")
+            telem = self.hw.get("gb_telemetry")
+            if region == 0:
+                addr = base if 0xC000 <= base <= 0xDFFF else (0xC000 | (base & 0x1FFF))
+                addr = min(0xE000 - length, max(0xC000, addr))
+                if wram is not None:
+                    off = addr - 0xC000
+                    raw = bytes(wram[off : off + length])
+                    return addr, raw.ljust(length, b"\x00")
+                return addr, b"\x00" * length
+            if region == 1:
+                addr = base if 0x8000 <= base <= 0x9FFF else (0x8000 | (base & 0x1FFF))
+                addr = min(0xA000 - length, max(0x8000, addr))
+                if vram_gb is not None:
+                    off = addr - 0x8000
+                    raw = bytes(vram_gb[off : off + length])
+                    return addr, raw.ljust(length, b"\x00")
+                return addr, b"\x00" * length
+            if region == 2:
+                addr = 0xFE00
+                if telem is not None and len(telem) >= 224:
+                    raw = bytes(telem[64:224])
+                    return addr, raw[:length].ljust(length, b"\x00")
+                return addr, b"\x00" * length
+            addr = base if 0xA000 <= base <= 0xBFFF else (0xA000 | (base & 0x1FFF))
+            if sram is not None:
+                b = bytes(sram)
+                if len(b) > 0:
+                    off = min(max(0, len(b) - length), max(0, addr - 0xA000))
+                    return 0xA000 + off, b[off : off + length].ljust(length, b"\x00")
+            return 0xA000, b"\x00" * length
+
         # 0: 68K Work RAM ($FF0000 - $FFFFFF)
         if region == 0:
             addr = base if 0xFF0000 <= base <= 0xFFFFFF else (0xFF0000 | (base & 0xFFFF))
@@ -2978,16 +3025,135 @@ class VyperOverlay:
                 return addr, b[addr : addr + length].ljust(length, b"\x00")
         return addr, b"\x00" * length
 
+    def _render_gb_cpu_ppu_contents(self) -> None:
+        telem = self.hw.get("gb_telemetry")
+        if telem is None or len(telem) < 32:
+            imgui.text_disabled("Game Boy telemetry unavailable (boot a .gb/.gbc ROM).")
+            return
+        raw = bytes(telem[:32])
+        pc = int.from_bytes(raw[0:2], "little")
+        sp = int.from_bytes(raw[2:4], "little")
+        af = int.from_bytes(raw[4:6], "little")
+        bc = int.from_bytes(raw[6:8], "little")
+        de = int.from_bytes(raw[8:10], "little")
+        hl = int.from_bytes(raw[10:12], "little")
+        flags = (
+            f"{'Z' if af & 0x80 else '-'}"
+            f"{'N' if af & 0x40 else '-'}"
+            f"{'H' if af & 0x20 else '-'}"
+            f"{'C' if af & 0x10 else '-'}"
+        )
+        if imgui.collapsing_header("Sharp LR35902 / SM83 CPU Registers", imgui.TreeNodeFlags_.default_open):
+            if imgui.begin_table("SM83Table", 3, imgui.TableFlags_.borders_inner_v):
+                rows_data = [
+                    (f"AF: {af:04X} (A={af>>8:02X})", f"BC: {bc:04X}", f"PC: {pc:04X}"),
+                    (f"DE: {de:04X}", f"HL: {hl:04X}", f"SP: {sp:04X}"),
+                    (f"Flags: {flags}", f"IE ($FFFF): {raw[29]:02X}", f"IF ($FF0F): {raw[28]:02X}"),
+                ]
+                for c0, c1, c2 in rows_data:
+                    imgui.table_next_row()
+                    imgui.table_next_column(); imgui.text(c0)
+                    imgui.table_next_column(); imgui.text(c1)
+                    imgui.table_next_column(); imgui.text_colored((0.4, 0.95, 0.6, 1.0), c2)
+                imgui.end_table()
+
+        if imgui.collapsing_header("Game Boy PPU & Audio I/O ($FF40-$FF4B)", imgui.TreeNodeFlags_.default_open):
+            lcdc, stat, scy, scx, ly, lyc, dma, bgp, obp0, obp1, wy, wx = raw[16:28]
+            key1, nr51 = raw[30], raw[31]
+            if imgui.begin_table("GBPPUTable", 4, imgui.TableFlags_.borders_inner_v):
+                ppu_rows = [
+                    (f"LCDC: {lcdc:02X}", f"STAT: {stat:02X}", f"LY: {ly:02X} ({ly})", f"LYC: {lyc:02X}"),
+                    (f"SCX: {scx:02X} ({scx})", f"SCY: {scy:02X} ({scy})", f"WX: {wx:02X} ({wx})", f"WY: {wy:02X} ({wy})"),
+                    (f"BGP: {bgp:02X}", f"OBP0: {obp0:02X}", f"OBP1: {obp1:02X}", f"DMA: {dma:02X}"),
+                    (f"KEY1: {key1:02X} ({'2x' if key1 & 0x80 else '1x'})", f"NR51: {nr51:02X}", f"BG: {'ON' if lcdc & 1 else 'OFF'}", f"OBJ: {'ON' if lcdc & 2 else 'OFF'}"),
+                ]
+                for r0, r1, r2, r3 in ppu_rows:
+                    imgui.table_next_row()
+                    imgui.table_next_column(); imgui.text(r0)
+                    imgui.table_next_column(); imgui.text(r1)
+                    imgui.table_next_column(); imgui.text(r2)
+                    imgui.table_next_column(); imgui.text(r3)
+                imgui.end_table()
+
+    def _render_gb_ppu_window(self) -> None:
+        imgui.set_next_window_size((640.0, 500.0), imgui.Cond_.first_use_ever)
+        opened, self.show_gb_ppu_viewer = imgui.begin("Game Boy PPU / OAM & Tilemap Viewer", self.show_gb_ppu_viewer)
+        if opened:
+            telem = self.hw.get("gb_telemetry")
+            vram = self.hw.get("vram")
+            if telem is None or len(telem) < 224 or vram is None or len(vram) < 0x2000:
+                imgui.text_disabled("Load a .gb/.gbc ROM with PyBoy to inspect OAM sprites and tilemaps.")
+                imgui.end()
+                return
+            t_bytes = bytes(telem)
+            v_bytes = bytes(vram)
+            lcdc = t_bytes[16]
+            scy, scx = t_bytes[18], t_bytes[19]
+
+            if imgui.begin_tab_bar("GBPPUTabs"):
+                if imgui.begin_tab_item("OAM Sprites (40)")[0]:
+                    _, self._gb_oam_active_only = imgui.checkbox("Show only visible on-screen sprites", self._gb_oam_active_only)
+                    imgui.same_line()
+                    obj_h = 16 if (lcdc & 0x04) else 8
+                    imgui.text_disabled(f"Sprite Size: 8x{obj_h} | OBJ Layer: {'Enabled' if lcdc & 0x02 else 'Disabled'}")
+                    if imgui.begin_table("GBOAMTable", 6, imgui.TableFlags_.borders | imgui.TableFlags_.row_bg | imgui.TableFlags_.scroll_y):
+                        imgui.table_setup_column("#", imgui.TableColumnFlags_.width_fixed, 34.0)
+                        imgui.table_setup_column("X", imgui.TableColumnFlags_.width_fixed, 56.0)
+                        imgui.table_setup_column("Y", imgui.TableColumnFlags_.width_fixed, 56.0)
+                        imgui.table_setup_column("Tile ID", imgui.TableColumnFlags_.width_fixed, 66.0)
+                        imgui.table_setup_column("Pal / Bank", imgui.TableColumnFlags_.width_fixed, 84.0)
+                        imgui.table_setup_column("Flags", imgui.TableColumnFlags_.width_stretch)
+                        imgui.table_headers_row()
+                        oam = t_bytes[64:224]
+                        for idx in range(40):
+                            sy = oam[idx * 4 + 0] - 16
+                            sx = oam[idx * 4 + 1] - 8
+                            tid = oam[idx * 4 + 2]
+                            attr = oam[idx * 4 + 3]
+                            visible = (-8 < sx < 160) and (-obj_h < sy < 144)
+                            if self._gb_oam_active_only and not visible:
+                                continue
+                            imgui.table_next_row()
+                            imgui.table_next_column(); imgui.text(f"{idx:02d}")
+                            imgui.table_next_column(); imgui.text(f"{sx:4d}")
+                            imgui.table_next_column(); imgui.text(f"{sy:4d}")
+                            imgui.table_next_column(); imgui.text_colored((0.45, 0.9, 1.0, 1.0), f"${tid:02X}")
+                            imgui.table_next_column(); imgui.text(f"DMG:{(attr>>4)&1} CGB:{attr&7}")
+                            flags_txt = f"{'PRI ' if attr & 0x80 else ''}{'Y-FLIP ' if attr & 0x40 else ''}{'X-FLIP' if attr & 0x20 else ''}"
+                            imgui.table_next_column(); imgui.text(flags_txt or "-")
+                        imgui.end_table()
+                    imgui.end_tab_item()
+
+                if imgui.begin_tab_item("32x32 Tilemaps ($9800 / $9C00)")[0]:
+                    _, self._gb_tilemap_sel = imgui.combo("Map Select", self._gb_tilemap_sel, ["Map 0 ($9800 - $9BFF)", "Map 1 ($9C00 - $9FFF)"])
+                    bg_map = 1 if (lcdc & 0x08) else 0
+                    win_map = 1 if (lcdc & 0x40) else 0
+                    imgui.text_disabled(f"Active BG Map: {bg_map} | Active WIN Map: {win_map} | Scroll: ({scx}, {scy}) | Tile Data: {'$8000 unsigned' if lcdc & 0x10 else '$8800 signed'}")
+                    map_off = 0x1800 if self._gb_tilemap_sel == 0 else 0x1C00
+                    imgui.begin_child("GBTilemapGrid", (0.0, 0.0), True, imgui.WindowFlags_.horizontal_scrollbar)
+                    for row in range(32):
+                        row_vals = " ".join(f"{v_bytes[map_off + row * 32 + col]:02X}" for col in range(32))
+                        imgui.text(f"{row:02d}: {row_vals}")
+                    imgui.end_child()
+                    imgui.end_tab_item()
+                imgui.end_tab_bar()
+        imgui.end()
+
     def _render_memory_viewer_window(self) -> None:
         imgui.set_next_window_size((610.0, 440.0), imgui.Cond_.first_use_ever)
         opened, self.show_mem_viewer = imgui.begin("Memory Hex Viewer", self.show_mem_viewer)
         if opened:
-            regions = ["68K Work RAM ($FF0000)", "VDP VRAM (64 KB)", "Z80 RAM (8 KB)", "Cart SRAM"]
+            is_gb = self.core is not None and "pyboy" in getattr(self.core, "core_name", "").lower()
+            regions = (
+                ["GB Work RAM ($C000)", "GB VRAM ($8000)", "GB OAM ($FE00)", "Cart SRAM ($A000)"]
+                if is_gb
+                else ["68K Work RAM ($FF0000)", "VDP VRAM (64 KB)", "Z80 RAM (8 KB)", "Cart SRAM"]
+            )
             imgui.set_next_item_width(210.0)
             changed, new_reg = imgui.combo("##MemRegion", self._mem_region, regions)
             if changed:
                 self._mem_region = new_reg
-                default_bases = [0xFF0000, 0x0000, 0x0000, 0x0000]
+                default_bases = [0xC000, 0x8000, 0xFE00, 0xA000] if is_gb else [0xFF0000, 0x0000, 0x0000, 0x0000]
                 self._mem_base_addr = default_bases[new_reg]
                 self._mem_addr_input = f"{self._mem_base_addr:06X}"
 

@@ -55,8 +55,10 @@ from .libretro_core import (
     RETRO_DEVICE_INDEX_ANALOG_LEFT,
     RETRO_DEVICE_INDEX_ANALOG_RIGHT,
     RETRO_HW_CONTEXT_VULKAN,
+    RETRO_MEMORY_RTC,
     RETRO_MEMORY_SAVE_RAM,
     RETRO_MEMORY_SYSTEM_RAM,
+    RETRO_MEMORY_VIDEO_RAM,
     RETRO_PIXEL_FORMAT_0RGB1555,
     RETRO_PIXEL_FORMAT_XRGB8888,
     LibretroCore,
@@ -1650,6 +1652,7 @@ class SDLGLFramebuffer:
             self._sw_tex = int(tid.value)
             self._sw_w = width
             self._sw_h = height
+            self._sw_key = None
             self.glBindTexture(self.GL_TEXTURE_2D, self._sw_tex)
             self.glTexParameteri(self.GL_TEXTURE_2D, self.GL_TEXTURE_MIN_FILTER, self.GL_NEAREST)
             self.glTexParameteri(self.GL_TEXTURE_2D, self.GL_TEXTURE_MAG_FILTER, self.GL_NEAREST)
@@ -1972,6 +1975,8 @@ def run_core(
             {
                 "wram": core.get_memory_view(RETRO_MEMORY_SYSTEM_RAM),
                 "sram": core.get_memory_view(RETRO_MEMORY_SAVE_RAM),
+                "vram": core.get_memory_view(RETRO_MEMORY_VIDEO_RAM),
+                "gb_telemetry": core.get_memory_view(RETRO_MEMORY_RTC),
             }
         )
         wram_view = core.get_memory_view(RETRO_MEMORY_SYSTEM_RAM)
@@ -2354,6 +2359,7 @@ def run_core(
             return
         current_rom = new_rom
         boot_rom(current_rom)
+        overlay.paused = False
 
     def handle_boot_bios() -> None:
         nonlocal current_rom
@@ -3336,6 +3342,8 @@ def run_core(
                 sdl2.SDL_RenderCopy(renderer, scanline_tex, None, sdl_dst)
 
             rom_label = current_rom.name if current_rom is not None else ("System BIOS" if (core is not None and core.game_loaded) else "No ROM Loaded")
+            if core is not None and (overlay.show_cpu_vdp or overlay.show_mem_viewer or getattr(overlay, "show_gb_ppu_viewer", False)):
+                sync_overlay_hw()
             overlay.render(rom_label, last_fps, rewinding=is_rewinding)
             sdl2.SDL_RenderPresent(renderer)
 
