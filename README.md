@@ -1,7 +1,8 @@
 # VyperDrive
 
+
 <p align="center">
-  <img src="images/vypr_theme_red.png", width = "50%">
+  <img src="images/vyper_pyboy_debug.png", width = "75%">
 </p>
 
 <p align="center">
@@ -11,12 +12,17 @@
 </p>
 
 <p align="center">
-  <img src="images/core_options_menu.png" width="35%" alt="Core Options Menu">
-  <img src="images/rom_selection_menu.png" width="35%" alt="ROM Selection Menu">
-  <img src="images/shaders_menu.png" width="35%" alt="Shaders Menu">
+  <img src="images/core_options_menu.png" width="25%" alt="Core Options Menu">
+  <img src="images/rom_selection_menu.png" width="25%" alt="ROM Selection Menu">
+  <img src="images/shaders_menu.png" width="25%" alt="Shaders Menu">
 </p>
-This project is powered by LibRetro and the amazing people who work
-on emulators and their associated LibRetro cores!!!!
+
+<p align="center">
+  <img src="images/vypr_theme_red.png", width = "50%">
+</p>
+
+This project is powered by Libretro and the amazing people who work
+on emulators and their associated Libretro cores!!!!
 
 
 **VyperDrive** is a multi-ABI Libretro and native-core frontend written in Python, powered by SDL2, OpenGL, Vulkan, and Dear ImGui.
@@ -121,9 +127,11 @@ VyperDrive does not bundle or automatically download copyrighted artwork. To dis
 This project is licensed under the **GNU General Public License v2.0 (GPL-2.0)** — see the [LICENSE](LICENSE) file for details.
 
 ## Credits
-All those who have/are contributing to:
+All those who have/are contributing/maintaining:
 
 * LibRetro/RetroArch
+* PCSX2
+* PyBoy
 * Python
 * NumPy
 * PySDL2
@@ -137,6 +145,6 @@ All those who have/are contributing to:
 * Google's Gemini assisted with the development of VyperDrive
 <br>
 
-100+ hours of work went into getting VyperDrive to it's current state. If you enjoy it and want to help fund continued development and upcoming server (for network/netplay features) costs, consider blessing me with some needed caffeine...
+150+ hours of work went into getting VyperDrive to it's current state. If you enjoy it and want to help fund continued development and upcoming server (for network/netplay features) costs, consider blessing me with some needed caffeine...
 
 <a href='https://ko-fi.com/F4S32CFJJN' target='_blank'><img height='36' style='border:0px;height:36px;' src='https://storage.ko-fi.com/cdn/kofi6.png?v=6' border='0' alt='Buy Me a Coffee at ko-fi.com' /></a>
