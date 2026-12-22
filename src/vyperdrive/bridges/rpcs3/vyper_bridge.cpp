@@ -184,11 +184,39 @@ static std::array<VyperPadState, 4> g_latest_pads{};
 static std::once_flag g_x11_threads_once;
 
 static const VyperOptionDesc g_options[] = {
-    {"rpcs3_renderer", "Graphics Renderer", "Graphics", "Vulkan", "Vulkan|OpenGL|Null", VYPER_OPT_ENUM, 0, 0, 1},
-    {"rpcs3_aspect", "Aspect Ratio", "Graphics", "16:9", "Stretch|16:9|4:3", VYPER_OPT_ENUM, 0, 0, 1},
-    {"rpcs3_res_scale", "Resolution Scale (%)", "Graphics", "100", "50|75|100|150|200|300", VYPER_OPT_ENUM, 0, 0, 1},
-    {"rpcs3_vsync", "Vertical Sync (VSync)", "Graphics", "false", "false|true", VYPER_OPT_BOOL, 0, 1, 1},
-    {"rpcs3_write_color_buffers", "Write Color Buffers", "Graphics", "false", "false|true", VYPER_OPT_BOOL, 0, 1, 1},
+    {"rpcs3_ppu_decoder", "PPU Decoder", "CPU", "LLVM", "LLVM|Interpreter", VYPER_OPT_ENUM, 0, 0, 1},
+    {"rpcs3_spu_decoder", "SPU Decoder", "CPU", "LLVM", "LLVM|ASMJIT|Interpreter (static)|Interpreter (dynamic)", VYPER_OPT_ENUM, 0, 0, 1},
+    {"rpcs3_spu_xfloat", "SPU XFloat Accuracy", "CPU", "Approximate", "Accurate|Approximate|Relaxed|Inaccurate", VYPER_OPT_ENUM, 0, 0, 1},
+    {"rpcs3_spu_block_size", "SPU Block Size", "CPU", "Safe", "Safe|Mega|Giga", VYPER_OPT_ENUM, 0, 0, 1},
+    {"rpcs3_preferred_spu_threads", "Preferred SPU Threads (0=Auto)", "CPU", "0", "0|1|2|3|4|5|6", VYPER_OPT_ENUM, 0, 6, 1},
+    {"rpcs3_spu_loop_detection", "SPU Loop Detection", "CPU", "false", "false|true", VYPER_OPT_BOOL, 0, 1, 1},
+    {"rpcs3_llvm_precompilation", "LLVM Precompilation", "CPU", "true", "false|true", VYPER_OPT_BOOL, 0, 1, 1},
+    {"rpcs3_renderer", "Graphics Renderer", "GPU", "Vulkan", "Vulkan|OpenGL|Null", VYPER_OPT_ENUM, 0, 0, 1},
+    {"rpcs3_aspect", "Aspect Ratio", "GPU", "16:9", "Stretch|16:9|4:3", VYPER_OPT_ENUM, 0, 0, 1},
+    {"rpcs3_res_scale", "Resolution Scale (%)", "GPU", "100", "50|75|100|150|200|300", VYPER_OPT_ENUM, 0, 0, 1},
+    {"rpcs3_frame_limit", "Framelimit", "GPU", "60", "Auto|Off|30|50|60|120|Display Rate|PS3|Infinite", VYPER_OPT_ENUM, 0, 0, 1},
+    {"rpcs3_vsync", "Vertical Sync (VSync)", "GPU", "false", "false|true", VYPER_OPT_BOOL, 0, 1, 1},
+    {"rpcs3_shader_mode", "Shader Mode", "GPU", "Async + Interpreter", "Recompiler|Async Recompiler|Async + Interpreter|Interpreter Only", VYPER_OPT_ENUM, 0, 0, 1},
+    {"rpcs3_shader_precision", "Shader Quality", "GPU", "High", "Ultra|High|Low|Auto", VYPER_OPT_ENUM, 0, 0, 1},
+    {"rpcs3_msaa", "Anti-Aliasing (MSAA)", "GPU", "Auto", "Auto|Disabled", VYPER_OPT_ENUM, 0, 0, 1},
+    {"rpcs3_aniso", "Anisotropic Filter", "GPU", "0", "0|2|4|8|16", VYPER_OPT_ENUM, 0, 16, 1},
+    {"rpcs3_output_scaling", "Output Scaling", "GPU", "Bilinear", "Nearest|Bilinear|FSR", VYPER_OPT_ENUM, 0, 0, 1},
+    {"rpcs3_rcas_strength", "RCAS Sharpening (%)", "GPU", "50", "0|25|50|75|100", VYPER_OPT_ENUM, 0, 100, 1},
+    {"rpcs3_write_color_buffers", "Write Color Buffers", "GPU", "false", "false|true", VYPER_OPT_BOOL, 0, 1, 1},
+    {"rpcs3_read_color_buffers", "Read Color Buffers", "GPU", "false", "false|true", VYPER_OPT_BOOL, 0, 1, 1},
+    {"rpcs3_write_depth_buffer", "Write Depth Buffer", "GPU", "false", "false|true", VYPER_OPT_BOOL, 0, 1, 1},
+    {"rpcs3_read_depth_buffer", "Read Depth Buffer", "GPU", "false", "false|true", VYPER_OPT_BOOL, 0, 1, 1},
+    {"rpcs3_strict_rendering", "Strict Rendering Mode", "GPU", "false", "false|true", VYPER_OPT_BOOL, 0, 1, 1},
+    {"rpcs3_multithreaded_rsx", "Multithreaded RSX", "GPU", "false", "false|true", VYPER_OPT_BOOL, 0, 1, 1},
+    {"rpcs3_audio_renderer", "Audio Out", "Audio", "Cubeb", "Cubeb|Null", VYPER_OPT_ENUM, 0, 0, 1},
+    {"rpcs3_audio_volume", "Master Volume (%)", "Audio", "100", "0|25|50|75|100|125|150|200", VYPER_OPT_ENUM, 0, 200, 1},
+    {"rpcs3_audio_buffering", "Enable Buffering", "Audio", "true", "false|true", VYPER_OPT_BOOL, 0, 1, 1},
+    {"rpcs3_audio_buffer_ms", "Audio Buffer Duration (ms)", "Audio", "100", "20|34|50|75|100|150|200", VYPER_OPT_ENUM, 0, 250, 1},
+    {"rpcs3_audio_time_stretching", "Enable Time Stretching", "Audio", "false", "false|true", VYPER_OPT_BOOL, 0, 1, 1},
+    {"rpcs3_rsx_fifo_accuracy", "RSX FIFO Accuracy", "Advanced", "Atomic", "Fast|Atomic|Atomic Ordered|As PS3", VYPER_OPT_ENUM, 0, 0, 1},
+    {"rpcs3_sleep_timers", "Sleep Timers Accuracy", "Advanced", "As Host", "As Host|Usleep Only|All Timers", VYPER_OPT_ENUM, 0, 0, 1},
+    {"rpcs3_clocks_scale", "Clocks Scale (%)", "Advanced", "100", "50|75|100|125|150|200", VYPER_OPT_ENUM, 0, 200, 1},
+    {"rpcs3_vblank_rate", "VBlank Frequency (Hz)", "Advanced", "60", "30|50|60|120", VYPER_OPT_ENUM, 0, 120, 1},
 };
 
 class VyperGSFrame final : public GSFrameBase {
@@ -385,10 +413,31 @@ VYPER_API const VyperOptionDesc* vyper_get_options(size_t* out_count) {
 VYPER_API const char* vyper_get_option_description(const char* key) {
     if (!key) return nullptr;
     const std::string_view k(key);
-    if (k == "rpcs3_renderer") return "Selects the RSX graphics backend (Vulkan is strongly recommended).";
+    if (k == "rpcs3_ppu_decoder") return "PPU execution engine (LLVM recompiler is fastest).";
+    if (k == "rpcs3_spu_decoder") return "SPU execution engine (LLVM is fastest; ASMJIT compiles faster).";
+    if (k == "rpcs3_spu_xfloat") return "SPU float accuracy vs speed tradeoff.";
+    if (k == "rpcs3_spu_block_size") return "Size of compiled SPU blocks (Safe is most compatible).";
+    if (k == "rpcs3_preferred_spu_threads") return "Host threads dedicated to SPU tasks (0 = Auto).";
+    if (k == "rpcs3_spu_loop_detection") return "Yields SPU threads stuck in spin-wait loops.";
+    if (k == "rpcs3_llvm_precompilation") return "Precompiles PPU/SPU LLVM modules at boot.";
+    if (k == "rpcs3_renderer") return "Selects the RSX graphics backend (Vulkan recommended).";
     if (k == "rpcs3_aspect") return "Sets the output display aspect ratio in VyperDrive.";
     if (k == "rpcs3_res_scale") return "Scales internal 3D rendering resolution relative to 1280x720.";
+    if (k == "rpcs3_frame_limit") return "Caps emulated frame rate.";
+    if (k == "rpcs3_shader_mode") return "Shader compilation mode (Async + Interpreter reduces stutter).";
+    if (k == "rpcs3_aniso") return "Overrides anisotropic texture filtering (0 = Auto).";
+    if (k == "rpcs3_output_scaling") return "Filter used when scaling final image (FSR enables RCAS).";
+    if (k == "rpcs3_rcas_strength") return "FidelityFX CAS sharpening strength when using FSR.";
     if (k == "rpcs3_write_color_buffers") return "Required by some games for post-processing/depth effects at higher GPU cost.";
+    if (k == "rpcs3_read_color_buffers") return "Reads RSX color buffers back to CPU memory (slow, fixes some effects).";
+    if (k == "rpcs3_write_depth_buffer") return "Writes depth buffer back to guest memory for games that read it.";
+    if (k == "rpcs3_read_depth_buffer") return "Reads depth buffer back to CPU memory.";
+    if (k == "rpcs3_strict_rendering") return "Disables some resolution/scaling optimizations for accuracy.";
+    if (k == "rpcs3_multithreaded_rsx") return "Offloads RSX command processing to a separate thread.";
+    if (k == "rpcs3_rsx_fifo_accuracy") return "RSX FIFO synchronization accuracy (Atomic is default).";
+    if (k == "rpcs3_sleep_timers") return "Host sleep timer accuracy mode.";
+    if (k == "rpcs3_clocks_scale") return "Scales emulated CPU clocks (100% = stock speed).";
+    if (k == "rpcs3_vblank_rate") return "VBlank interrupt frequency (60 Hz = standard).";
     return nullptr;
 }
 
@@ -632,18 +681,103 @@ VYPER_API bool vyper_set_option(const char* key, const char* value) {
     if (!key || !value) return false;
     const std::string_view k(key), v(value);
 
-    if (k == "rpcs3_aspect") {
+    if (k == "rpcs3_ppu_decoder") {
+        g_cfg.core.ppu_decoder.set(v == "Interpreter" ? ppu_decoder_type::_static : ppu_decoder_type::llvm);
+    } else if (k == "rpcs3_spu_decoder") {
+        if (v == "ASMJIT") g_cfg.core.spu_decoder.set(spu_decoder_type::asmjit);
+        else if (v == "Interpreter (static)") g_cfg.core.spu_decoder.set(spu_decoder_type::_static);
+        else if (v == "Interpreter (dynamic)") g_cfg.core.spu_decoder.set(spu_decoder_type::dynamic);
+        else g_cfg.core.spu_decoder.set(spu_decoder_type::llvm);
+    } else if (k == "rpcs3_spu_xfloat") {
+        if (v == "Accurate") g_cfg.core.spu_xfloat_accuracy.set(xfloat_accuracy::accurate);
+        else if (v == "Relaxed") g_cfg.core.spu_xfloat_accuracy.set(xfloat_accuracy::relaxed);
+        else if (v == "Inaccurate") g_cfg.core.spu_xfloat_accuracy.set(xfloat_accuracy::inaccurate);
+        else g_cfg.core.spu_xfloat_accuracy.set(xfloat_accuracy::approximate);
+    } else if (k == "rpcs3_spu_block_size") {
+        if (v == "Mega") g_cfg.core.spu_block_size.set(spu_block_size_type::mega);
+        else if (v == "Giga") g_cfg.core.spu_block_size.set(spu_block_size_type::giga);
+        else g_cfg.core.spu_block_size.set(spu_block_size_type::safe);
+    } else if (k == "rpcs3_preferred_spu_threads") {
+        g_cfg.core.preferred_spu_threads.set(std::clamp(std::atoi(value), 0, 6));
+    } else if (k == "rpcs3_spu_loop_detection") {
+        g_cfg.core.spu_loop_detection.set(v == "true");
+    } else if (k == "rpcs3_llvm_precompilation") {
+        g_cfg.core.llvm_precompilation.set(v == "true");
+    } else if (k == "rpcs3_aspect") {
         g_display_aspect.store(v == "Stretch" ? -1.0f : v == "4:3" ? (4.0f / 3.0f) : (16.0f / 9.0f));
     } else if (k == "rpcs3_renderer") {
         if (v == "OpenGL") g_cfg.video.renderer.set(video_renderer::opengl);
         else if (v == "Null") g_cfg.video.renderer.set(video_renderer::null);
         else g_cfg.video.renderer.set(video_renderer::vulkan);
     } else if (k == "rpcs3_res_scale") {
-        g_cfg.video.resolution_scale_percent.set(std::clamp(std::atoi(value), 50, 300));
+        g_cfg.video.resolution_scale_percent.set(std::clamp(std::atoi(value), 25, 800));
+    } else if (k == "rpcs3_frame_limit") {
+        if (v == "Off") g_cfg.video.frame_limit.set(frame_limit_type::none);
+        else if (v == "30") g_cfg.video.frame_limit.set(frame_limit_type::_30);
+        else if (v == "50") g_cfg.video.frame_limit.set(frame_limit_type::_50);
+        else if (v == "60") g_cfg.video.frame_limit.set(frame_limit_type::_60);
+        else if (v == "120") g_cfg.video.frame_limit.set(frame_limit_type::_120);
+        else if (v == "Display Rate") g_cfg.video.frame_limit.set(frame_limit_type::display_rate);
+        else if (v == "PS3") g_cfg.video.frame_limit.set(frame_limit_type::_ps3);
+        else if (v == "Infinite") g_cfg.video.frame_limit.set(frame_limit_type::infinite);
+        else g_cfg.video.frame_limit.set(frame_limit_type::_auto);
     } else if (k == "rpcs3_vsync") {
         g_cfg.video.vsync.set(v == "true" ? vsync_mode::full : vsync_mode::off);
+    } else if (k == "rpcs3_shader_mode") {
+        if (v == "Recompiler") g_cfg.video.shadermode.set(shader_mode::recompiler);
+        else if (v == "Async Recompiler") g_cfg.video.shadermode.set(shader_mode::async_recompiler);
+        else if (v == "Interpreter Only") g_cfg.video.shadermode.set(shader_mode::interpreter_only);
+        else g_cfg.video.shadermode.set(shader_mode::async_with_interpreter);
+    } else if (k == "rpcs3_shader_precision") {
+        if (v == "Ultra") g_cfg.video.shader_precision.set(gpu_preset_level::ultra);
+        else if (v == "Low") g_cfg.video.shader_precision.set(gpu_preset_level::low);
+        else if (v == "Auto") g_cfg.video.shader_precision.set(gpu_preset_level::_auto);
+        else g_cfg.video.shader_precision.set(gpu_preset_level::high);
+    } else if (k == "rpcs3_msaa") {
+        g_cfg.video.antialiasing_level.set(v == "Disabled" ? msaa_level::none : msaa_level::_auto);
+    } else if (k == "rpcs3_aniso") {
+        g_cfg.video.anisotropic_level_override.set(static_cast<u64>(std::clamp(std::atoi(value), 0, 16)));
+    } else if (k == "rpcs3_output_scaling") {
+        if (v == "Nearest") g_cfg.video.output_scaling.set(output_scaling_mode::nearest);
+        else if (v == "FSR") g_cfg.video.output_scaling.set(output_scaling_mode::fsr);
+        else g_cfg.video.output_scaling.set(output_scaling_mode::bilinear);
+    } else if (k == "rpcs3_rcas_strength") {
+        g_cfg.video.rcas_sharpening_intensity.set(static_cast<u64>(std::clamp(std::atoi(value), 0, 100)));
     } else if (k == "rpcs3_write_color_buffers") {
         g_cfg.video.write_color_buffers.set(v == "true");
+    } else if (k == "rpcs3_read_color_buffers") {
+        g_cfg.video.read_color_buffers.set(v == "true");
+    } else if (k == "rpcs3_write_depth_buffer") {
+        g_cfg.video.write_depth_buffer.set(v == "true");
+    } else if (k == "rpcs3_read_depth_buffer") {
+        g_cfg.video.read_depth_buffer.set(v == "true");
+    } else if (k == "rpcs3_strict_rendering") {
+        g_cfg.video.strict_rendering_mode.set(v == "true");
+    } else if (k == "rpcs3_multithreaded_rsx") {
+        g_cfg.video.multithreaded_rsx.set(v == "true");
+    } else if (k == "rpcs3_audio_renderer") {
+        g_cfg.audio.renderer.set(v == "Null" ? audio_renderer::null : audio_renderer::cubeb);
+    } else if (k == "rpcs3_audio_volume") {
+        g_cfg.audio.volume.set(std::clamp(std::atoi(value), 0, 200));
+    } else if (k == "rpcs3_audio_buffering") {
+        g_cfg.audio.enable_buffering.set(v == "true");
+    } else if (k == "rpcs3_audio_buffer_ms") {
+        g_cfg.audio.desired_buffer_duration.set(std::clamp(std::atoi(value), 4, 250));
+    } else if (k == "rpcs3_audio_time_stretching") {
+        g_cfg.audio.enable_time_stretching.set(v == "true");
+    } else if (k == "rpcs3_rsx_fifo_accuracy") {
+        if (v == "Fast") g_cfg.core.rsx_fifo_accuracy.set(rsx_fifo_mode::fast);
+        else if (v == "Atomic Ordered") g_cfg.core.rsx_fifo_accuracy.set(rsx_fifo_mode::atomic_ordered);
+        else if (v == "As PS3") g_cfg.core.rsx_fifo_accuracy.set(rsx_fifo_mode::as_ps3);
+        else g_cfg.core.rsx_fifo_accuracy.set(rsx_fifo_mode::atomic);
+    } else if (k == "rpcs3_sleep_timers") {
+        if (v == "Usleep Only") g_cfg.core.sleep_timers_accuracy.set(sleep_timers_accuracy_level::_usleep);
+        else if (v == "All Timers") g_cfg.core.sleep_timers_accuracy.set(sleep_timers_accuracy_level::_all_timers);
+        else g_cfg.core.sleep_timers_accuracy.set(sleep_timers_accuracy_level::_as_host);
+    } else if (k == "rpcs3_clocks_scale") {
+        g_cfg.core.clocks_scale.set(std::clamp(std::atoi(value), 10, 3000));
+    } else if (k == "rpcs3_vblank_rate") {
+        g_cfg.video.vblank_rate.set(std::clamp(std::atoi(value), 1, 6000));
     }
     return true;
 }
