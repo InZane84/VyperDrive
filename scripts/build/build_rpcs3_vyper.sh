@@ -3,7 +3,7 @@ set -euo pipefail
 
 VYPER_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
-RPCS3_REPO_URL="${RPCS3_REPO_URL:-https://github.com}"
+RPCS3_REPO_URL="${RPCS3_REPO_URL:-https://github.com/InZane84/rpcs3.git}"
 
 if [ -d "/run/media/inzane84/copley" ]; then
     CACHE_ROOT="${RPCS3_TMP_CACHE:-/run/media/inzane84/copley/rpcs3_build_deps}"
