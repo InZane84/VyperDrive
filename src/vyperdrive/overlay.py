@@ -1311,6 +1311,8 @@ class VyperOverlay:
         self.show_code_editor: bool = False
         self.show_shader_params: bool = False
         self.show_core_options: bool = False
+        self.show_native_controls: bool = False
+        self.native_listening_for: tuple[str, int | str] | None = None
         self._code_editor = None
         self._code_editor_path: str = ""
         self._code_editor_lang: int = 0
@@ -1812,16 +1814,63 @@ class VyperOverlay:
 
     @property
     def _has_open_windows(self) -> bool:
-        return self.show_cpu_vdp or self.show_mem_viewer or self.show_gb_ppu_viewer or self.show_debugger_lite or self.show_ram_tools or self.show_py_console or self.show_coop_script or self.show_vxor_window or self.show_code_editor or self.show_shader_params or self.show_core_options
+        return self.show_cpu_vdp or self.show_mem_viewer or self.show_gb_ppu_viewer or self.show_debugger_lite or self.show_ram_tools or self.show_py_console or self.show_coop_script or self.show_vxor_window or self.show_code_editor or self.show_shader_params or self.show_core_options or self.show_native_controls
 
     def handle_event(self, event: sdl2.SDL_Event) -> bool:
         """Intercepts Esc toggle and active button-remapping capture. Returns True if consumed."""
         if event.type == sdl2.SDL_KEYDOWN and event.key.keysym.sym == sdl2.SDLK_ESCAPE:
-            if self.listening_for is not None:
+            if self.native_listening_for is not None:
+                self.native_listening_for = None
+            elif self.listening_for is not None:
                 self.listening_for = None
             else:
                 self.toggle()
             return True
+
+        if self.native_listening_for is not None and getattr(self.core, "is_native_vyper", False):
+            kind, target = self.native_listening_for
+            prof = self.core.get_native_profile(self.active_port)
+            if event.type == sdl2.SDL_KEYDOWN and event.key.keysym.sym in (sdl2.SDLK_BACKSPACE, sdl2.SDLK_DELETE):
+                if kind == "pad_btn":
+                    prof.pad_btn_for_bit.pop(int(target), None)
+                elif kind == "key_btn":
+                    prof.key_for_bit.pop(int(target), None)
+                elif kind == "axis":
+                    prof.axis_map.pop(str(target), None)
+                self.core.save_native_profile(self.active_port)
+                self.native_listening_for = None
+                return True
+            if kind == "pad_btn":
+                btn: int | None = None
+                if event.type == sdl2.SDL_CONTROLLERBUTTONDOWN:
+                    btn = int(event.cbutton.button)
+                elif event.type == sdl2.SDL_CONTROLLERAXISMOTION and event.caxis.value > 16000:
+                    if event.caxis.axis == sdl2.SDL_CONTROLLER_AXIS_TRIGGERLEFT:
+                        btn = -100
+                    elif event.caxis.axis == sdl2.SDL_CONTROLLER_AXIS_TRIGGERRIGHT:
+                        btn = -101
+                if btn is not None:
+                    for b_idx, bound in list(prof.pad_btn_for_bit.items()):
+                        if bound == btn and b_idx != int(target):
+                            del prof.pad_btn_for_bit[b_idx]
+                    prof.pad_btn_for_bit[int(target)] = btn
+                    self.core.save_native_profile(self.active_port)
+                    self.native_listening_for = None
+                    return True
+            elif kind == "key_btn" and event.type == sdl2.SDL_KEYDOWN:
+                sym = int(event.key.keysym.sym)
+                for b_idx, bound in list(prof.key_for_bit.items()):
+                    if bound == sym and b_idx != int(target):
+                        del prof.key_for_bit[b_idx]
+                prof.key_for_bit[int(target)] = sym
+                self.core.save_native_profile(self.active_port)
+                self.native_listening_for = None
+                return True
+            elif kind == "axis" and event.type == sdl2.SDL_CONTROLLERAXISMOTION and abs(int(event.caxis.value)) > 16000:
+                prof.axis_map[str(target)] = int(event.caxis.axis)
+                self.core.save_native_profile(self.active_port)
+                self.native_listening_for = None
+                return True
 
         if self.listening_for is not None:
             mode, retro_id = self.listening_for
@@ -2041,6 +2090,8 @@ class VyperOverlay:
             self._render_shader_params_window()
         if self.show_core_options:
             self._render_core_options_window()
+        if self.show_native_controls:
+            self._render_native_controls_window()
 
         bar_h = (imgui.get_frame_height() + 4.0) if self.visible else 0.0
         self.ui._update_central_viewport_rect(status_bar_h=bar_h)
@@ -2407,6 +2458,11 @@ class VyperOverlay:
 
             # --- Controls Dropdown ---
             if imgui.begin_menu("Controls"):
+                if getattr(self.core, "is_native_vyper", False):
+                    if imgui.button("Native Controller & Visualizer...", imgui.ImVec2(-1.0, 0.0)):
+                        self.show_native_controls = True
+                        imgui.close_current_popup()
+                    imgui.separator()
                 imgui.text("Player Port:")
                 imgui.same_line()
                 if imgui.radio_button("Port 1 (P1)", self.active_port == 0):
@@ -6291,4 +6347,239 @@ class VyperOverlay:
 
             if mono_fnt is not None:
                 imgui.pop_font()
+        imgui.end()
+
+    def _render_native_controls_window(self) -> None:
+        from .vyper_native_core import (
+            NATIVE_AXIS_SLOTS,
+            NATIVE_PAD_ACTIONS,
+            _sdl_axis_name,
+            _sdl_btn_name,
+            _sdl_key_name,
+        )
+
+        imgui.set_next_window_size((860.0, 560.0), imgui.Cond_.first_use_ever)
+        expanded, self.show_native_controls = imgui.begin(
+            f"Native Controller Settings ({self._display_core_name()})###NativeControlsWin",
+            self.show_native_controls,
+        )
+        if not expanded:
+            imgui.end()
+            return
+
+        if not getattr(self.core, "is_native_vyper", False):
+            imgui.text_disabled("Load a VyperNative core (e.g. pcsx2_vyper.so) to configure direct SDL2 bindings.")
+            imgui.end()
+            return
+
+        imgui.text("Port:")
+        imgui.same_line()
+        if imgui.radio_button("Port 1 (P1)##NatP1", self.active_port == 0):
+            self.active_port = 0
+            self.native_listening_for = None
+        imgui.same_line()
+        if imgui.radio_button("Port 2 (P2)##NatP2", self.active_port == 1):
+            self.active_port = 1
+            self.native_listening_for = None
+
+        prof = self.core.get_native_profile(self.active_port)
+        imgui.same_line(0.0, 24.0)
+        if imgui.button("Reset Profile to Defaults##NatReset"):
+            prof.reset_defaults()
+            self.core.save_native_profile(self.active_port)
+            self.native_listening_for = None
+
+        if self.native_listening_for is not None:
+            k_type, k_tgt = self.native_listening_for
+            prompt = (
+                "Move a controller stick/trigger"
+                if k_type == "axis"
+                else ("Press any controller button/trigger" if k_type == "pad_btn" else "Press any keyboard key")
+            )
+            imgui.text_colored((1.0, 0.85, 0.2, 1.0), f"{prompt} for [{k_tgt}] (Del = Unbind, Esc = Cancel)...")
+        else:
+            imgui.text_disabled("Direct SDL2 -> VyperPadState mapping (bypasses Libretro RetroPad).")
+
+        imgui.separator()
+        avail = imgui.get_content_region_avail()
+        left_w = max(360.0, avail.x * 0.54)
+
+        if imgui.begin_child("NativeBindPane", imgui.ImVec2(left_w, 0.0), imgui.ChildFlags_.borders):
+            imgui.text_colored(self._theme_accent(), "Digital Buttons")
+            tflags = (
+                imgui.TableFlags_.borders_inner_h
+                | imgui.TableFlags_.row_bg
+                | imgui.TableFlags_.sizing_stretch_prop
+            )
+            if imgui.begin_table("NatBtnTable", 3, tflags):
+                imgui.table_setup_column("Native Input", imgui.TableColumnFlags_.width_stretch, 0.36)
+                imgui.table_setup_column("Controller", imgui.TableColumnFlags_.width_stretch, 0.34)
+                imgui.table_setup_column("Keyboard", imgui.TableColumnFlags_.width_stretch, 0.30)
+                imgui.table_headers_row()
+
+                for bit_idx, label, _grp in NATIVE_PAD_ACTIONS:
+                    imgui.table_next_row()
+                    imgui.table_next_column()
+                    imgui.text_unformatted(label)
+
+                    imgui.table_next_column()
+                    wait_p = self.native_listening_for == ("pad_btn", bit_idx)
+                    p_txt = (
+                        "Listening...##np"
+                        if wait_p
+                        else f"{_sdl_btn_name(prof.pad_btn_for_bit.get(bit_idx))}##np_{bit_idx}"
+                    )
+                    if imgui.button(p_txt, (-1.0, 0.0)):
+                        self.native_listening_for = ("pad_btn", bit_idx)
+
+                    imgui.table_next_column()
+                    wait_k = self.native_listening_for == ("key_btn", bit_idx)
+                    k_txt = (
+                        "Listening...##nk"
+                        if wait_k
+                        else f"{_sdl_key_name(prof.key_for_bit.get(bit_idx))}##nk_{bit_idx}"
+                    )
+                    if imgui.button(k_txt, (-1.0, 0.0)):
+                        self.native_listening_for = ("key_btn", bit_idx)
+                imgui.end_table()
+
+            imgui.spacing()
+            imgui.text_colored(self._theme_accent(), "Analog Axes & Triggers")
+            if imgui.begin_table("NatAxisTable", 2, tflags):
+                imgui.table_setup_column("Native Axis", imgui.TableColumnFlags_.width_stretch, 0.45)
+                imgui.table_setup_column("SDL2 Axis", imgui.TableColumnFlags_.width_stretch, 0.55)
+                imgui.table_headers_row()
+                for slot, label in NATIVE_AXIS_SLOTS:
+                    imgui.table_next_row()
+                    imgui.table_next_column()
+                    imgui.text_unformatted(label)
+                    imgui.table_next_column()
+                    wait_a = self.native_listening_for == ("axis", slot)
+                    a_txt = (
+                        "Move stick/trigger...##na"
+                        if wait_a
+                        else f"{_sdl_axis_name(prof.axis_map.get(slot))}##na_{slot}"
+                    )
+                    if imgui.button(a_txt, (-1.0, 0.0)):
+                        self.native_listening_for = ("axis", slot)
+                imgui.end_table()
+        imgui.end_child()
+
+        imgui.same_line()
+        if imgui.begin_child("NativeVisPane", imgui.ImVec2(0.0, 0.0), imgui.ChildFlags_.borders):
+            imgui.text_colored(self._theme_accent(), f"Live DualShock / Pad Telemetry (P{self.active_port + 1})")
+            snap = self.core.get_pad_snapshot(self.active_port)
+            btns = snap["buttons"]
+
+            dl = imgui.get_window_draw_list()
+            p0 = imgui.get_cursor_screen_pos()
+            vis_w = max(260.0, imgui.get_content_region_avail().x)
+            vis_h = 245.0
+            imgui.dummy(imgui.ImVec2(vis_w, vis_h))
+
+            acc_u32 = imgui.get_color_u32(self._theme_accent())
+            dim_u32 = imgui.get_color_u32((0.20, 0.23, 0.28, 1.0))
+            ring_u32 = imgui.get_color_u32((0.40, 0.46, 0.54, 0.85))
+            txt_u32 = imgui.get_color_u32(imgui.Col_.text)
+
+            bar_w = (vis_w - 48.0) * 0.5
+            for idx_s, (sh_lbl, tr_lbl, b_bit, tr_val) in enumerate((
+                ("L1", "L2", 10, snap["l2"]),
+                ("R1", "R2", 11, snap["r2"]),
+            )):
+                bx = p0.x + 12.0 + idx_s * (bar_w + 24.0)
+                by = p0.y + 8.0
+                dl.add_rect_filled(imgui.ImVec2(bx, by), imgui.ImVec2(bx + bar_w, by + 16.0), dim_u32, 3.0)
+                fill_w = bar_w * (tr_val / 255.0)
+                if fill_w > 1.0:
+                    dl.add_rect_filled(imgui.ImVec2(bx, by), imgui.ImVec2(bx + fill_w, by + 16.0), acc_u32, 3.0)
+                dl.add_text(imgui.ImVec2(bx + 4.0, by + 1.0), txt_u32, f"{tr_lbl}: {tr_val}")
+                by2 = by + 22.0
+                b_on = bool(btns & (1 << b_bit))
+                dl.add_rect_filled(
+                    imgui.ImVec2(bx, by2), imgui.ImVec2(bx + bar_w, by2 + 18.0), acc_u32 if b_on else dim_u32, 4.0
+                )
+                dl.add_text(imgui.ImVec2(bx + bar_w * 0.42, by2 + 2.0), txt_u32, sh_lbl)
+
+            cy_mid = p0.y + 96.0
+            d_cx = p0.x + vis_w * 0.24
+            f_cx = p0.x + vis_w * 0.76
+            dpad_defs = [(4, 0, -18, "U"), (5, 0, 18, "D"), (6, -18, 0, "L"), (7, 18, 0, "R")]
+            for b_bit, ox, oy, ch in dpad_defs:
+                on = bool(btns & (1 << b_bit))
+                dl.add_rect_filled(
+                    imgui.ImVec2(d_cx + ox - 10, cy_mid + oy - 10),
+                    imgui.ImVec2(d_cx + ox + 10, cy_mid + oy + 10),
+                    acc_u32 if on else dim_u32,
+                    3.0,
+                )
+                dl.add_text(imgui.ImVec2(d_cx + ox - 4, cy_mid + oy - 7), txt_u32, ch)
+
+            mid_x = p0.x + vis_w * 0.5
+            for idx_c, (b_bit, lbl_c) in enumerate(((2, "SEL"), (3, "STA"))):
+                cx_c = mid_x + (-24.0 if idx_c == 0 else 24.0)
+                on = bool(btns & (1 << b_bit))
+                dl.add_rect_filled(
+                    imgui.ImVec2(cx_c - 18, cy_mid - 8), imgui.ImVec2(cx_c + 18, cy_mid + 8), acc_u32 if on else dim_u32, 4.0
+                )
+                dl.add_text(imgui.ImVec2(cx_c - 11, cy_mid - 7), txt_u32, lbl_c)
+
+            face_defs = [(9, 0, -18, "^"), (0, 0, 18, "X"), (1, -18, 0, "[]"), (8, 18, 0, "O")]
+            for b_bit, ox, oy, ch in face_defs:
+                on = bool(btns & (1 << b_bit))
+                dl.add_circle_filled(imgui.ImVec2(f_cx + ox, cy_mid + oy), 11.0, acc_u32 if on else dim_u32)
+                dl.add_text(imgui.ImVec2(f_cx + ox - (5 if len(ch) > 1 else 3), cy_mid + oy - 7), txt_u32, ch)
+
+            st_y = p0.y + 184.0
+            rad = 42.0
+            for idx_st, (st_lbl, ax_x, ax_y, dz_v, l3_bit) in enumerate((
+                ("L-Stick", snap["lx"], snap["ly"], prof.left_deadzone, 14),
+                ("R-Stick", snap["rx"], snap["ry"], prof.right_deadzone, 15),
+            )):
+                scx = p0.x + vis_w * (0.28 if idx_st == 0 else 0.72)
+                l3_on = bool(btns & (1 << l3_bit))
+                dl.add_circle_filled(imgui.ImVec2(scx, st_y), rad, dim_u32, 32)
+                dl.add_circle(imgui.ImVec2(scx, st_y), rad, acc_u32 if l3_on else ring_u32, 32, 2.0 if l3_on else 1.0)
+                dz_r = rad * min(1.0, dz_v / 32767.0)
+                if dz_r > 1.0:
+                    dl.add_circle(imgui.ImVec2(scx, st_y), dz_r, ring_u32, 24, 1.0)
+                nx = max(-1.0, min(1.0, ax_x / 32767.0))
+                ny = max(-1.0, min(1.0, ax_y / 32767.0))
+                dot_x = scx + nx * (rad - 5.0)
+                dot_y = st_y + ny * (rad - 5.0)
+                dl.add_line(imgui.ImVec2(scx, st_y), imgui.ImVec2(dot_x, dot_y), acc_u32, 1.5)
+                dl.add_circle_filled(imgui.ImVec2(dot_x, dot_y), 5.0, acc_u32)
+                dl.add_text(imgui.ImVec2(scx - 36.0, st_y + rad + 4.0), txt_u32, f"{st_lbl} ({ax_x},{ax_y})")
+
+            imgui.separator()
+            imgui.text_colored(self._theme_accent(), "Deadzones & Axis Inversion")
+            changed = False
+
+            imgui.set_next_item_width(-1.0)
+            ch, prof.left_deadzone = imgui.slider_int(
+                "Left Deadzone##NatLDZ", prof.left_deadzone, 0, 14000, "L-Stick DZ: %d"
+            )
+            changed |= ch
+            ch, prof.invert_lx = imgui.checkbox("Invert Left X##NatILX", prof.invert_lx)
+            changed |= ch
+            imgui.same_line()
+            ch, prof.invert_ly = imgui.checkbox("Invert Left Y##NatILY", prof.invert_ly)
+            changed |= ch
+
+            imgui.spacing()
+            imgui.set_next_item_width(-1.0)
+            ch, prof.right_deadzone = imgui.slider_int(
+                "Right Deadzone##NatRDZ", prof.right_deadzone, 0, 14000, "R-Stick DZ: %d"
+            )
+            changed |= ch
+            ch, prof.invert_rx = imgui.checkbox("Invert Right X##NatIRX", prof.invert_rx)
+            changed |= ch
+            imgui.same_line()
+            ch, prof.invert_ry = imgui.checkbox("Invert Right Y##NatIRY", prof.invert_ry)
+            changed |= ch
+
+            if changed:
+                self.core.save_native_profile(self.active_port)
+
+        imgui.end_child()
         imgui.end()

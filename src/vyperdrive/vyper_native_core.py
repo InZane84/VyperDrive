@@ -422,3 +422,269 @@ class VyperNativeCore:
         if getattr(self, "_initialized", False):
             self.lib.vyper_shutdown()
             self._initialized = False
+
+
+# =============================================================================
+# Direct SDL2 -> VyperPadState Native Controller Mapping (No Libretro RetroPad)
+# =============================================================================
+import json
+import sdl2
+
+NATIVE_PAD_ACTIONS: list[tuple[int, str, str]] = [
+    (0,  "Cross (South)",     "Face"),
+    (8,  "Circle (East)",     "Face"),
+    (1,  "Square (West)",     "Face"),
+    (9,  "Triangle (North)",  "Face"),
+    (4,  "D-Pad Up",          "D-Pad"),
+    (5,  "D-Pad Down",        "D-Pad"),
+    (6,  "D-Pad Left",        "D-Pad"),
+    (7,  "D-Pad Right",       "D-Pad"),
+    (10, "L1 (LB)",           "Shoulder"),
+    (11, "R1 (RB)",           "Shoulder"),
+    (12, "L2 Digital",        "Shoulder"),
+    (13, "R2 Digital",        "Shoulder"),
+    (14, "L3 (Left Stick)",   "Stick"),
+    (15, "R3 (Right Stick)",  "Stick"),
+    (2,  "Select / Share",    "System"),
+    (3,  "Start / Options",   "System"),
+]
+
+NATIVE_AXIS_SLOTS: list[tuple[str, str]] = [
+    ("lx", "Left Stick X"),
+    ("ly", "Left Stick Y"),
+    ("rx", "Right Stick X"),
+    ("ry", "Right Stick Y"),
+    ("l2", "L2 Analog Trigger"),
+    ("r2", "R2 Analog Trigger"),
+]
+
+def _sdl_axis_name(axis_id: int | None) -> str:
+    if axis_id is None:
+        return "Unbound"
+    names = {
+        sdl2.SDL_CONTROLLER_AXIS_LEFTX: "Left Stick X",
+        sdl2.SDL_CONTROLLER_AXIS_LEFTY: "Left Stick Y",
+        sdl2.SDL_CONTROLLER_AXIS_RIGHTX: "Right Stick X",
+        sdl2.SDL_CONTROLLER_AXIS_RIGHTY: "Right Stick Y",
+        sdl2.SDL_CONTROLLER_AXIS_TRIGGERLEFT: "L2 Trigger Axis",
+        sdl2.SDL_CONTROLLER_AXIS_TRIGGERRIGHT: "R2 Trigger Axis",
+    }
+    return names.get(axis_id, f"Axis {axis_id}")
+
+def _sdl_btn_name(btn_id: int | None) -> str:
+    if btn_id is None:
+        return "Unbound"
+    if btn_id == -100:
+        return "L2 Trigger (>25%)"
+    if btn_id == -101:
+        return "R2 Trigger (>25%)"
+    names = {
+        sdl2.SDL_CONTROLLER_BUTTON_A: "Cross / A",
+        sdl2.SDL_CONTROLLER_BUTTON_B: "Circle / B",
+        sdl2.SDL_CONTROLLER_BUTTON_X: "Square / X",
+        sdl2.SDL_CONTROLLER_BUTTON_Y: "Triangle / Y",
+        sdl2.SDL_CONTROLLER_BUTTON_BACK: "Share / Back",
+        sdl2.SDL_CONTROLLER_BUTTON_GUIDE: "PS / Guide",
+        sdl2.SDL_CONTROLLER_BUTTON_START: "Options / Start",
+        sdl2.SDL_CONTROLLER_BUTTON_LEFTSTICK: "L3",
+        sdl2.SDL_CONTROLLER_BUTTON_RIGHTSTICK: "R3",
+        sdl2.SDL_CONTROLLER_BUTTON_LEFTSHOULDER: "L1 / LB",
+        sdl2.SDL_CONTROLLER_BUTTON_RIGHTSHOULDER: "R1 / RB",
+        sdl2.SDL_CONTROLLER_BUTTON_DPAD_UP: "D-Pad Up",
+        sdl2.SDL_CONTROLLER_BUTTON_DPAD_DOWN: "D-Pad Down",
+        sdl2.SDL_CONTROLLER_BUTTON_DPAD_LEFT: "D-Pad Left",
+        sdl2.SDL_CONTROLLER_BUTTON_DPAD_RIGHT: "D-Pad Right",
+    }
+    return names.get(btn_id, f"Pad Btn {btn_id}")
+
+def _sdl_key_name(sym: int | None) -> str:
+    if sym is None:
+        return "Unbound"
+    raw = sdl2.SDL_GetKeyName(sym)
+    return raw.decode("utf-8", errors="replace") if raw else f"Key {sym}"
+
+
+class NativeControlProfile:
+    def __init__(self) -> None:
+        self.pad_btn_for_bit: dict[int, int] = {}
+        self.key_for_bit: dict[int, int] = {}
+        self.axis_map: dict[str, int] = {}
+        self.left_deadzone: int = 4500
+        self.right_deadzone: int = 4500
+        self.trigger_threshold: int = 8000
+        self.invert_lx: bool = False
+        self.invert_ly: bool = False
+        self.invert_rx: bool = False
+        self.invert_ry: bool = False
+        self.reset_defaults()
+
+    def reset_defaults(self) -> None:
+        self.pad_btn_for_bit = {
+            0:  sdl2.SDL_CONTROLLER_BUTTON_A,
+            8:  sdl2.SDL_CONTROLLER_BUTTON_B,
+            1:  sdl2.SDL_CONTROLLER_BUTTON_X,
+            9:  sdl2.SDL_CONTROLLER_BUTTON_Y,
+            4:  sdl2.SDL_CONTROLLER_BUTTON_DPAD_UP,
+            5:  sdl2.SDL_CONTROLLER_BUTTON_DPAD_DOWN,
+            6:  sdl2.SDL_CONTROLLER_BUTTON_DPAD_LEFT,
+            7:  sdl2.SDL_CONTROLLER_BUTTON_DPAD_RIGHT,
+            10: sdl2.SDL_CONTROLLER_BUTTON_LEFTSHOULDER,
+            11: sdl2.SDL_CONTROLLER_BUTTON_RIGHTSHOULDER,
+            12: -100,
+            13: -101,
+            14: sdl2.SDL_CONTROLLER_BUTTON_LEFTSTICK,
+            15: sdl2.SDL_CONTROLLER_BUTTON_RIGHTSTICK,
+            2:  sdl2.SDL_CONTROLLER_BUTTON_BACK,
+            3:  sdl2.SDL_CONTROLLER_BUTTON_START,
+        }
+        self.key_for_bit = {
+            0:  sdl2.SDLK_x,
+            8:  sdl2.SDLK_c,
+            1:  sdl2.SDLK_z,
+            9:  sdl2.SDLK_s,
+            4:  sdl2.SDLK_UP,
+            5:  sdl2.SDLK_DOWN,
+            6:  sdl2.SDLK_LEFT,
+            7:  sdl2.SDLK_RIGHT,
+            10: sdl2.SDLK_a,
+            11: sdl2.SDLK_d,
+            12: sdl2.SDLK_q,
+            13: sdl2.SDLK_e,
+            14: sdl2.SDLK_1,
+            15: sdl2.SDLK_2,
+            2:  sdl2.SDLK_RSHIFT,
+            3:  sdl2.SDLK_RETURN,
+        }
+        self.axis_map = {
+            "lx": sdl2.SDL_CONTROLLER_AXIS_LEFTX,
+            "ly": sdl2.SDL_CONTROLLER_AXIS_LEFTY,
+            "rx": sdl2.SDL_CONTROLLER_AXIS_RIGHTX,
+            "ry": sdl2.SDL_CONTROLLER_AXIS_RIGHTY,
+            "l2": sdl2.SDL_CONTROLLER_AXIS_TRIGGERLEFT,
+            "r2": sdl2.SDL_CONTROLLER_AXIS_TRIGGERRIGHT,
+        }
+        self.left_deadzone = 4500
+        self.right_deadzone = 4500
+        self.trigger_threshold = 8000
+        self.invert_lx = False
+        self.invert_ly = False
+        self.invert_rx = False
+        self.invert_ry = False
+
+    def save(self, path: Path) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        data = {
+            "pad_btn_for_bit": {str(k): int(v) for k, v in self.pad_btn_for_bit.items()},
+            "key_for_bit": {str(k): int(v) for k, v in self.key_for_bit.items()},
+            "axis_map": {k: int(v) for k, v in self.axis_map.items()},
+            "left_deadzone": int(self.left_deadzone),
+            "right_deadzone": int(self.right_deadzone),
+            "trigger_threshold": int(self.trigger_threshold),
+            "invert_lx": bool(self.invert_lx),
+            "invert_ly": bool(self.invert_ly),
+            "invert_rx": bool(self.invert_rx),
+            "invert_ry": bool(self.invert_ry),
+        }
+        path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+
+    @classmethod
+    def load(cls, path: Path) -> NativeControlProfile:
+        prof = cls()
+        if not path.exists():
+            return prof
+        try:
+            d = json.loads(path.read_text(encoding="utf-8"))
+            if "pad_btn_for_bit" in d:
+                prof.pad_btn_for_bit = {int(k): int(v) for k, v in d["pad_btn_for_bit"].items()}
+            if "key_for_bit" in d:
+                prof.key_for_bit = {int(k): int(v) for k, v in d["key_for_bit"].items()}
+            if "axis_map" in d:
+                prof.axis_map.update({str(k): int(v) for k, v in d["axis_map"].items()})
+            prof.left_deadzone = int(d.get("left_deadzone", prof.left_deadzone))
+            prof.right_deadzone = int(d.get("right_deadzone", prof.right_deadzone))
+            prof.trigger_threshold = int(d.get("trigger_threshold", prof.trigger_threshold))
+            prof.invert_lx = bool(d.get("invert_lx", False))
+            prof.invert_ly = bool(d.get("invert_ly", False))
+            prof.invert_rx = bool(d.get("invert_rx", False))
+            prof.invert_ry = bool(d.get("invert_ry", False))
+        except Exception:
+            pass
+        return prof
+
+
+def _attach_native_input_methods() -> None:
+    def _native_profile_path(self, port: int = 0) -> Path:
+        slug = "".join(c.lower() if c.isalnum() else "_" for c in self.core_name).strip("_") or "native"
+        suffix = "" if port == 0 else f"_p{port + 1}"
+        return Path.home() / ".config" / "vyperdrive" / f"native_controls_{slug}{suffix}.json"
+
+    def get_native_profile(self, port: int = 0) -> NativeControlProfile:
+        if not hasattr(self, "_native_profiles"):
+            self._native_profiles = {}
+        if port not in self._native_profiles:
+            self._native_profiles[port] = NativeControlProfile.load(self._native_profile_path(port))
+        return self._native_profiles[port]
+
+    def save_native_profile(self, port: int = 0) -> None:
+        self.get_native_profile(port).save(self._native_profile_path(port))
+
+    def set_native_button_bit(self, port: int, bit_idx: int, pressed: bool) -> None:
+        if 0 <= port < 4 and 0 <= bit_idx < 32:
+            if pressed:
+                self._pads[port].buttons |= (1 << bit_idx)
+            else:
+                self._pads[port].buttons &= ~(1 << bit_idx)
+
+    def set_native_axis_raw(self, port: int, sdl_axis: int, raw_val: int) -> None:
+        if not (0 <= port < 4):
+            return
+        prof = self.get_native_profile(port)
+        val = max(-32767, min(32767, int(raw_val)))
+        for slot, mapped_axis in prof.axis_map.items():
+            if mapped_axis != sdl_axis:
+                continue
+            if slot in ("lx", "ly"):
+                dz = prof.left_deadzone
+                inv = prof.invert_lx if slot == "lx" else prof.invert_ly
+                v = 0 if abs(val) < dz else (-val if inv else val)
+                setattr(self._pads[port], slot, max(-32767, min(32767, v)))
+            elif slot in ("rx", "ry"):
+                dz = prof.right_deadzone
+                inv = prof.invert_rx if slot == "rx" else prof.invert_ry
+                v = 0 if abs(val) < dz else (-val if inv else val)
+                setattr(self._pads[port], slot, max(-32767, min(32767, v)))
+            elif slot in ("l2", "r2"):
+                trig = max(0, val)
+                u8 = max(0, min(255, trig >> 7))
+                setattr(self._pads[port], slot, u8)
+                virt_btn = -100 if slot == "l2" else -101
+                pressed = trig > prof.trigger_threshold
+                for bit_idx, bound_btn in prof.pad_btn_for_bit.items():
+                    if bound_btn == virt_btn:
+                        self.set_native_button_bit(port, bit_idx, pressed)
+
+    def clear_native_port(self, port: int) -> None:
+        if 0 <= port < 4:
+            self._pads[port] = VyperPadState()
+
+    def get_pad_snapshot(self, port: int = 0) -> dict[str, int]:
+        p = self._pads[port if 0 <= port < 4 else 0]
+        return {
+            "buttons": int(p.buttons),
+            "lx": int(p.lx),
+            "ly": int(p.ly),
+            "rx": int(p.rx),
+            "ry": int(p.ry),
+            "l2": int(p.l2),
+            "r2": int(p.r2),
+        }
+
+    VyperNativeCore._native_profile_path = _native_profile_path
+    VyperNativeCore.get_native_profile = get_native_profile
+    VyperNativeCore.save_native_profile = save_native_profile
+    VyperNativeCore.set_native_button_bit = set_native_button_bit
+    VyperNativeCore.set_native_axis_raw = set_native_axis_raw
+    VyperNativeCore.clear_native_port = clear_native_port
+    VyperNativeCore.get_pad_snapshot = get_pad_snapshot
+
+_attach_native_input_methods()
