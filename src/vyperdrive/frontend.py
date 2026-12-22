@@ -3179,7 +3179,7 @@ def run_core(
                 win_w, win_h = ctypes.c_int(0), ctypes.c_int(0)
                 sdl2.SDL_GetWindowSize(window, ctypes.byref(win_w), ctypes.byref(win_h))
                 hw_aspect = getattr(core, "aspect_ratio", 0.0)
-                if hw_aspect <= 0.0:
+                if hw_aspect == 0.0:
                     hw_aspect = core.frame_width / max(1.0, float(core.frame_height))
                 (sdx, sdy, sdw, sdh), hw_gl_rect = _calc_dock_rects(win_w.value, win_h.value, hw_aspect)
                 sdl_dst = sdl2.SDL_Rect(sdx, sdy, sdw, sdh)
@@ -3272,7 +3272,7 @@ def run_core(
                 win_w, win_h = ctypes.c_int(0), ctypes.c_int(0)
                 sdl2.SDL_GetWindowSize(window, ctypes.byref(win_w), ctypes.byref(win_h))
                 aspect = getattr(core, "aspect_ratio", 0.0)
-                if aspect <= 0.0:
+                if aspect == 0.0:
                     aspect = core.frame_width / max(1.0, float(core.frame_height))
                 (sdx, sdy, sdw, sdh), (dst_x, dst_y, dst_w, dst_h) = _calc_dock_rects(win_w.value, win_h.value, aspect)
                 sdl_dst = sdl2.SDL_Rect(sdx, sdy, sdw, sdh)
@@ -3330,7 +3330,7 @@ def run_core(
                 sdl_aspect = 0.0
                 if not is_idle:
                     sdl_aspect = getattr(core, "aspect_ratio", 0.0)
-                    if sdl_aspect <= 0.0:
+                    if sdl_aspect == 0.0:
                         sdl_aspect = core.frame_width / max(1.0, float(core.frame_height))
                 (sdx, sdy, sdw, sdh), _ = _calc_dock_rects(win_w.value, win_h.value, sdl_aspect)
                 sdl_dst = sdl2.SDL_Rect(sdx, sdy, sdw, sdh)

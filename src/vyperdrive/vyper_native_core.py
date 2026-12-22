@@ -158,6 +158,8 @@ class VyperNativeCore:
         self.lib.vyper_set_pad.argtypes = [ctypes.c_int32, ctypes.POINTER(VyperPadState)]
         self.lib.vyper_set_option.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
         self.lib.vyper_set_option.restype = ctypes.c_bool
+        if hasattr(self.lib, "vyper_get_display_aspect"):
+            self.lib.vyper_get_display_aspect.restype = ctypes.c_float
         self.lib.vyper_serialize_size.restype = ctypes.c_size_t
         self.lib.vyper_serialize.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
         self.lib.vyper_serialize.restype = ctypes.c_bool
@@ -255,6 +257,8 @@ class VyperNativeCore:
     def set_core_option(self, key: str, value: str) -> None:
         self.core_options[key] = value
         self.lib.vyper_set_option(key.encode("utf-8"), value.encode("utf-8"))
+        if hasattr(self.lib, "vyper_get_display_aspect"):
+            self.aspect_ratio = float(self.lib.vyper_get_display_aspect())
 
     def load_rom(self, rom_path: str | os.PathLike[str] | None = None) -> VyperSystemAVInfo:
         if self.game_loaded:
@@ -265,7 +269,10 @@ class VyperNativeCore:
             raise RuntimeError(f"{self.core_name} failed to load {rom_path or 'BIOS'}")
         self.game_loaded = True
         self.frame_width, self.frame_height = vav.base_width or 640, vav.base_height or 480
-        self.aspect_ratio = float(vav.aspect_ratio) if vav.aspect_ratio > 0 else (4.0 / 3.0)
+        if hasattr(self.lib, "vyper_get_display_aspect"):
+            self.aspect_ratio = float(self.lib.vyper_get_display_aspect())
+        else:
+            self.aspect_ratio = float(vav.aspect_ratio) if vav.aspect_ratio > 0 else (4.0 / 3.0)
         return VyperSystemAVInfo(
             geometry=VyperGameGeometry(self.frame_width, self.frame_height, vav.max_width or 1920, vav.max_height or 1440, self.aspect_ratio),
             timing=VyperSystemTiming(vav.fps or 59.94, vav.sample_rate or 48000.0),

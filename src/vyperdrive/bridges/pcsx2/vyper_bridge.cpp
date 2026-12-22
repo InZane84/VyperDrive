@@ -42,6 +42,7 @@ static std::string g_save_dir;
 static MemorySettingsInterface g_base_settings;
 static MemorySettingsInterface g_secrets_settings;
 static std::atomic<bool> g_running{false};
+static std::atomic<float> g_display_aspect{4.0f / 3.0f};
 static std::thread g_cpu_thread;
 static std::mutex g_frame_mtx;
 static std::condition_variable g_frame_cv;
@@ -959,7 +960,7 @@ VYPER_API bool vyper_set_option(const char *key, const char *value) {
 
     // Graphics - Display
     } else if (k == "pcsx2_renderer") { g_base_settings.SetIntValue("EmuCore/GS", "Renderer", v == "Vulkan" ? 14 : v == "Software" ? 13 : v == "Auto" ? -1 : 12);
-    } else if (k == "pcsx2_aspect") { g_base_settings.SetStringValue("EmuCore/GS", "AspectRatio", v == "Stretch" ? "Stretch" : v == "4:3" ? "4:3" : v == "16:9" ? "16:9" : v == "10:7" ? "10:7" : "Auto 4:3/3:2");
+    } else if (k == "pcsx2_aspect") { g_base_settings.SetStringValue("EmuCore/GS", "AspectRatio", v == "Stretch" ? "Stretch" : v == "4:3" ? "4:3" : v == "16:9" ? "16:9" : v == "10:7" ? "10:7" : "Auto 4:3/3:2"); g_display_aspect.store(v == "Stretch" ? -1.0f : v == "16:9" ? (16.0f / 9.0f) : v == "10:7" ? (10.0f / 7.0f) : (4.0f / 3.0f));
     } else if (k == "pcsx2_fmv_aspect") { g_base_settings.SetStringValue("EmuCore/GS", "FMVAspectRatioSwitch", v == "Auto 4:3/3:2" ? "Auto 4:3/3:2" : v == "4:3" ? "4:3" : v == "16:9" ? "16:9" : v == "10:7" ? "10:7" : "Off");
     } else if (k == "pcsx2_deinterlace") {
         static constexpr const char* kD[] = {"Automatic","None","Weave tff","Weave bff","Bob tff","Bob bff","Blend tff","Blend bff","Adaptive tff","Adaptive bff"};
@@ -1101,6 +1102,8 @@ VYPER_API bool vyper_set_option(const char *key, const char *value) {
     }
     return true;
 }
+
+VYPER_API float vyper_get_display_aspect(void) { return g_display_aspect.load(); }
 
 VYPER_API size_t vyper_serialize_size(void) { return 0; }
 VYPER_API bool vyper_serialize(void *, size_t) { return false; }
