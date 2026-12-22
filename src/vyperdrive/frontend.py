@@ -159,7 +159,15 @@ RETROPAD_NAMES: dict[int, str] = {
 
 
 def format_controller_mappings(overlay: VyperOverlay, core_label: str) -> list[str]:
-    """Formats the active overlay RetroPad bindings for console logging."""
+    """Formats the active control bindings (Native SDL2 or Libretro RetroPad) for console logging."""
+    core_obj = getattr(overlay, "core", None)
+    if getattr(core_obj, "is_native_vyper", False):
+        from .vyper_native_core import NATIVE_PAD_ACTIONS, _sdl_btn_name, _sdl_key_name
+        prof = core_obj.get_native_profile(0)
+        return [
+            f"  {label:<18} | Native Bit {bit_idx:<2} | Key: {_sdl_key_name(prof.key_for_bit.get(bit_idx)):<12} | Pad: {_sdl_btn_name(prof.pad_btn_for_bit.get(bit_idx))}"
+            for bit_idx, label, _grp in NATIVE_PAD_ACTIONS
+        ]
     return [
         f"  {action:<12} | RetroPad {rp_name:<6} | Key: {key_txt:<12} | Pad: {pad_txt}"
         for _, action, rp_name, key_txt, pad_txt in overlay.get_control_mapping_rows()
@@ -2795,7 +2803,12 @@ def run_core(
 
                 if event.type == sdl2.SDL_KEYDOWN:
                     sym = event.key.keysym.sym
-                    if sym in key_map:
+                    if getattr(core, "is_native_vyper", False):
+                        prof0 = core.get_native_profile(0)
+                        for b_idx, bound_sym in prof0.key_for_bit.items():
+                            if bound_sym == sym:
+                                core.set_native_button_bit(0, b_idx, True)
+                    elif sym in key_map:
                         kb_bits |= 1 << key_map[sym]
                     elif sym == sdl2.SDLK_BACKSPACE:
                         kb_rewind = True
@@ -2820,7 +2833,12 @@ def run_core(
 
                 elif event.type == sdl2.SDL_KEYUP:
                     sym = event.key.keysym.sym
-                    if sym in key_map:
+                    if getattr(core, "is_native_vyper", False):
+                        prof0 = core.get_native_profile(0)
+                        for b_idx, bound_sym in prof0.key_for_bit.items():
+                            if bound_sym == sym:
+                                core.set_native_button_bit(0, b_idx, False)
+                    elif sym in key_map:
                         kb_bits &= ~(1 << key_map[sym])
                     elif sym == sdl2.SDLK_BACKSPACE:
                         kb_rewind = False
@@ -2839,7 +2857,9 @@ def run_core(
                             sdl2.SDL_GameControllerClose(ctrl)
                         pad_bits[port] = 0
                         stick_bits[port] = 0
-                        if core is not None:
+                        if core is not None and getattr(core, "is_native_vyper", False):
+                            core.clear_native_port(port)
+                        elif core is not None:
                             for idx in (
                                 RETRO_DEVICE_INDEX_ANALOG_LEFT,
                                 RETRO_DEVICE_INDEX_ANALOG_RIGHT,
@@ -2857,22 +2877,37 @@ def run_core(
                 elif event.type == sdl2.SDL_CONTROLLERBUTTONDOWN:
                     port = inst_to_port.get(int(event.cbutton.which))
                     if port is not None:
-                        p_map = overlay.bindings_for_port(port).pad_btn_map
-                        btn = event.cbutton.button
-                        if btn in p_map:
-                            pad_bits[port] |= 1 << p_map[btn]
+                        btn = int(event.cbutton.button)
+                        if getattr(core, "is_native_vyper", False):
+                            prof = core.get_native_profile(port)
+                            for b_idx, bound_btn in prof.pad_btn_for_bit.items():
+                                if bound_btn == btn:
+                                    core.set_native_button_bit(port, b_idx, True)
+                        else:
+                            p_map = overlay.bindings_for_port(port).pad_btn_map
+                            if btn in p_map:
+                                pad_bits[port] |= 1 << p_map[btn]
 
                 elif event.type == sdl2.SDL_CONTROLLERBUTTONUP:
                     port = inst_to_port.get(int(event.cbutton.which))
                     if port is not None:
-                        p_map = overlay.bindings_for_port(port).pad_btn_map
-                        btn = event.cbutton.button
-                        if btn in p_map:
-                            pad_bits[port] &= ~(1 << p_map[btn])
+                        btn = int(event.cbutton.button)
+                        if getattr(core, "is_native_vyper", False):
+                            prof = core.get_native_profile(port)
+                            for b_idx, bound_btn in prof.pad_btn_for_bit.items():
+                                if bound_btn == btn:
+                                    core.set_native_button_bit(port, b_idx, False)
+                        else:
+                            p_map = overlay.bindings_for_port(port).pad_btn_map
+                            if btn in p_map:
+                                pad_bits[port] &= ~(1 << p_map[btn])
 
                 elif event.type == sdl2.SDL_CONTROLLERAXISMOTION:
                     port = inst_to_port.get(int(event.caxis.which))
                     if port is None:
+                        continue
+                    if getattr(core, "is_native_vyper", False):
+                        core.set_native_axis_raw(port, int(event.caxis.axis), int(event.caxis.value))
                         continue
                     p_map = overlay.bindings_for_port(port).pad_btn_map
                     axis = event.caxis.axis
@@ -3021,8 +3056,9 @@ def run_core(
                 else:
                     overlay.script_engine.update_bits(p1_retro_bits, p2_retro_bits)
                     eff_p2_bits = (p1_retro_bits & ~(1 << RETRO_DEVICE_ID_JOYPAD_START)) if overlay.script_engine.solo_route_p1_to_p2 else p2_retro_bits
-                    apply_retro_bits(core, p1_retro_bits, port=0)
-                    apply_retro_bits(core, eff_p2_bits, port=1)
+                    if not getattr(core, "is_native_vyper", False):
+                        apply_retro_bits(core, p1_retro_bits, port=0)
+                        apply_retro_bits(core, eff_p2_bits, port=1)
 
                     overlay.script_engine.step_frame()
                     core.step_frame()

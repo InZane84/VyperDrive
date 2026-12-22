@@ -1476,9 +1476,14 @@ class VyperOverlay:
         """Updates the Controls menu with the active core's button labels and loads P1/P2 profiles."""
         self.core_name = core_name or "default"
         self.core_descriptors = dict(descriptors)
+        self.listening_for = None
+        self.native_listening_for = None
+        if getattr(self.core, "is_native_vyper", False):
+            self.core.get_native_profile(0)
+            self.core.get_native_profile(1)
+            return
         self.bindings_by_port[0] = ControlBindings.load(self._bindings_path_for(self.core_name, 0))
         self.bindings_by_port[1] = ControlBindings.load(self._bindings_path_for(self.core_name, 1))
-        self.listening_for = None
 
     def set_valid_extensions(self, extensions: list[str] | set[str]) -> None:
         """Restricts the ROM file browser to the active core's supported extensions."""
@@ -2459,74 +2464,77 @@ class VyperOverlay:
             # --- Controls Dropdown ---
             if imgui.begin_menu("Controls"):
                 if getattr(self.core, "is_native_vyper", False):
-                    if imgui.button("Native Controller & Visualizer...", imgui.ImVec2(-1.0, 0.0)):
+                    imgui.text_colored(self._theme_accent(), f"Native SDL2 Profile: {self._display_core_name()}")
+                    imgui.text_disabled("Libretro RetroPad layer is disabled for this core.")
+                    if imgui.button("Open Native Controller & Visualizer...", imgui.ImVec2(-1.0, 0.0)):
                         self.show_native_controls = True
                         imgui.close_current_popup()
-                    imgui.separator()
-                imgui.text("Player Port:")
-                imgui.same_line()
-                if imgui.radio_button("Port 1 (P1)", self.active_port == 0):
-                    self.active_port = 0
-                    self.listening_for = None
-                imgui.same_line()
-                if imgui.radio_button("Port 2 (P2)", self.active_port == 1):
-                    self.active_port = 1
-                    self.listening_for = None
-                imgui.separator()
-
-                rows = self.get_control_mapping_rows()
-                if self.listening_for is not None:
-                    mode, target_retro_id = self.listening_for
-                    btn_label = self.core_descriptors.get(
-                        (self.active_port, target_retro_id),
-                        RETROPAD_NAMES.get(target_retro_id, str(target_retro_id)),
-                    )
-                    dev_label = "Controller button" if mode == "pad" else "Keyboard key"
-                    imgui.text_colored(
-                        (1.0, 0.85, 0.2, 1.0),
-                        f"Press any {dev_label} for [{btn_label}] (Del to unbind, Esc to cancel)...",
-                    )
+                    imgui.end_menu()
                 else:
-                    imgui.text(f"Profile: {self._display_core_name()} — click a cell to rebind:")
+                    imgui.text("Player Port:")
+                    imgui.same_line()
+                    if imgui.radio_button("Port 1 (P1)", self.active_port == 0):
+                        self.active_port = 0
+                        self.listening_for = None
+                    imgui.same_line()
+                    if imgui.radio_button("Port 2 (P2)", self.active_port == 1):
+                        self.active_port = 1
+                        self.listening_for = None
+                    imgui.separator()
 
-                imgui.separator()
-                table_flags = imgui.TableFlags_.borders_inner_h | imgui.TableFlags_.row_bg
-                if imgui.begin_table("BindMenuTable", 4, table_flags):
-                    imgui.table_setup_column("Core Action")
-                    imgui.table_setup_column("RetroPad")
-                    imgui.table_setup_column("Controller")
-                    imgui.table_setup_column("Keyboard")
-                    imgui.table_headers_row()
+                    rows = self.get_control_mapping_rows()
+                    if self.listening_for is not None:
+                        mode, target_retro_id = self.listening_for
+                        btn_label = self.core_descriptors.get(
+                            (self.active_port, target_retro_id),
+                            RETROPAD_NAMES.get(target_retro_id, str(target_retro_id)),
+                        )
+                        dev_label = "Controller button" if mode == "pad" else "Keyboard key"
+                        imgui.text_colored(
+                            (1.0, 0.85, 0.2, 1.0),
+                            f"Press any {dev_label} for [{btn_label}] (Del to unbind, Esc to cancel)...",
+                        )
+                    else:
+                        imgui.text(f"Profile: {self._display_core_name()} — click a cell to rebind:")
 
-                    for retro_id, action_label, rp_name, key_txt, pad_txt in rows:
-                        imgui.table_next_row()
+                    imgui.separator()
+                    table_flags = imgui.TableFlags_.borders_inner_h | imgui.TableFlags_.row_bg
+                    if imgui.begin_table("BindMenuTable", 4, table_flags):
+                        imgui.table_setup_column("Core Action")
+                        imgui.table_setup_column("RetroPad")
+                        imgui.table_setup_column("Controller")
+                        imgui.table_setup_column("Keyboard")
+                        imgui.table_headers_row()
 
-                        imgui.table_next_column()
-                        imgui.text_unformatted(action_label)
+                        for retro_id, action_label, rp_name, key_txt, pad_txt in rows:
+                            imgui.table_next_row()
 
-                        imgui.table_next_column()
-                        imgui.text_disabled(rp_name)
+                            imgui.table_next_column()
+                            imgui.text_unformatted(action_label)
 
-                        imgui.table_next_column()
-                        wait_pad = self.listening_for == ("pad", retro_id)
-                        p_label = "Press button...##p" if wait_pad else f"{pad_txt}##pad_{retro_id}"
-                        if imgui.button(p_label, (135.0, 0.0)):
-                            self.listening_for = ("pad", retro_id)
+                            imgui.table_next_column()
+                            imgui.text_disabled(rp_name)
 
-                        imgui.table_next_column()
-                        wait_key = self.listening_for == ("key", retro_id)
-                        k_label = "Press key...##k" if wait_key else f"{key_txt}##key_{retro_id}"
-                        if imgui.button(k_label, (115.0, 0.0)):
-                            self.listening_for = ("key", retro_id)
+                            imgui.table_next_column()
+                            wait_pad = self.listening_for == ("pad", retro_id)
+                            p_label = "Press button...##p" if wait_pad else f"{pad_txt}##pad_{retro_id}"
+                            if imgui.button(p_label, (135.0, 0.0)):
+                                self.listening_for = ("pad", retro_id)
 
-                    imgui.end_table()
+                            imgui.table_next_column()
+                            wait_key = self.listening_for == ("key", retro_id)
+                            k_label = "Press key...##k" if wait_key else f"{key_txt}##key_{retro_id}"
+                            if imgui.button(k_label, (115.0, 0.0)):
+                                self.listening_for = ("key", retro_id)
 
-                imgui.separator()
-                if imgui.button("Reset to Defaults"):
-                    self.bindings = ControlBindings()
-                    self.bindings.save(self._bindings_path_for(self.core_name, self.active_port))
-                    self.listening_for = None
-                imgui.end_menu()
+                        imgui.end_table()
+
+                    imgui.separator()
+                    if imgui.button("Reset to Defaults"):
+                        self.bindings = ControlBindings()
+                        self.bindings.save(self._bindings_path_for(self.core_name, self.active_port))
+                        self.listening_for = None
+                    imgui.end_menu()
 
             # --- Video Dropdown ---
             self.ui.font_mgr.draw_menu()
