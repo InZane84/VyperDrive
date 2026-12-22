@@ -403,8 +403,8 @@ static void ApplyPadsOnCPUThread() {
         };
         set_axis(16, 17, state.lx);
         set_axis(18, 19, state.ly);
-        set_axis(20, 21, state.rx);
-        set_axis(22, 23, state.ry);
+        set_axis(20, 21, static_cast<s16>(std::clamp(-static_cast<int>(state.rx), -32767, 32767)));
+        set_axis(22, 23, static_cast<s16>(std::clamp(-static_cast<int>(state.ry), -32767, 32767)));
     }
 }
 
