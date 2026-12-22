@@ -89,6 +89,8 @@ VYPER_API void vyper_step_frame(void);
 VYPER_API void vyper_set_paused(bool paused);
 VYPER_API void vyper_set_pad(int32_t port, const VyperPadState *state);
 VYPER_API bool vyper_set_option(const char *key, const char *value);
+VYPER_API const char *vyper_get_option_description(const char *key);
+VYPER_API float vyper_get_display_aspect(void);
 VYPER_API size_t vyper_serialize_size(void);
 VYPER_API bool vyper_serialize(void *dst, size_t size);
 VYPER_API bool vyper_unserialize(const void *src, size_t size);
