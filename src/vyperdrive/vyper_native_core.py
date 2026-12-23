@@ -1,10 +1,11 @@
+# SPDX-License-Identifier: MIT
+
 from __future__ import annotations
 from collections import deque
 import ctypes, os, threading, time, zlib
 from pathlib import Path
 from dataclasses import dataclass
 
-# Native Vyper ABI constants (wire-compatible with host frontend)
 VYPER_PIXEL_FORMAT_XRGB8888 = 1
 VYPER_GFX_CONTEXT_OPENGL_CORE = 3
 VYPER_MEM_SAVE_RAM = 0

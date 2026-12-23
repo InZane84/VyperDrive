@@ -7,9 +7,9 @@ readme = "README.md"
 #lower this python version requirement to 3.11
 requires-python = ">=3.12"
 
-license = {text = "GPL-2.0-only" }
+license = {text = "MIT" }
 classifiers = [
-    "License :: OSI Approved :: GNU General Public License v2 (GPLv2)",
+    "License :: OSI Approved :: MIT License",
 ]
 authors = [
     { name = "InZane84", email = "dzcarroll@gmail.com" }

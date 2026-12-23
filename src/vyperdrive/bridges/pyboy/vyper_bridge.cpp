@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+
 #include "vyper_core.h"
 
 #define PY_SSIZE_T_CLEAN

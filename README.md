@@ -124,7 +124,7 @@ VyperDrive does not bundle or automatically download copyrighted artwork. To dis
 
 ## License
 
-This project is licensed under the **GNU General Public License v2.0 (GPL-2.0)** — see the [LICENSE](LICENSE) file for details.
+This project is licensed under the **MIT License** — see the [LICENSE](LICENSE) file for details.
 
 ## Credits
 All those who have/are contributing/maintaining:

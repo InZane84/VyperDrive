@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+
 #include "vyper_core.h"
 
 #include "pcsx2/Achievements.h"

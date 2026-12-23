@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+
 #ifndef VYPER_CORE_H
 #define VYPER_CORE_H
 
