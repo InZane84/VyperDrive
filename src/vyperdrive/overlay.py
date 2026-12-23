@@ -3314,8 +3314,19 @@ class VyperOverlay:
             })
             self._dbg_save_profile()
 
+        def _reg_read(name: str) -> int | None:
+            fn = getattr(self.core, "reg_read", None)
+            return fn(str(name)) if (fn is not None and getattr(self.core, "game_loaded", False)) else None
+
+        def _reg_write(name: str, val: int) -> bool:
+            fn = getattr(self.core, "reg_write", None)
+            return bool(fn(str(name), int(val))) if (fn is not None and getattr(self.core, "game_loaded", False)) else False
+
         return {
             "regs": _regs,
+            "reg_read": _reg_read,
+            "reg_write": _reg_write,
+            "register_file": getattr(self.core, "register_file", None),
             "ppu": _ppu,
             "oam": _oam,
             "gb_read": _gb_read,
@@ -4013,16 +4024,67 @@ class VyperOverlay:
                 de = int.from_bytes(raw[8:10], "little")
                 hl = int.from_bytes(raw[10:12], "little")
                 lcdc, stat, scy, scx, ly, lyc = raw[16:22]
-                imgui.text(f"A: {af >> 8:02X}   F: {af & 0xFF:02X}   PC: {pc:04X}")
-                imgui.text(f"B: {bc >> 8:02X}   C: {bc & 0xFF:02X}   SP: {sp:04X}")
-                imgui.text(f"D: {de >> 8:02X}   E: {de & 0xFF:02X}")
-                imgui.text(f"H: {hl >> 8:02X}   L: {hl & 0xFF:02X}")
-                imgui.separator()
-                f_z = "Z" if (af & 0x80) else "-"
-                f_n = "N" if (af & 0x40) else "-"
-                f_h = "H" if (af & 0x20) else "-"
-                f_c = "C" if (af & 0x10) else "-"
-                imgui.text(f"Flags: [{f_z}] [{f_n}] [{f_h}] [{f_c}]")
+                can_edit_reg = hasattr(self.core, "reg_write") and getattr(self.core, "game_loaded", False)
+                if can_edit_reg:
+                    drafts = getattr(self, "_dbg_reg_draft", None)
+                    if drafts is None:
+                        drafts = {}
+                        self._dbg_reg_draft = drafts
+                    def _reg_field(rname: str, cur_val: int, width: int, mask: int) -> None:
+                        fmt_v = f"{cur_val & mask:0{width}X}"
+                        buf = drafts.get(rname, fmt_v)
+                        imgui.text(f"{rname}:")
+                        imgui.same_line(0.0, 3.0)
+                        imgui.set_next_item_width(30.0 if width == 2 else 46.0)
+                        ch, new_s = imgui.input_text(f"##reg_{rname}", buf, imgui.InputTextFlags_.chars_hexadecimal.value | imgui.InputTextFlags_.enter_returns_true.value)
+                        if imgui.is_item_active():
+                            drafts[rname] = new_s
+                        else:
+                            drafts.pop(rname, None)
+                        if ch:
+                            try:
+                                w_val = int(new_s.strip() or "0", 16) & mask
+                                if self.core.reg_write(rname, w_val):
+                                    self.dbg_status_msg = f"Set {rname}=${w_val:0{width}X}"
+                                drafts.pop(rname, None)
+                            except ValueError:
+                                pass
+                    if imgui.begin_table("DbgRegEditTbl", 3, imgui.TableFlags_.sizing_fixed_fit):
+                        imgui.table_next_row()
+                        imgui.table_next_column(); _reg_field("A", af >> 8, 2, 0xFF)
+                        imgui.table_next_column(); _reg_field("F", af & 0xF0, 2, 0xF0)
+                        imgui.table_next_column(); _reg_field("PC", pc, 4, 0xFFFF)
+                        imgui.table_next_row()
+                        imgui.table_next_column(); _reg_field("B", bc >> 8, 2, 0xFF)
+                        imgui.table_next_column(); _reg_field("C", bc & 0xFF, 2, 0xFF)
+                        imgui.table_next_column(); _reg_field("SP", sp, 4, 0xFFFF)
+                        imgui.table_next_row()
+                        imgui.table_next_column(); _reg_field("D", de >> 8, 2, 0xFF)
+                        imgui.table_next_column(); _reg_field("E", de & 0xFF, 2, 0xFF)
+                        imgui.table_next_column(); _reg_field("HL", hl, 4, 0xFFFF)
+                        imgui.end_table()
+                    imgui.text_disabled(f"H: {hl >> 8:02X}   L: {hl & 0xFF:02X}   (Enter to write)")
+                    imgui.separator()
+                    f_cur = af & 0xF0
+                    for fi, (flbl, fbit) in enumerate((("Z", 0x80), ("N", 0x40), ("H", 0x20), ("C", 0x10))):
+                        if fi > 0:
+                            imgui.same_line(0.0, 6.0)
+                        f_chg, f_on = imgui.checkbox(f"{flbl}##dbg_f_{flbl}", bool(f_cur & fbit))
+                        if f_chg:
+                            nf = ((f_cur | fbit) if f_on else (f_cur & ~fbit)) & 0xF0
+                            if self.core.reg_write("F", nf):
+                                self.dbg_status_msg = f"Set F=${nf:02X}"
+                else:
+                    imgui.text(f"A: {af >> 8:02X}   F: {af & 0xFF:02X}   PC: {pc:04X}")
+                    imgui.text(f"B: {bc >> 8:02X}   C: {bc & 0xFF:02X}   SP: {sp:04X}")
+                    imgui.text(f"D: {de >> 8:02X}   E: {de & 0xFF:02X}")
+                    imgui.text(f"H: {hl >> 8:02X}   L: {hl & 0xFF:02X}")
+                    imgui.separator()
+                    f_z = "Z" if (af & 0x80) else "-"
+                    f_n = "N" if (af & 0x40) else "-"
+                    f_h = "H" if (af & 0x20) else "-"
+                    f_c = "C" if (af & 0x10) else "-"
+                    imgui.text(f"Flags: [{f_z}] [{f_n}] [{f_h}] [{f_c}]")
                 imgui.separator()
                 imgui.text(f"Scanline (LY): {ly:3d} (${ly:02X})")
                 imgui.text(f"LYC: {lyc:3d}  Mode: {stat & 3}")

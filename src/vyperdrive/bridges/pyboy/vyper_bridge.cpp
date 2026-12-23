@@ -1284,4 +1284,52 @@ VYPER_API bool vyper_mem_read_slice(int32_t bank, uint16_t start_addr, uint16_t 
     return ok && !tmp.empty();
 }
 
+static bool GetRegMask(std::string_view name, uint64_t& out_mask) {
+    if (name == "A" || name == "B" || name == "C" || name == "D" || name == "E") { out_mask = 0xFFu; return true; }
+    if (name == "F") { out_mask = 0xF0u; return true; }
+    if (name == "HL" || name == "SP" || name == "PC") { out_mask = 0xFFFFu; return true; }
+    return false;
+}
+
+VYPER_API bool vyper_reg_read(const char* name, uint64_t* out_val) {
+    if (!g_pyboy_inst || !name || !out_val) return false;
+    uint64_t mask = 0;
+    if (!GetRegMask(name, mask)) return false;
+    PyGILState_STATE gstate = PyGILState_Ensure();
+    bool ok = false;
+    PyObject* rf = PyObject_GetAttrString(g_pyboy_inst, "register_file");
+    if (rf) {
+        PyObject* v = PyObject_GetAttrString(rf, name);
+        if (v) {
+            const unsigned long long raw = PyLong_AsUnsignedLongLong(v);
+            if (!PyErr_Occurred()) { *out_val = static_cast<uint64_t>(raw) & mask; ok = true; }
+            Py_DECREF(v);
+        }
+        Py_DECREF(rf);
+    }
+    PyErr_Clear();
+    PyGILState_Release(gstate);
+    return ok;
+}
+
+VYPER_API bool vyper_reg_write(const char* name, uint64_t val) {
+    if (!g_pyboy_inst || !name) return false;
+    uint64_t mask = 0;
+    if (!GetRegMask(name, mask)) return false;
+    PyGILState_STATE gstate = PyGILState_Ensure();
+    bool ok = false;
+    PyObject* rf = PyObject_GetAttrString(g_pyboy_inst, "register_file");
+    if (rf) {
+        PyObject* v_obj = PyLong_FromUnsignedLongLong(static_cast<unsigned long long>(val & mask));
+        if (v_obj) {
+            ok = (PyObject_SetAttrString(rf, name, v_obj) == 0);
+            Py_DECREF(v_obj);
+        }
+        Py_DECREF(rf);
+    }
+    PyErr_Clear();
+    PyGILState_Release(gstate);
+    return ok;
+}
+
 }  // extern "C"

@@ -79,6 +79,30 @@ class VyperInitConfig(ctypes.Structure):
                 ("gfx_api", ctypes.c_int32), ("sample_rate", ctypes.c_uint32),
                 ("gl_context_handle", ctypes.c_void_p), ("vk_instance", ctypes.c_void_p)]
 
+class _RegisterFileProxy:
+    """PyBoyRegisterFile-compatible R/W view backed by vyper_reg_read / vyper_reg_write."""
+    _MASKS = {"A": 0xFF, "F": 0xF0, "B": 0xFF, "C": 0xFF, "D": 0xFF, "E": 0xFF, "HL": 0xFFFF, "SP": 0xFFFF, "PC": 0xFFFF}
+    def __init__(self, core: VyperNativeCore):
+        object.__setattr__(self, "_core", core)
+    def _get(self, name: str) -> int:
+        v = self._core.reg_read(name)
+        return 0 if v is None else (int(v) & self._MASKS[name])
+    def _set(self, name: str, val: int) -> None:
+        self._core.reg_write(name, int(val) & self._MASKS[name])
+    A = property(lambda s: s._get("A"), lambda s, v: s._set("A", v))
+    F = property(lambda s: s._get("F"), lambda s, v: s._set("F", v))
+    B = property(lambda s: s._get("B"), lambda s, v: s._set("B", v))
+    C = property(lambda s: s._get("C"), lambda s, v: s._set("C", v))
+    D = property(lambda s: s._get("D"), lambda s, v: s._set("D", v))
+    E = property(lambda s: s._get("E"), lambda s, v: s._set("E", v))
+    HL = property(lambda s: s._get("HL"), lambda s, v: s._set("HL", v))
+    SP = property(lambda s: s._get("SP"), lambda s, v: s._set("SP", v))
+    PC = property(lambda s: s._get("PC"), lambda s, v: s._set("PC", v))
+    def __repr__(self) -> str:
+        return (f"RegisterFile(A={self.A:02X} F={self.F:02X} B={self.B:02X} C={self.C:02X} "
+                f"D={self.D:02X} E={self.E:02X} HL={self.HL:04X} SP={self.SP:04X} PC={self.PC:04X})")
+
+
 class VyperNativeCore:
     is_native_vyper = True
 
@@ -185,6 +209,12 @@ class VyperNativeCore:
         if hasattr(self.lib, "vyper_get_cartridge_title"):
             self.lib.vyper_get_cartridge_title.argtypes = []
             self.lib.vyper_get_cartridge_title.restype = ctypes.c_char_p
+        if hasattr(self.lib, "vyper_reg_read"):
+            self.lib.vyper_reg_read.argtypes = [ctypes.c_char_p, ctypes.POINTER(ctypes.c_uint64)]
+            self.lib.vyper_reg_read.restype = ctypes.c_bool
+        if hasattr(self.lib, "vyper_reg_write"):
+            self.lib.vyper_reg_write.argtypes = [ctypes.c_char_p, ctypes.c_uint64]
+            self.lib.vyper_reg_write.restype = ctypes.c_bool
 
     def _parse_options(self) -> None:
         cnt = ctypes.c_size_t(0)
@@ -401,6 +431,27 @@ class VyperNativeCore:
         if not self.lib.vyper_mem_read_slice(b, int(start_addr) & 0xFFFF, n, buf):
             return None
         return buf.raw
+
+    def reg_read(self, name: str) -> int | None:
+        if not self.game_loaded or not hasattr(self.lib, "vyper_reg_read"):
+            return None
+        out = ctypes.c_uint64(0)
+        if not self.lib.vyper_reg_read(str(name).encode("ascii"), ctypes.byref(out)):
+            return None
+        return int(out.value)
+
+    def reg_write(self, name: str, val: int) -> bool:
+        if not self.game_loaded or not hasattr(self.lib, "vyper_reg_write"):
+            return False
+        return bool(self.lib.vyper_reg_write(str(name).encode("ascii"), int(val) & 0xFFFFFFFFFFFFFFFF))
+
+    @property
+    def register_file(self) -> _RegisterFileProxy | None:
+        if not hasattr(self.lib, "vyper_reg_read") or not hasattr(self.lib, "vyper_reg_write"):
+            return None
+        if not hasattr(self, "_reg_file_proxy"):
+            self._reg_file_proxy = _RegisterFileProxy(self)
+        return self._reg_file_proxy
 
     def get_memory_view(self, region: int) -> memoryview | None:
         ptr, sz = ctypes.c_void_p(), ctypes.c_size_t(0)
