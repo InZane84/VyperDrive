@@ -3197,6 +3197,13 @@ class VyperOverlay:
         self._dbg_symbols = syms
         self._dbg_sym_by_addr = by_addr
 
+    def _gb_rom_bank(self) -> int:
+        telem = self.hw.get("gb_telemetry")
+        if telem is not None and len(telem) >= 35:
+            raw = bytes(telem[33:35])
+            return raw[0] | (raw[1] << 8)
+        return 1
+
     def _dbg_sym_matches(self, addr: int) -> list[tuple[int, str]]:
         a = addr & 0xFFFF
         by_addr = getattr(self, "_dbg_sym_by_addr", None)
@@ -3206,6 +3213,10 @@ class VyperOverlay:
         if a < 0x4000:
             b0 = [h for h in hits if h[0] == 0]
             return b0 or hits
+        if a < 0x8000:
+            rb = self._gb_rom_bank()
+            bx = [h for h in hits if h[0] == rb]
+            return bx or hits
         return hits
 
     def _dbg_sym_label(self, addr: int) -> str:
@@ -3242,6 +3253,7 @@ class VyperOverlay:
                         "h": (hl >> 8) & 0xFF, "l": hl & 0xFF,
                         "z": bool(f & 0x80), "n": bool(f & 0x40),
                         "h_flag": bool(f & 0x20), "c_flag": bool(f & 0x10),
+                        "rom_bank": self._gb_rom_bank(),
                     }
             m68k = self._read_m68k_regs()
             return dict(m68k) if m68k else {}
@@ -3387,8 +3399,10 @@ class VyperOverlay:
                 val = fn(a)
                 if val is not None:
                     return int(val) & 0xFF
-            if a < 0x8000 and self._dbg_rom_bytes and a < len(self._dbg_rom_bytes):
-                return self._dbg_rom_bytes[a]
+            if a < 0x8000 and self._dbg_rom_bytes:
+                rom_off = a if a < 0x4000 else (self._gb_rom_bank() * 0x4000 + (a - 0x4000))
+                if rom_off < len(self._dbg_rom_bytes):
+                    return self._dbg_rom_bytes[rom_off]
             wram_mv = self.hw.get("wram")
             vram_mv = self.hw.get("vram")
             sram_mv = self.hw.get("sram")
@@ -3456,28 +3470,26 @@ class VyperOverlay:
 
         if not is_gb or not self.show_debugger_lite:
             if is_gb and self._pyboy_hooked_addrs:
-                for addr in list(self._pyboy_hooked_addrs):
-                    bank = 0 if addr < 0x4000 else 1
+                for bank, addr in list(self._pyboy_hooked_addrs):
                     core.hook_deregister(bank, addr)
                 self._pyboy_hooked_addrs.clear()
             return
 
+        cur_rb = self._gb_rom_bank()
         desired = {
-            int(a) & 0xFFFF
+            (0 if (int(a) & 0xFFFF) < 0x4000 else cur_rb, int(a) & 0xFFFF)
             for a, en in self.dbg_breakpoints.items()
             if en and (int(a) & 0xFFFF) < 0x8000
         }
-        for addr in list(self._pyboy_hooked_addrs - desired):
-            bank = 0 if addr < 0x4000 else 1
+        for bank, addr in list(self._pyboy_hooked_addrs - desired):
             core.hook_deregister(bank, addr)
-            self._pyboy_hooked_addrs.discard(addr)
+            self._pyboy_hooked_addrs.discard((bank, addr))
 
-        for addr in desired - self._pyboy_hooked_addrs:
-            bank = 0 if addr < 0x4000 else 1
+        for bank, addr in desired - self._pyboy_hooked_addrs:
             def _on_hit(pc, sp, af, bc, de, hl):
                 self._pyboy_hook_hit = (pc, sp, af, bc, de, hl)
             if core.hook_register(bank, addr, _on_hit):
-                self._pyboy_hooked_addrs.add(addr)
+                self._pyboy_hooked_addrs.add((bank, addr))
 
     def check_debugger_breaks(self) -> bool:
         self._sync_pyboy_hooks()
@@ -3880,6 +3892,7 @@ class VyperOverlay:
                 self.paused = False
                 self.dbg_step_frames_pending = 0
                 self.dbg_status_msg = "Running"
+                self._pyboy_last_hook_regs = None
         else:
             if imgui.button("Pause"):
                 self.paused = True
@@ -3891,12 +3904,14 @@ class VyperOverlay:
             self.paused = True
             self.dbg_step_frames_pending = 1
             self.dbg_status_msg = "Stepped 1 frame"
+            self._pyboy_last_hook_regs = None
         if hasattr(self.core, "step_instruction") and getattr(self.core, "game_loaded", False):
             for _lbl, _mode in (("Into", 0), ("Over", 1), ("Out", 2)):
                 imgui.same_line()
                 if imgui.button(_lbl):
                     self.paused = True
                     self.dbg_step_frames_pending = 0
+                    self._pyboy_last_hook_regs = None
                     if self.core.step_instruction(_mode):
                         _npc = self.core.reg_read("PC") if hasattr(self.core, "reg_read") else None
                         self.dbg_status_msg = f"{_lbl} -> ${_npc:04X}" if _npc is not None else f"Step {_lbl}"
@@ -3906,8 +3921,9 @@ class VyperOverlay:
             self.paused = True
             self.dbg_step_frames_pending = max(1, int(self.dbg_break_in_input))
             self.dbg_status_msg = f"Running {self.dbg_step_frames_pending} frame(s)..."
+            self._pyboy_last_hook_regs = None
         imgui.same_line()
-        imgui.set_next_item_width(58.0)
+        imgui.set_next_item_width(115.0)
         _, self.dbg_break_in_input = imgui.input_int("##DbgBreakFrames", self.dbg_break_in_input)
         imgui.same_line()
         imgui.text("frames")
@@ -3963,11 +3979,13 @@ class VyperOverlay:
                     bp_a = int(self.dbg_bp_input.strip(), 16)
                     self.dbg_breakpoints[bp_a] = True
                     self.dbg_bp_input = ""
+                    self._dbg_save_profile()
                 except ValueError:
                     pass
             imgui.same_line()
             if imgui.button("Clear##BpClr"):
                 self.dbg_breakpoints.clear()
+                self._dbg_save_profile()
 
             if imgui.begin_table("DbgBpTbl", 3, imgui.TableFlags_.borders_inner_h | imgui.TableFlags_.row_bg | imgui.TableFlags_.scroll_y):
                 imgui.table_setup_column("On", imgui.TableColumnFlags_.width_fixed, 30.0)
@@ -3994,6 +4012,7 @@ class VyperOverlay:
                         del_bp = bp_addr
                 if del_bp is not None:
                     self.dbg_breakpoints.pop(del_bp, None)
+                    self._dbg_save_profile()
                 imgui.end_table()
         imgui.end_child()
         imgui.same_line(0.0, bp_gap)
@@ -4177,6 +4196,17 @@ class VyperOverlay:
                     imgui.end_table()
             elif has_gb_telem:
                 raw = bytes(telem[:32])
+                _hr = self._pyboy_last_hook_regs
+                if _hr:
+                    _hp = _hr.get("PC", 0); _ha = _hr.get("AF", 0); _hb = _hr.get("BC", 0)
+                    _hd = _hr.get("DE", 0); _hh = _hr.get("HL", 0); _hs = _hr.get("SP", 0)
+                    imgui.text_colored((1.0, 0.78, 0.28, 1.0), f"Hook Hit @ PC:{_hp:04X}")
+                    imgui.same_line()
+                    if imgui.small_button("x##clrhook"):
+                        self._pyboy_last_hook_regs = None
+                    imgui.text_disabled(f"AF:{_ha:04X} BC:{_hb:04X} DE:{_hd:04X}")
+                    imgui.text_disabled(f"HL:{_hh:04X} SP:{_hs:04X}")
+                    imgui.separator()
                 pc = int.from_bytes(raw[0:2], "little")
                 sp = int.from_bytes(raw[2:4], "little")
                 af = int.from_bytes(raw[4:6], "little")
@@ -4278,7 +4308,8 @@ class VyperOverlay:
                 _gb_hw_tip((0xFF43, scx), (0xFF42, scy))
                 imgui.text(f"IE: ${raw[29]:02X}   IF: ${raw[28]:02X}")
                 _gb_hw_tip((0xFFFF, raw[29]), (0xFF0F, raw[28]))
-                imgui.text(f"Speed: {'1x DMG' if raw[30] == 0xFF else ('2x CGB' if raw[30] & 0x80 else '1x Normal')}")
+                rb_v = self._gb_rom_bank()
+                imgui.text(f"Speed: {'1x DMG' if raw[30] == 0xFF else ('2x CGB' if raw[30] & 0x80 else '1x Normal')}   Bank: ${rb_v:02X}")
                 _gb_hw_tip((0xFF4D, raw[30]))
                 joyp_v = self._dbg_read_byte(0xFF00)
                 imgui.text(f"JOYP ($FF00): ${joyp_v:02X}")

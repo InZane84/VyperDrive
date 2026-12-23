@@ -1085,6 +1085,13 @@ VYPER_API bool vyper_get_memory(int32_t region, void** out_ptr, size_t* out_size
         }
         const bool is_cgb = IsCgbMode();
         g_gb_telemetry[32] = is_cgb ? 1 : 0;
+        if (PyObject* rb_obj = PyObject_GetAttrString(g_pyboy_inst, "rom_bank")) {
+            const uint16_t rb = static_cast<uint16_t>(PyLong_AsUnsignedLong(rb_obj) & 0xFFFFu);
+            g_gb_telemetry[33] = static_cast<uint8_t>(rb & 0xFFu);
+            g_gb_telemetry[34] = static_cast<uint8_t>((rb >> 8) & 0xFFu);
+            Py_DECREF(rb_obj);
+        }
+        PyErr_Clear();
         if (is_cgb) {
             // Bytes 224..287: GBC BG Palette RAM ($FF68/$FF69), 288..351: GBC OBJ ($FF6A/$FF6B)
             const uint8_t orig_bcps = ReadMemByte(0xFF68);
