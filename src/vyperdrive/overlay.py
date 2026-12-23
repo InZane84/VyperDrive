@@ -3130,6 +3130,7 @@ class VyperOverlay:
                         "addr": int(w["addr"]),
                         "size": int(w["size"]),
                         "break_change": bool(w.get("break_change", False)),
+                        "wp_mode": int(w.get("wp_mode", 0)),
                     }
                     for w in self.dbg_watches
                 ],
@@ -3154,6 +3155,7 @@ class VyperOverlay:
                     "addr": addr,
                     "size": sz,
                     "break_change": bool(w.get("break_change", False)),
+                    "wp_mode": int(w.get("wp_mode", 0)),
                     "last_val": self._dbg_read_val(addr, sz),
                 })
         except Exception:
@@ -3491,8 +3493,45 @@ class VyperOverlay:
             if core.hook_register(bank, addr, _on_hit):
                 self._pyboy_hooked_addrs.add((bank, addr))
 
+    def _sync_pyboy_watchpoints(self) -> None:
+        core = self.core
+        if core is None or not getattr(core, "game_loaded", False) or not hasattr(core, "watchpoint_set"):
+            return
+        desired: dict[int, int] = {}
+        if self.show_debugger_lite or self.show_ram_tools:
+            for w in self.dbg_watches:
+                m = int(w.get("wp_mode", 0)) & 3
+                if not m:
+                    continue
+                n = (1, 2, 4)[min(2, max(0, int(w.get("size", 0))))]
+                for off in range(n):
+                    a = (int(w["addr"]) + off) & 0xFFFF
+                    desired[a] = desired.get(a, 0) | m
+        prev = getattr(self, "_pyboy_wp_map", None)
+        if prev is None or getattr(self, "_pyboy_wp_core", None) is not core:
+            prev = {}
+            self._pyboy_wp_core = core
+        if desired != prev:
+            for a in set(prev) - set(desired):
+                core.watchpoint_set(a, 0)
+            for a, m in desired.items():
+                if prev.get(a) != m:
+                    core.watchpoint_set(a, m)
+            self._pyboy_wp_map = desired
+
     def check_debugger_breaks(self) -> bool:
         self._sync_pyboy_hooks()
+        self._sync_pyboy_watchpoints()
+        if hasattr(self.core, "watchpoint_poll") and getattr(self.core, "game_loaded", False):
+            wp_hit = self.core.watchpoint_poll()
+            if wp_hit is not None:
+                wa, wv, wt, pc, sp, af, bc, de, hl = wp_hit
+                self._pyboy_last_hook_regs = {"PC": pc, "SP": sp, "AF": af, "BC": bc, "DE": de, "HL": hl}
+                self.paused = True
+                self.dbg_step_frames_pending = 0
+                rw_lbl = "WRITE" if wt == 2 else "READ"
+                self.dbg_status_msg = f"WP {rw_lbl} ${wa:04X}=${wv:02X} @ PC:${pc:04X}"
+                return True
         if self.show_debugger_lite and self._pyboy_hook_hit is not None:
             pc, sp, af, bc, de, hl = self._pyboy_hook_hit
             self._pyboy_hook_hit = None
@@ -4373,11 +4412,12 @@ class VyperOverlay:
                   except ValueError:
                       pass
 
-              if imgui.begin_table("DbgWatchTbl", 5, imgui.TableFlags_.borders_inner_h | imgui.TableFlags_.row_bg):
+              if imgui.begin_table("DbgWatchTbl", 6, imgui.TableFlags_.borders_inner_h | imgui.TableFlags_.row_bg):
                   imgui.table_setup_column("Name")
                   imgui.table_setup_column("Addr")
                   imgui.table_setup_column("Value")
                   imgui.table_setup_column("Brk", imgui.TableColumnFlags_.width_fixed, 34.0)
+                  imgui.table_setup_column("RW", imgui.TableColumnFlags_.width_fixed, 34.0)
                   imgui.table_setup_column("##DelW", imgui.TableColumnFlags_.width_fixed, 24.0)
                   imgui.table_headers_row()
                   del_idx = -1
@@ -4393,6 +4433,15 @@ class VyperOverlay:
                       imgui.table_next_column(); imgui.text(f"${val:0{width}X} ({val})")
                       imgui.table_next_column()
                       _, w["break_change"] = imgui.checkbox(f"##wb_{idx}", w["break_change"])
+                      imgui.table_next_column()
+                      _wm = int(w.get("wp_mode", 0)) & 3
+                      _wl = ("-", "R", "W", "RW")[_wm]
+                      if imgui.small_button(f"{_wl}##wp_{idx}"):
+                          w["wp_mode"] = (2, 0, 3, 1)[_wm]
+                          self._dbg_save_profile()
+                          self._sync_pyboy_watchpoints()
+                      if imgui.is_item_hovered():
+                          imgui.set_tooltip("Mid-frame data breakpoint (click: - -> W -> RW -> R)")
                       imgui.table_next_column()
                       if imgui.small_button(f"x##wd_{idx}"):
                           del_idx = idx

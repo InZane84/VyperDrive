@@ -1355,4 +1355,44 @@ VYPER_API bool vyper_step_instruction(int32_t mode) {
     return ok;
 }
 
+VYPER_API bool vyper_watchpoint_set(uint16_t addr, uint8_t mode) {
+    if (!g_pyboy_inst) return false;
+    PyGILState_STATE gstate = PyGILState_Ensure();
+    PyObject* res = PyObject_CallMethod(g_pyboy_inst, "watchpoint_set", "ii", static_cast<int>(addr), static_cast<int>(mode));
+    const bool ok = (res != nullptr);
+    Py_XDECREF(res);
+    PyErr_Clear();
+    PyGILState_Release(gstate);
+    return ok;
+}
+
+VYPER_API void vyper_watchpoint_clear(void) {
+    if (!g_pyboy_inst) return;
+    PyGILState_STATE gstate = PyGILState_Ensure();
+    PyObject* res = PyObject_CallMethod(g_pyboy_inst, "watchpoint_clear", nullptr);
+    Py_XDECREF(res);
+    PyErr_Clear();
+    PyGILState_Release(gstate);
+}
+
+VYPER_API bool vyper_watchpoint_poll(uint16_t* out_addr, uint8_t* out_val, uint8_t* out_type, uint16_t* out_regs6) {
+    if (!g_pyboy_inst || !out_addr || !out_val || !out_type || !out_regs6) return false;
+    PyGILState_STATE gstate = PyGILState_Ensure();
+    bool hit = false;
+    PyObject* res = PyObject_CallMethod(g_pyboy_inst, "watchpoint_pop_hit", nullptr);
+    if (res && PyTuple_Check(res) && PyTuple_Size(res) == 9) {
+        *out_addr = static_cast<uint16_t>(PyLong_AsUnsignedLong(PyTuple_GetItem(res, 0)) & 0xFFFFu);
+        *out_val = static_cast<uint8_t>(PyLong_AsUnsignedLong(PyTuple_GetItem(res, 1)) & 0xFFu);
+        *out_type = static_cast<uint8_t>(PyLong_AsUnsignedLong(PyTuple_GetItem(res, 2)) & 0xFFu);
+        for (int i = 0; i < 6; ++i) {
+            out_regs6[i] = static_cast<uint16_t>(PyLong_AsUnsignedLong(PyTuple_GetItem(res, 3 + i)) & 0xFFFFu);
+        }
+        hit = true;
+    }
+    Py_XDECREF(res);
+    PyErr_Clear();
+    PyGILState_Release(gstate);
+    return hit;
+}
+
 }  // extern "C"

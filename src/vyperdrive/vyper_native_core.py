@@ -220,6 +220,14 @@ class VyperNativeCore:
         if hasattr(self.lib, "vyper_step_instruction"):
             self.lib.vyper_step_instruction.argtypes = [ctypes.c_int32]
             self.lib.vyper_step_instruction.restype = ctypes.c_bool
+        if hasattr(self.lib, "vyper_watchpoint_set"):
+            self.lib.vyper_watchpoint_set.argtypes = [ctypes.c_uint16, ctypes.c_uint8]
+            self.lib.vyper_watchpoint_set.restype = ctypes.c_bool
+        if hasattr(self.lib, "vyper_watchpoint_clear"):
+            self.lib.vyper_watchpoint_clear.argtypes = []
+        if hasattr(self.lib, "vyper_watchpoint_poll"):
+            self.lib.vyper_watchpoint_poll.argtypes = [ctypes.POINTER(ctypes.c_uint16), ctypes.POINTER(ctypes.c_uint8), ctypes.POINTER(ctypes.c_uint8), ctypes.POINTER(ctypes.c_uint16)]
+            self.lib.vyper_watchpoint_poll.restype = ctypes.c_bool
 
     def _parse_options(self) -> None:
         cnt = ctypes.c_size_t(0)
@@ -454,6 +462,23 @@ class VyperNativeCore:
         if not self.game_loaded or not hasattr(self.lib, "vyper_step_instruction"):
             return False
         return bool(self.lib.vyper_step_instruction(int(mode)))
+
+    def watchpoint_set(self, addr: int, mode: int = 2) -> bool:
+        if not self.game_loaded or not hasattr(self.lib, "vyper_watchpoint_set"):
+            return False
+        return bool(self.lib.vyper_watchpoint_set(int(addr) & 0xFFFF, int(mode) & 3))
+
+    def watchpoint_clear(self) -> None:
+        if self.game_loaded and hasattr(self.lib, "vyper_watchpoint_clear"):
+            self.lib.vyper_watchpoint_clear()
+
+    def watchpoint_poll(self) -> tuple[int, int, int, int, int, int, int, int, int] | None:
+        if not self.game_loaded or not hasattr(self.lib, "vyper_watchpoint_poll"):
+            return None
+        oa = ctypes.c_uint16(0); ov = ctypes.c_uint8(0); ot = ctypes.c_uint8(0); regs = (ctypes.c_uint16 * 6)()
+        if not self.lib.vyper_watchpoint_poll(ctypes.byref(oa), ctypes.byref(ov), ctypes.byref(ot), regs):
+            return None
+        return (int(oa.value), int(ov.value), int(ot.value), *(int(r) for r in regs))
 
     @property
     def register_file(self) -> _RegisterFileProxy | None:
