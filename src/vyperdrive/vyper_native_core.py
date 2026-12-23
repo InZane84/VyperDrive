@@ -217,6 +217,9 @@ class VyperNativeCore:
         if hasattr(self.lib, "vyper_reg_write"):
             self.lib.vyper_reg_write.argtypes = [ctypes.c_char_p, ctypes.c_uint64]
             self.lib.vyper_reg_write.restype = ctypes.c_bool
+        if hasattr(self.lib, "vyper_step_instruction"):
+            self.lib.vyper_step_instruction.argtypes = [ctypes.c_int32]
+            self.lib.vyper_step_instruction.restype = ctypes.c_bool
 
     def _parse_options(self) -> None:
         cnt = ctypes.c_size_t(0)
@@ -446,6 +449,11 @@ class VyperNativeCore:
         if not self.game_loaded or not hasattr(self.lib, "vyper_reg_write"):
             return False
         return bool(self.lib.vyper_reg_write(str(name).encode("ascii"), int(val) & 0xFFFFFFFFFFFFFFFF))
+
+    def step_instruction(self, mode: int = 0) -> bool:
+        if not self.game_loaded or not hasattr(self.lib, "vyper_step_instruction"):
+            return False
+        return bool(self.lib.vyper_step_instruction(int(mode)))
 
     @property
     def register_file(self) -> _RegisterFileProxy | None:

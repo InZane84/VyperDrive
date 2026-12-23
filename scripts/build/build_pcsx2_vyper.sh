@@ -14,6 +14,9 @@ if [ "${REPO_NAME,,}" = "vyperdrive" ] && [ "$REPO_NAME" != "vyperdrive" ] && [ 
     echo "Renamed repository directory to $VYPER_ROOT"
 fi
 
+# TODO: Pin UPSTREAM_REV="<commit-sha>" (and checkout that commit after cloning/fetching)
+# once upstream changes stabilize so builds remain reproducible and insulated from
+# breaking upstream commits.
 PCSX2_FORK_URL="${PCSX2_FORK_URL:-https://github.com/InZane84/pcsx2.git}"
 DEFAULT_DEPS_CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/vyperdrive/pcsx2_build_deps"
 

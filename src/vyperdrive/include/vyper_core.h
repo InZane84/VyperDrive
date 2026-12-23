@@ -102,6 +102,7 @@ VYPER_API bool vyper_get_memory(int32_t region, void **out_ptr, size_t *out_size
 /* Optional register R/W extension (generic 64-bit value; core masks to reg width) */
 VYPER_API bool vyper_reg_read(const char *name, uint64_t *out_val);
 VYPER_API bool vyper_reg_write(const char *name, uint64_t val);
+VYPER_API bool vyper_step_instruction(int32_t mode);
 
 #ifdef __cplusplus
 }

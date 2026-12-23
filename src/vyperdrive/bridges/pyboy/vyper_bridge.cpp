@@ -387,7 +387,7 @@ static void FlushSaveRamToPyBoy() {
     Py_DECREF(mem);
 }
 
-static void SyncFrameAndAudio(bool render_video) {
+static void SyncFrameAndAudio(bool render_video, bool sync_audio = true) {
     if (!g_pyboy_inst) return;
 
     if (render_video && g_cbs.on_video_frame) {
@@ -439,7 +439,7 @@ static void SyncFrameAndAudio(bool render_video) {
         LogPyError("screen.ndarray");
     }
 
-    if (g_cbs.on_audio_batch) {
+    if (sync_audio && g_cbs.on_audio_batch) {
         PyObject* sound = PyObject_GetAttrString(g_pyboy_inst, "sound");
         if (sound) {
             PyObject* nd = PyObject_GetAttrString(sound, "ndarray");
@@ -1331,6 +1331,19 @@ VYPER_API bool vyper_reg_write(const char* name, uint64_t val) {
         Py_DECREF(rf);
     }
     PyErr_Clear();
+    PyGILState_Release(gstate);
+    return ok;
+}
+
+VYPER_API bool vyper_step_instruction(int32_t mode) {
+    if (!g_pyboy_inst) return false;
+    PyGILState_STATE gstate = PyGILState_Ensure();
+    const int max_steps = (mode == 2) ? 500000 : 200000;
+    PyObject* res = PyObject_CallMethod(g_pyboy_inst, "step_instruction", "iiOO", mode, max_steps, Py_True, Py_False);
+    const bool ok = (res != nullptr);
+    Py_XDECREF(res);
+    if (!ok) LogPyError("step_instruction");
+    else SyncFrameAndAudio(true, false);
     PyGILState_Release(gstate);
     return ok;
 }

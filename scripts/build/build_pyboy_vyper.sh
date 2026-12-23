@@ -6,6 +6,10 @@ set -euo pipefail
 VYPER_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 PARENT_DIR="$(dirname "$VYPER_ROOT")"
 
+
+# TODO: Pin UPSTREAM_REV="<commit-sha>" (and checkout that commit after cloning/fetching)
+# once upstream changes stabilize so builds remain reproducible and insulated from
+# breaking upstream commits.
 PYBOY_FORK_URL="${PYBOY_FORK_URL:-https://github.com/InZane84/PyBoy.git}"
 CACHE_ROOT="${XDG_CACHE_HOME:-$HOME/.cache}/vyperdrive/pyboy_build"
 CORES_DIR="$HOME/.local/share/vyperdrive/cores"

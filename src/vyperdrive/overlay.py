@@ -3090,6 +3090,7 @@ class VyperOverlay:
         if rom_str != self._dbg_loaded_rom:
             self._dbg_loaded_rom = rom_str
             self._dbg_rom_bytes = b""
+            self._dbg_load_symbols(Path(rp) if rp is not None else None)
             if rp is not None and Path(rp).is_file():
                 p_rom = Path(rp)
                 try:
@@ -3157,6 +3158,63 @@ class VyperOverlay:
                 })
         except Exception:
             pass
+
+    def _dbg_load_symbols(self, rom_path: Path | None) -> None:
+        syms: dict[tuple[int, int], str] = {}
+        by_addr: dict[int, list[tuple[int, str]]] = {}
+        if rom_path is not None:
+            sym_path = rom_path.with_suffix(".sym")
+            if not sym_path.is_file():
+                alt = rom_path.with_suffix(".SYM")
+                sym_path = alt if alt.is_file() else sym_path
+            if sym_path.is_file():
+                try:
+                    for raw in sym_path.read_text(encoding="utf-8", errors="replace").splitlines():
+                        line = raw.split(";", 1)[0].strip()
+                        if not line:
+                            continue
+                        parts = line.split(None, 1)
+                        if len(parts) != 2 or ":" not in parts[0]:
+                            continue
+                        bs, as_ = parts[0].split(":", 1)
+                        name = parts[1].strip()
+                        if not name:
+                            continue
+                        try:
+                            bank = int(bs, 16)
+                            addr = int(as_, 16)
+                        except ValueError:
+                            continue
+                        if not (0 <= bank <= 0xFF and 0 <= addr <= 0xFFFF):
+                            continue
+                        prev = syms.get((bank, addr))
+                        if prev is None or (prev.startswith(".") and not name.startswith(".")):
+                            syms[(bank, addr)] = name
+                except Exception:
+                    syms.clear()
+        for (bank, addr), name in sorted(syms.items()):
+            by_addr.setdefault(addr, []).append((bank, name))
+        self._dbg_symbols = syms
+        self._dbg_sym_by_addr = by_addr
+
+    def _dbg_sym_matches(self, addr: int) -> list[tuple[int, str]]:
+        a = addr & 0xFFFF
+        by_addr = getattr(self, "_dbg_sym_by_addr", None)
+        if not by_addr:
+            return []
+        hits = by_addr.get(a, [])
+        if a < 0x4000:
+            b0 = [h for h in hits if h[0] == 0]
+            return b0 or hits
+        return hits
+
+    def _dbg_sym_label(self, addr: int) -> str:
+        hits = self._dbg_sym_matches(addr)
+        if not hits:
+            return ""
+        if len(hits) == 1:
+            return hits[0][1]
+        return f"{hits[0][1]}(+{len(hits)-1})"
 
     @staticmethod
     def _gb_hw_label(addr: int) -> str:
@@ -3300,6 +3358,9 @@ class VyperOverlay:
             "regs": _regs,
             "reg_read": _reg_read,
             "reg_write": _reg_write,
+            "step_into": lambda: bool(getattr(self.core, "step_instruction", lambda *_: False)(0)),
+            "step_over": lambda: bool(getattr(self.core, "step_instruction", lambda *_: False)(1)),
+            "step_out": lambda: bool(getattr(self.core, "step_instruction", lambda *_: False)(2)),
             "register_file": getattr(self.core, "register_file", None),
             "ppu": _ppu,
             "oam": _oam,
@@ -3596,6 +3657,9 @@ class VyperOverlay:
             "HRAM" if 0xFF80 <= addr <= 0xFFFE else "IE"
         )
         imgui.text_colored(self._theme_accent(), f"${addr:04X} [{region}]  {mnem}  ({bytes_hex})")
+        row_syms = self._dbg_sym_matches(addr)
+        if row_syms:
+            imgui.text_colored((0.65, 0.95, 0.65, 1.0), "Symbol: " + ", ".join(f"{b:02X}:{n}" for b, n in row_syms[:6]))
         imgui.separator()
 
         head = mnem.split()[0]
@@ -3748,7 +3812,9 @@ class VyperOverlay:
         if target_addr is not None:
             imgui.separator()
             lbl = self._gb_hw_label(target_addr)
-            lbl_str = f" ({lbl})" if lbl else ""
+            tgt_sym = self._dbg_sym_label(target_addr)
+            lbl_parts = [x for x in (tgt_sym, lbl) if x]
+            lbl_str = f" ({", ".join(lbl_parts)})" if lbl_parts else ""
             if kind == "flow" and head in ("JP", "JR", "CALL", "RST"):
                 imgui.text_colored(self._theme_accent(), f"Target Preview @ ${target_addr:04X}{lbl_str}:")
                 p_addr = target_addr & 0xFFFF
@@ -3825,6 +3891,15 @@ class VyperOverlay:
             self.paused = True
             self.dbg_step_frames_pending = 1
             self.dbg_status_msg = "Stepped 1 frame"
+        if hasattr(self.core, "step_instruction") and getattr(self.core, "game_loaded", False):
+            for _lbl, _mode in (("Into", 0), ("Over", 1), ("Out", 2)):
+                imgui.same_line()
+                if imgui.button(_lbl):
+                    self.paused = True
+                    self.dbg_step_frames_pending = 0
+                    if self.core.step_instruction(_mode):
+                        _npc = self.core.reg_read("PC") if hasattr(self.core, "reg_read") else None
+                        self.dbg_status_msg = f"{_lbl} -> ${_npc:04X}" if _npc is not None else f"Step {_lbl}"
 
         imgui.same_line()
         if imgui.button("Break in"):
@@ -3908,6 +3983,12 @@ class VyperOverlay:
                     )
                     imgui.table_next_column()
                     imgui.text_colored((1.0, 0.55, 0.55, 1.0), f"${bp_addr:04X}")
+                    bp_sym = self._dbg_sym_label(bp_addr)
+                    if bp_sym:
+                        imgui.same_line(0.0, 4.0)
+                        imgui.text_disabled(bp_sym)
+                        if imgui.is_item_hovered():
+                            imgui.set_tooltip("\n".join(f"{b:02X}:{n}" for b, n in self._dbg_sym_matches(bp_addr)))
                     imgui.table_next_column()
                     if imgui.small_button(f"x##bpdel_{bp_addr}"):
                         del_bp = bp_addr
@@ -3943,19 +4024,28 @@ class VyperOverlay:
                 for row_i in range(24):
                     mnem, raw_b, kind = self._disasm_sm83_one(addr)
                     io_tag = ""
+                    tags: list[str] = []
+                    row_sym = self._dbg_sym_label(addr)
+                    if row_sym:
+                        tags.append(f"<{row_sym}>")
                     if "($FF00+C)" in mnem:
                         eff_io = 0xFF00 | gb_regs["C"]
                         lbl = self._gb_hw_label(eff_io)
-                        io_tag = f"  ; ${eff_io:04X} {lbl}" if lbl else f"  ; ${eff_io:04X}"
+                        tags.append(f"${eff_io:04X} {lbl}" if lbl else f"${eff_io:04X}")
                     elif "$" in mnem:
                         try:
                             hx = mnem.split("$", 1)[1][:4].rstrip("), ")
                             if len(hx) == 4:
-                                lbl = self._gb_hw_label(int(hx, 16))
+                                tgt_a = int(hx, 16)
+                                t_sym = self._dbg_sym_label(tgt_a)
+                                lbl = self._gb_hw_label(tgt_a)
+                                if t_sym:
+                                    tags.append(t_sym)
                                 if lbl:
-                                    io_tag = f"  ; {lbl}"
+                                    tags.append(lbl)
                         except ValueError:
                             pass
+                    io_tag = ("  ; " + "  ".join(tags)) if tags else ""
                     is_pc = (addr == cur_pc)
                     has_bp = self.dbg_breakpoints.get(addr, False)
                     prefix = ("*" if has_bp else " ") + ("->" if is_pc else "  ")
@@ -4198,7 +4288,9 @@ class VyperOverlay:
                 for s_off in range(0, 12, 2):
                     s_addr = (sp + s_off) & 0xFFFF
                     ret_addr = self._dbg_read_byte(s_addr) | (self._dbg_read_byte((s_addr + 1) & 0xFFFF) << 8)
-                    if imgui.selectable(f"${s_addr:04X}: -> ${ret_addr:04X}##stk_{s_off}", False)[0]:
+                    stk_sym = self._dbg_sym_label(ret_addr)
+                    stk_lbl = f"${s_addr:04X}: -> ${ret_addr:04X}" + (f" ; {stk_sym}" if stk_sym else "")
+                    if imgui.selectable(f"{stk_lbl}##stk_{s_off}", False)[0]:
                         self.dbg_view_addr = ret_addr
                         self.dbg_goto_addr = f"{ret_addr:04X}"
                         self.dbg_follow_pc = False

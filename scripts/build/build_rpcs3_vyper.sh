@@ -5,6 +5,9 @@ set -euo pipefail
 
 VYPER_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
+# TODO: Pin UPSTREAM_REV="<commit-sha>" (and checkout that commit after cloning/fetching)
+# once upstream changes stabilize so builds remain reproducible and insulated from
+# breaking upstream commits.
 RPCS3_REPO_URL="${RPCS3_REPO_URL:-https://github.com/InZane84/rpcs3.git}"
 
 if [ -d "/run/media/inzane84/copley" ]; then
