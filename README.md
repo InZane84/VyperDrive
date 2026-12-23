@@ -42,7 +42,7 @@ I haven't tested it on X11. It should work?
 
 * **Multi-System Libretro Support:** Run 2D and 3D Libretro cores.
 
-* **VyperHost - Core ABI(WIP):** Supports a second first-party C ABI designed for async, multi-threaded emulators so shared libraries can compile directly against upstream repositories without forcing them into synchronous, single-threaded callbacks.
+* **VyperHost - Core ABI(WIP):** Supports a second first-party C ABI designed for async, multi-threaded emulators so shared libraries can compile directly against upstream repositories.
  
   >Please do not direct any issues you encounter while building or running VyperHost cores to the maintainers or communities of their upstream projects (such as PCSX2, RPCS3, or PyBoy). Unless a bug can be reproduced in the official standalone emulator, please report all VyperDrive core issues here in this repository's issue tracker.
 
