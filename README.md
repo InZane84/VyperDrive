@@ -25,14 +25,14 @@ This project is powered by Libretro and the amazing people who work
 on emulators and their associated Libretro cores!!!!
 
 
-**VyperDrive** is a multi-ABI Libretro and native-core frontend written in Python, powered by SDL2, OpenGL, Vulkan, and Dear ImGui.
+**VyperDrive** is a multi-ABI Libretro and VyperHost frontend written in Python, powered by SDL2, OpenGL, Vulkan, and Dear ImGui.
 
 Currently targetting Linux systems. Some shaders are bugged. Not all cores have been thoroughly tested.
 Windows(win86_64) support is in the works.
 
 Cores which have had the most testing and run well are:
 
-Azahar - Flycast - PCEE2 - MelonDS - Mupen64Plus_Next -
+Azahar - Flycast - PCEE2 - MelonDS - PyBoy - Mupen64Plus_Next -
 Genesis_Plus_GX - SNES9x - SwanStaion - PCSX_ReArmed
 
 Developed and tested on a KDE Plasma (Wayland), archlinux system.
