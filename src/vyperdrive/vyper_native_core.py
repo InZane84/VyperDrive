@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: MIT
+# Copyright (c) 2026 InZane84
 
 from __future__ import annotations
 from collections import deque

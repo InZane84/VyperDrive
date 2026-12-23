@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+// Copyright (c) 2026 InZane84
 
 #ifndef VYPER_CORE_H
 #define VYPER_CORE_H

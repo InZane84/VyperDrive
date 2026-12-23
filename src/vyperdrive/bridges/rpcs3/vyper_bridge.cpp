@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+// Copyright (c) 2026 InZane84
 
 #include "stdafx.h"
 #include "vyper_core.h"
