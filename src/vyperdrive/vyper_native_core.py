@@ -6,6 +6,7 @@ from collections import deque
 import ctypes, os, threading, time, zlib
 from pathlib import Path
 from dataclasses import dataclass
+from .save_io import atomic_write_bytes
 
 VYPER_PIXEL_FORMAT_XRGB8888 = 1
 VYPER_GFX_CONTEXT_OPENGL_CORE = 3
@@ -468,7 +469,8 @@ class VyperNativeCore:
 
     def save_sram(self, p: Path) -> None:
         v = self.get_memory_view(VYPER_MEM_SAVE_RAM)
-        if v is not None: p.write_bytes(bytes(v))
+        if v is not None:
+            atomic_write_bytes(p, bytes(v))
 
     def close(self) -> None:
         self.unload_rom()

@@ -2,16 +2,23 @@
 
 import io
 import json
+import os
 import re
+import shutil
+import stat
 import subprocess
+import tempfile
 import threading
 import zipfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from imgui_bundle import hello_imgui, imgui
 
-BUILDBOT_URL = "https://buildbot.libretro.com/nightly/linux/x86_64/latest/"
+BUILDBOT_URL = "https://buildbot.libretro.com/nightly/windows/x86_64/latest/" if os.name == "nt" else "https://buildbot.libretro.com/nightly/linux/x86_64/latest/"
 CONFIG_PATH = Path.home() / ".config" / "vyperdrive" / "core_downloader.json"
+MAX_ARCHIVE_BYTES = 256 * 1024 * 1024
+MAX_CORE_BYTES = 512 * 1024 * 1024
+CORE_NAME = re.compile(r"[A-Za-z0-9_.-]+_libretro\.dll" if os.name == "nt" else r"[A-Za-z0-9_.-]+_libretro\.so")
 
 
 def _fetch_bytes(url: str, timeout: int = 30) -> bytes:
@@ -21,6 +28,9 @@ def _fetch_bytes(url: str, timeout: int = 30) -> bytes:
             [
                 "curl",
                 "-fsSL",
+                "--proto", "=https",
+                "--proto-redir", "=https",
+                "--max-filesize", str(MAX_ARCHIVE_BYTES),
                 "--max-time",
                 str(timeout),
                 "-A",
@@ -29,11 +39,75 @@ def _fetch_bytes(url: str, timeout: int = 30) -> bytes:
             ],
             capture_output=True,
             check=True,
+            creationflags=subprocess.CREATE_NO_WINDOW if os.name=="nt" else 0,
         )
         return res.stdout
     except subprocess.CalledProcessError as e:
         stderr = e.stderr.decode("utf-8", errors="ignore").strip()
         raise RuntimeError(stderr or f"curl exited with status {e.returncode}") from e
+
+
+def _install_core_zip(zip_bytes: bytes, so_filename: str, dest_dir: Path) -> Path:
+    """Install only the requested Linux x86-64 shared object, atomically.
+
+    ZIP CRC and ELF header checks detect corruption and format mistakes, not
+    malicious binaries. Authenticity still depends on the trusted HTTPS source.
+    """
+    if not CORE_NAME.fullmatch(so_filename):
+        raise ValueError("Invalid core filename")
+    if len(zip_bytes) > MAX_ARCHIVE_BYTES:
+        raise ValueError("Core archive exceeds the configured size limit")
+
+    with zipfile.ZipFile(io.BytesIO(zip_bytes)) as archive:
+        matches = [
+            member for member in archive.infolist()
+            if not member.is_dir() and PurePosixPath(member.filename).name == so_filename
+        ]
+        if len(matches) != 1:
+            raise ValueError("Archive must contain exactly one copy of the requested core")
+        member = matches[0]
+        member_path = PurePosixPath(member.filename)
+        if member_path.is_absolute() or ".." in member_path.parts or "\\" in member.filename:
+            raise ValueError("Illegal core archive path")
+        if stat.S_IFMT(member.external_attr >> 16) not in (0, stat.S_IFREG):
+            raise ValueError("Requested core is not a regular file")
+        if not 64 <= member.file_size <= MAX_CORE_BYTES:
+            raise ValueError("Core file size is outside the allowed range")
+
+        with archive.open(member) as core_file:
+            header = core_file.read(4096 if os.name == "nt" else 64)
+            if os.name == "nt":
+                offset = int.from_bytes(header[60:64], "little") if len(header) >= 64 else -1
+                valid = (header[:2] == b"MZ" and 64 <= offset <= len(header)-26 and header[offset:offset+4] == b"PE\0\0" and int.from_bytes(header[offset+4:offset+6], "little") == 0x8664 and int.from_bytes(header[offset+22:offset+24], "little") & 0x2000 and int.from_bytes(header[offset+24:offset+26], "little") == 0x20B)
+                if not valid: raise ValueError("Expected x86-64 PE32+ DLL")
+            elif (
+                len(header) != 64
+                or header[:6] != b"\x7fELF\x02\x01"
+                or header[6] != 1
+                or int.from_bytes(header[16:18], "little") != 3
+                or int.from_bytes(header[18:20], "little") != 62
+            ):
+                raise ValueError("Expected a 64-bit little-endian x86-64 ELF shared object")
+            dest_dir.mkdir(parents=True, exist_ok=True)
+            target = dest_dir / so_filename
+            temporary = None
+            try:
+                with tempfile.NamedTemporaryFile(
+                    mode="wb", dir=dest_dir, prefix=f".{so_filename}.", suffix=".tmp", delete=False
+                ) as staged:
+                    temporary = Path(staged.name)
+                    staged.write(header)
+                    # Reading to EOF validates the selected ZIP member's CRC.
+                    shutil.copyfileobj(core_file, staged, length=1024 * 1024)
+                    if staged.tell() != member.file_size:
+                        raise ValueError("Extracted core size does not match ZIP metadata")
+                    staged.flush()
+                    os.fsync(staged.fileno())
+                os.replace(temporary, target)
+                return target
+            finally:
+                if temporary is not None:
+                    temporary.unlink(missing_ok=True)
 
 
 class CoreDownloaderPanel:
@@ -91,7 +165,7 @@ class CoreDownloaderPanel:
 
                 # Parse all *_libretro.so.zip links from the h5ai directory index
                 matches = re.findall(
-                    r'href=["\'](?:[^"\']*/)?([A-Za-z0-9_.\-]+_libretro\.so)\.zip["\']',
+                    r'href=["\'](?:[^"\']*/)?([A-Za-z0-9_.\-]+_libretro\.dll)\.zip["\']',
                     html,
                 )
                 cores = sorted(set(matches), key=str.lower)
@@ -109,6 +183,9 @@ class CoreDownloaderPanel:
         threading.Thread(target=_worker, daemon=True).start()
 
     def download_and_extract(self, so_filename: str) -> None:
+        if not CORE_NAME.fullmatch(so_filename):
+            self.status_msg = "Invalid core filename."
+            return
         cleaned_dir = self.core_dir.strip()
         if not cleaned_dir:
             self.status_msg = "Set and save a Core Directory before downloading."
@@ -127,15 +204,7 @@ class CoreDownloaderPanel:
             try:
                 zip_bytes = _fetch_bytes(url, timeout=60)
 
-                # Unzip completely in memory before writing extracted .so to disk
-                dest_dir.mkdir(parents=True, exist_ok=True)
-                with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
-                    for member in zf.infolist():
-                        if member.is_dir():
-                            continue
-                        target_file = dest_dir / Path(member.filename).name
-                        extracted_bytes = zf.read(member.filename)
-                        target_file.write_bytes(extracted_bytes)
+                _install_core_zip(zip_bytes, so_filename, dest_dir)
 
                 with self._lock:
                     self.status_msg = f"Installed {so_filename} -> {dest_dir}"
@@ -153,7 +222,7 @@ class CoreDownloaderPanel:
         imgui.separator_text("Core Directory Config")
         imgui.set_next_item_width(-130)
         changed, new_dir = imgui.input_text_with_hint(
-            "##core_dir", "Enter destination folder for .so cores...", self.core_dir
+            "##core_dir", "Enter destination folder for .dll cores...", self.core_dir
         )
         if changed:
             self.core_dir = new_dir
@@ -204,7 +273,7 @@ class CoreDownloaderPanel:
             imgui.table_headers_row()
 
             for so_name in cores_snapshot:
-                display_name = so_name.removesuffix("_libretro.so")
+                display_name = so_name.removesuffix("_libretro.dll")
                 if query and query not in display_name.lower() and query not in so_name.lower():
                     continue
 

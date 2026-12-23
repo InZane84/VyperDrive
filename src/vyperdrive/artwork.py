@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import re
+import os
 from pathlib import Path
+from .artwork_download import ThumbnailDownloader
 
 CORE_TO_LIBRETRO_SYSTEM: dict[str, str] = {
     "genesis_plus_gx": "Sega - Mega Drive - Genesis",
@@ -91,11 +93,20 @@ class ArtworkManager:
     """Loads locally stored box art, title screens, and snaps from disk."""
 
     def __init__(self, cache_dir: Path | None = None) -> None:
-        self.cache_dir = cache_dir or (
+        self.cache_dir = cache_dir or (Path(os.environ["VYPERDRIVE_ARTWORK_DIR"]) if os.environ.get("VYPERDRIVE_ARTWORK_DIR") else None) or (
             Path.home() / ".local" / "share" / "vyperdrive" / "thumbnails"
         )
         # (sys_name, category) -> {normalized_base_title: Path}
         self._local_index: dict[tuple[str, str], dict[str, Path]] = {}
+        self._resolved_local={}
+        self.auto_download=False  # Explicit opt-in; no background requests by default.
+        private=Path.home()/".local/share/vyperdrive/downloaded-thumbnails"
+        self.downloader=ThumbnailDownloader(private,self.cache_dir.parent/"playlists")
+    def clear_local_index(self):
+        self._local_index.clear()
+        self._resolved_local.clear()
+    def close(self):
+        self.downloader.close()
 
     def _get_category_index(self, sys_name: str, category: str) -> dict[str, Path]:
         key = (sys_name, category)
@@ -117,23 +128,28 @@ class ArtworkManager:
         core_name: str,
         rom_path: Path,
         category: str = "Named_Boxarts",
+        *,
+        system_name: str | None = None,
     ) -> Path | None:
-        # 1. Check local ROM folder overrides (e.g., <rom_dir>/boxart/<stem>.png)
-        for sub in (category, "boxart", "media", "Named_Boxarts"):
-            local_override = rom_path.parent / sub / f"{rom_path.stem}.png"
-            if local_override.exists():
-                return local_override
-
-        sys_name = resolve_system_name(core_name, rom_path)
-        if not sys_name:
-            return None
-
-        # 2. Exact filename match in ~/.local/share/vyperdrive/thumbnails/<System>/<Category>/
-        clean_stem = sanitize_libretro_name(rom_path.stem)
-        local_path = self.cache_dir / sys_name / category / f"{clean_stem}.png"
-        if local_path.exists():
-            return local_path
-
-        # 3. Fuzzy title match against local PNGs in that system/category directory
-        norm_target = normalize_title_key(clean_stem)
-        return self._get_category_index(sys_name, category).get(norm_target)
+        sys_name=system_name or resolve_system_name(core_name,rom_path)
+        key=(sys_name,category,str(rom_path))
+        lookup_stem=rom_path.stem
+        if sys_name=="Microsoft - Xbox" and rom_path.name.casefold().endswith(".xiso.iso"):
+            lookup_stem=rom_path.name[:-len(".xiso.iso")]
+        clean_stem=sanitize_libretro_name(lookup_stem)
+        if key not in self._resolved_local:
+            found=None
+            for sub in (category,"boxart","media","Named_Boxarts"):
+                local_override=rom_path.parent/sub/f"{rom_path.stem}.png"
+                if local_override.is_file():found=local_override;break
+            if found is None and sys_name:
+                local_path=self.cache_dir/sys_name/category/f"{clean_stem}.png"
+                if local_path.is_file():found=local_path
+                else:
+                    norm_target=normalize_title_key(clean_stem)
+                    if norm_target:found=self._get_category_index(sys_name,category).get(norm_target)
+            self._resolved_local[key]=found
+        cached=self._resolved_local[key]
+        if cached is not None:return cached
+        if not sys_name:return None
+        return self.downloader.lookup(sys_name,category,lookup_stem,rom_path,enabled=self.auto_download)

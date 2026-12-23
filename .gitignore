@@ -49,3 +49,27 @@ weights/
 *.so
 .env
 eos_secrets.py
+
+# PC port runtime (local only, never publish)
+pc-profile/
+cores/
+thumbnails/
+*.dll
+*.exe
+*.nsp
+*.xci
+*.xiso
+*.nro
+*.nca
+*.chd
+*.7z
+*.key
+*.keys
+*.ss[0-9]
+*.qcow2
+*.vhd
+*.vhdx
+keys/
+nand/
+system/
+sdmc/

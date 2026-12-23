@@ -5,6 +5,7 @@ import logging
 import os
 import zlib
 from pathlib import Path
+from .save_io import atomic_write_bytes
 
 logger = logging.getLogger(__name__)
 
@@ -495,6 +496,7 @@ class LibretroCore:
         self.hw_proc_resolver = None
         self._hw_context_reset_cb = None
         self._hw_context_destroy_cb = None
+        self._hw_context_destroyed = False
         self.vk_context = None
         self.vk_negotiation: RetroHWRenderContextNegotiationInterfaceVulkan | None = None
         self._cb_hw_get_fbo = CB_HW_GET_CURRENT_FRAMEBUFFER(lambda: self.hw_fbo_id)
@@ -530,6 +532,15 @@ class LibretroCore:
             else []
         )
         self.need_fullpath = bool(sys_info.need_fullpath)
+        self.block_extract = bool(sys_info.block_extract)
+
+        if os.name == "nt" and "ppsspp" in self.core_name.lower():
+            assets = Path(self.system_dir) / "PPSSPP"
+            if not all((assets / name).is_file() for name in ("compat.ini", "font_atlas.zim", "ppge_atlas.zim")):
+                from .native_library import release_library_reference
+                release_library_reference(self.lib)
+                self.lib = None
+                raise RuntimeError("PPSSPP requires official core system assets in system/PPSSPP. Install PPSSPP.zip from Libretro.")
 
         # Register callbacks & initialize core
         self._register_callbacks()
@@ -542,7 +553,30 @@ class LibretroCore:
     def __exit__(self, exc_type, exc_val, exc_tb) -> None:
         self.close()
 
+    def _supported_options(self, key: str, choices: list[str], default: str):
+        # The native Windows frontend has an OpenGL bridge, but not a Vulkan
+        # external-memory bridge. Never let a saved Xbox option select Vulkan.
+        if os.name == "nt" and key in ("xemu_renderer", "ppsspp_backend"):
+            gl = next((v for v in choices if v.lower() == "opengl"), None)
+            if gl is not None:
+                return [gl], gl
+        if os.name == "nt" and key == "pcsx2_renderer":
+            sw = next((v for v in choices if v == "Software (SW)"), None)
+            if sw is not None:
+                return [sw], sw
+        if os.name == "nt" and key == "suyu_audio_output" and "Frontend (libretro)" in choices:
+            return ["Frontend (libretro)"], "Frontend (libretro)"
+        if os.name == "nt" and key == "suyu_fastmem" and "Disabled" in choices:
+            return choices, "Disabled"
+        if key == "suyu_online_enable" and "Disabled" in choices:
+            return choices, "Disabled"
+        return choices, default
+
     def set_core_option(self, key: str, value: str) -> None:
+        if os.name == "nt" and key in ("xemu_renderer", "pcsx2_renderer", "ppsspp_backend", "suyu_audio_output"):
+            options = self.option_choices.get(key, ())
+            if len(options) == 1:
+                value = options[0]
         if self.core_options.get(key) != value:
             self.core_options[key] = value
             self._options_dirty = True
@@ -568,9 +602,10 @@ class LibretroCore:
                 self.option_labels[key] = label or key
                 if info:
                     self.option_descriptions[key] = info
+                choices, default_val = self._supported_options(key, choices, default_val)
                 self.option_choices[key] = choices
                 self.default_options[key] = default_val
-                self.core_options.setdefault(key, default_val)
+                self.core_options[key] = self.core_options.get(key, default_val) if self.core_options.get(key, default_val) in choices else default_val
                 self.option_visible.setdefault(key, True)
             idx += 1
 
@@ -613,9 +648,10 @@ class LibretroCore:
                 self.option_labels[key] = label or key
                 if info:
                     self.option_descriptions[key] = info
+                choices, default_val = self._supported_options(key, choices, default_val)
                 self.option_choices[key] = choices
                 self.default_options[key] = default_val
-                self.core_options.setdefault(key, default_val)
+                self.core_options[key] = self.core_options.get(key, default_val) if self.core_options.get(key, default_val) in choices else default_val
                 self.option_visible.setdefault(key, True)
             idx += 1
 
@@ -679,11 +715,16 @@ class LibretroCore:
         return self.hw_proc_resolver(sym)
 
     def trigger_hw_context_reset(self) -> None:
+        # A reset starts a new hardware-context lifetime.
+        self._hw_context_destroyed = False
         if self._hw_context_reset_cb:
             self._hw_context_reset_cb()
 
     def trigger_hw_context_destroy(self) -> None:
-        if self._hw_context_destroy_cb:
+        # Frontend teardown and unload_rom both reach this callback. Invoke
+        # it once per context lifetime, including on re-entrant teardown.
+        if self._hw_context_destroy_cb and not self._hw_context_destroyed:
+            self._hw_context_destroyed = True
             self._hw_context_destroy_cb()
 
     # ==============================================================================
@@ -755,7 +796,7 @@ class LibretroCore:
 
         elif cmd == RETRO_ENVIRONMENT_GET_LOG_INTERFACE:
             if not any(
-                k in self.core_name.lower() for k in ("mupen", "parallel", "flycast", "pcee")
+                k in self.core_name.lower() for k in ("mupen", "parallel", "flycast", "pcee", "ppsspp")
             ):
                 return False
             ctypes.c_void_p.from_address(data).value = ctypes.cast(
@@ -831,9 +872,10 @@ class LibretroCore:
                     choices = choices_str.split("|")
                     if choices:
                         self.option_labels[key] = label.strip() or key
+                        choices, default_val = self._supported_options(key, choices, choices[0])
                         self.option_choices[key] = choices
-                        self.default_options[key] = choices[0]
-                        self.core_options.setdefault(key, choices[0])
+                        self.default_options[key] = default_val
+                        self.core_options[key] = self.core_options.get(key, default_val) if self.core_options.get(key, default_val) in choices else default_val
                 idx += 1
             return True
         elif cmd == RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE:
@@ -851,7 +893,7 @@ class LibretroCore:
         elif cmd == RETRO_ENVIRONMENT_GET_PREFERRED_HW_RENDER:
             prefer = (
                 RETRO_HW_CONTEXT_VULKAN
-                if any(
+                if os.name != "nt" and any(
                     k in self.core_name.lower()
                     for k in ("pcee", "pcsx2", "lrps2", "parallel", "dolphin", "ppsspp")
                 )
@@ -864,6 +906,9 @@ class LibretroCore:
         # set that hw renderer
         elif cmd == RETRO_ENVIRONMENT_SET_HW_RENDER:
             hw = RetroHWRenderCallback.from_address(data)
+            if os.name == "nt" and hw.context_type == RETRO_HW_CONTEXT_VULKAN:
+                print("[HW] Windows Vulkan bridge is not implemented in this test build.", flush=True)
+                return False
             if hw.context_type not in (
                 RETRO_HW_CONTEXT_OPENGL,
                 RETRO_HW_CONTEXT_OPENGL_CORE,
@@ -885,11 +930,14 @@ class LibretroCore:
             self._hw_context_destroy_cb = (
                 CB_HW_CONTEXT_RESET(hw.context_destroy) if hw.context_destroy else None
             )
+            self._hw_context_destroyed = False
             hw.get_current_framebuffer = self._cb_hw_get_fbo_ptr.value
             hw.get_proc_address = self._cb_hw_get_proc_ptr.value
             return True
 
         elif cmd == RETRO_ENVIRONMENT_SET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE:
+            if os.name == "nt":
+                return False
             neg = RetroHWRenderContextNegotiationInterface.from_address(data)
             if neg.interface_type == RETRO_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_VULKAN:
                 vneg = RetroHWRenderContextNegotiationInterfaceVulkan.from_address(data)
@@ -904,6 +952,8 @@ class LibretroCore:
             return False
 
         elif cmd == RETRO_ENVIRONMENT_GET_HW_RENDER_INTERFACE:
+            if os.name == "nt":
+                return False
             try:
                 if self.vk_context is None:
                     from vyperdrive.vulkan_hw import VulkanHWContext
@@ -1124,7 +1174,7 @@ class LibretroCore:
                 return
             if srm_path.exists() and srm_path.read_bytes() == raw:
                 return
-            srm_path.write_bytes(raw)
+            atomic_write_bytes(srm_path, raw)
 
     def get_memory_view(self, region: int) -> memoryview | None:
         if not self.game_loaded:
@@ -1148,20 +1198,22 @@ class LibretroCore:
             bview[:n] = data[:n]
 
     def close(self) -> None:
+        from .native_library import release_library_reference
+
         self.unload_rom()
         if getattr(self, "_initialized", False):
             self.lib.retro_deinit()
             self._initialized = False
         if getattr(self, "lib", None) is not None:
-            handle = self.lib._handle
+            library = self.lib
             core_lower = self.core_name.lower()
             self.lib = None
+            # Keep the existing compatibility pin for fragile cores.
             if not any(k in core_lower for k in ("pcee", "pcsx2", "azahar", "citra")):
-                try:
-                    libdl = ctypes.CDLL(None)
-                    libdl.dlclose.argtypes = [ctypes.c_void_p]
-                    libdl.dlclose.restype = ctypes.c_int
-                    while libdl.dlclose(handle) == 0:
-                        pass
-                except Exception:
-                    pass
+                release_library_reference(library)
+        previous = getattr(self, "_switch_runtime_previous_env", None)
+        if previous is not None:
+            for k,v in previous.items():
+                if v is None: os.environ.pop(k, None)
+                else: os.environ[k] = v
+            self._switch_runtime_previous_env = None

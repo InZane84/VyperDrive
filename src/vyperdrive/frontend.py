@@ -8,6 +8,7 @@ except PackageNotFoundError:
 import ctypes
 import json
 import os
+import subprocess
 import sys
 import time
 from collections import deque
@@ -49,6 +50,9 @@ from .libretro_core import (
     LibretroCore,
 )
 from .core_loader import load_emulation_core
+from .archive_rom import ArchiveCache, archive_extensions
+from .save_io import atomic_write_bytes
+from .save_identity import save_path_for, legacy_save_path_for, import_legacy_save
 from .overlay import THEME_PRESETS, NetworkSettings, VyperOverlay
 from .vulkan_hw import VulkanHWContext
 
@@ -1850,6 +1854,7 @@ def run_core(
 ) -> None:
 
     initial_resolved_remote = apply_network_env(NetworkSettings.load(), force=False)
+    archive_cache = ArchiveCache(Path.home() / ".cache" / "vyperdrive" / "archive-rom-v1")
     current_rom: Path | None = Path(rom_path).expanduser().resolve() if rom_path else None
     default_rom_dir = current_rom.parent if current_rom is not None else Path.cwd()
 
@@ -1859,8 +1864,20 @@ def run_core(
         if cand.exists():
             resolved_core = cand
 
-    core = load_emulation_core(str(resolved_core)) if resolved_core else None
-    core_path = str(resolved_core) if resolved_core else None
+    startup_error = ""
+    core = None
+    if core_path:
+        try:
+            if resolved_core is None or not resolved_core.is_file():
+                raise FileNotFoundError(core_path)
+            core = load_emulation_core(str(resolved_core))
+        except (OSError, AttributeError, ValueError, RuntimeError) as exc:
+            startup_error = f"Could not load core: {exc}"
+            current_rom = None
+    elif current_rom is not None:
+        startup_error = "Select an emulator core before loading a game."
+        current_rom = None
+    core_path = str(resolved_core) if core is not None else None
     if core is not None:
         core.hw_proc_resolver = sdl2.SDL_GL_GetProcAddress
 
@@ -1921,7 +1938,8 @@ def run_core(
         rate = obtained_spec.freq if obtained_spec.freq > 0 else sample_rate
         bytes_per_sec = rate * 2 * 2
 
-        return int(bytes_per_sec * (5.0 / max(30.0, target_fps)))
+        # Six frames of audio instead of five (+20% headroom).
+        return int(bytes_per_sec * (6.0 / max(30.0, target_fps)))
 
     max_queued_bytes = calc_audio_limits(fps)
 
@@ -1945,7 +1963,9 @@ def run_core(
     def sync_overlay_hw() -> None:
         overlay.core = core
         if core is None:
-            overlay.set_hardware_context({"wram": None, "sram": None})
+            overlay.set_hardware_context({"wram": None, "sram": None, "vram": None,
+                                          "gb_telemetry": None, "rom_path": None})
+            overlay.script_engine.bind_wram(None)
             return
         overlay.set_hardware_context(
             {
@@ -1954,6 +1974,7 @@ def run_core(
                 "vram": core.get_memory_view(RETRO_MEMORY_VIDEO_RAM),
                 "gb_telemetry": core.get_memory_view(RETRO_MEMORY_RTC),
                 "rom_path": current_rom,
+                "rom_payload_path": archive_cache.active_payload or current_rom,
             }
         )
         wram_view = core.get_memory_view(RETRO_MEMORY_SYSTEM_RAM)
@@ -1966,6 +1987,10 @@ def run_core(
         sdl2.SDL_RenderSetLogicalSize(renderer, 0, 0)
 
     def _calc_dock_rects(ww: int, wh: int, aspect: float = 0.0):
+        from .controller_wheel import showcase_active,showcase_rect
+        if aspect<=0 and showcase_active(overlay.radial,ww,wh):
+            dx,dy,dw,dh=showcase_rect(ww,wh,splash_w/max(1.0,float(splash_h)))
+            return (dx,dy,dw,dh),(dx,wh-(dy+dh),dw,dh)
         ui_active = bool(getattr(overlay, "visible", False) or getattr(overlay, "_has_open_windows", False))
         crect = overlay.get_central_viewport_rect() if (ui_active and hasattr(overlay, "get_central_viewport_rect")) else None
         bx, by, bw, bh = crect if crect is not None else (0, 0, ww, wh)
@@ -1997,29 +2022,67 @@ def run_core(
         ny = int(((win_y - vy) / vh) * 65534.0 - 32767.0)
         core.set_pointer(0, nx, ny, pressed)
 
+    def save_location(rom: Path, suffix: str) -> tuple[Path, Path]:
+        if suffix == ".srm":
+            base = Path(core.save_dir) if core is not None else (
+                Path.home() / ".local" / "share" / "vyperdrive" / "saves")
+        else:
+            base = Path.home() / ".local" / "share" / "vyperdrive" / "states"
+        name = getattr(core, "core_name", "") if core is not None else "default"
+        library = getattr(core, "core_path", None) or core_path
+        target = save_path_for(base, rom, core_path=library, core_name=name, suffix=suffix)
+        legacy = legacy_save_path_for(base, rom, core_name=name, suffix=suffix)
+        return target, legacy
+
     def sram_path_for(rom: Path) -> Path:
-        base_save = (
-            Path(core.save_dir)
-            if core is not None
-            else (Path.home() / ".local" / "share" / "vyperdrive" / "saves")
-        )
-        raw_name = getattr(core, "core_name", "") if core is not None else "default"
-        core_slug = (
-            "".join(c.lower() if c.isalnum() else "_" for c in raw_name).strip("_") or "default"
-        )
-        save_root = base_save / core_slug
-        save_root.mkdir(parents=True, exist_ok=True)
-        return save_root / f"{rom.stem}.srm"
+        return save_location(rom, ".srm")[0]
 
     def state_path_for(rom: Path, slot: int) -> Path:
-        base_states = Path.home() / ".local" / "share" / "vyperdrive" / "states"
-        raw_name = getattr(core, "core_name", "") if core is not None else "default"
-        core_slug = (
-            "".join(c.lower() if c.isalnum() else "_" for c in raw_name).strip("_") or "default"
-        )
-        state_root = base_states / core_slug
-        state_root.mkdir(parents=True, exist_ok=True)
-        return state_root / f"{rom.stem}.ss{slot}"
+        return save_location(rom, f".ss{slot}")[0]
+
+    def offer_legacy_import(target: Path, legacy: Path, resume, *, start_fresh=None) -> bool:
+        # Never automatically choose a legacy stem-only file: it may belong to
+        # a different ROM. Ask explicitly before reading or assigning it.
+        skip = target.with_name(target.name + ".legacy-skip")
+        if target.exists() or target.is_symlink() or not legacy.is_file() or skip.exists():
+            return False
+        selected_core = core
+        selected_rom = current_rom if core is not None and core.game_loaded else None
+
+        def decide(action: str) -> None:
+            active_rom = current_rom if core is not None and core.game_loaded else None
+            if action == "cancel":
+                return
+            if core is not selected_core or selected_rom != active_rom:
+                show_load_error("Game or core changed; select the legacy save again.")
+                return
+            try:
+                if action == "import":
+                    import_legacy_save(legacy, target, confirmed=True)
+                    resume()
+                elif action == "fresh":
+                    atomic_write_bytes(skip, b"Legacy import skipped by user.\n")
+                    if start_fresh is not None:
+                        start_fresh()
+            except (OSError, ValueError) as exc:
+                show_load_error(f"Legacy save action failed: {exc}")
+
+        overlay.legacy_save_prompt = (legacy, target, decide, start_fresh is not None)
+        overlay.visible = True
+        return True
+
+    def get_active_content_key():
+        return (str(core_path),str(current_rom)) if core is not None and core.game_loaded and current_rom is not None else None
+
+    def get_active_state_status(slot: int) -> str:
+        if get_active_content_key() is None:
+            return "unavailable"
+        try:
+            target,legacy=save_location(current_rom,f".ss{slot}")
+            if target.exists() or target.is_symlink():return "saved"
+            if legacy.is_file() and not target.with_name(target.name + ".legacy-skip").exists():return "legacy"
+            return "empty"
+        except (OSError,ValueError):return "unknown"
 
     def get_active_state_thumb(slot: int) -> Path | None:
         if core is None or not core.game_loaded or current_rom is None:
@@ -2079,6 +2142,7 @@ def run_core(
         "pcsx_rearmed_libretro",
         "ppsspp",
         "swanstation",
+        "suyu",
         "xemu",
     )
 
@@ -2096,6 +2160,11 @@ def run_core(
         is_xemu = core is not None and "xemu" in f"{core.core_name} {core_path or ''}".lower()
         if current_rom is not None and core is not None and core.game_loaded and not is_xemu:
             core.save_sram(sram_path_for(current_rom))
+        # This core owns its Vulkan renderer and NAND files. Stop it cleanly
+        # before replacing the frontend process so title saves can flush.
+        if core is not None and "suyu" in core.core_name.lower():
+            core.close()
+            print("[SWITCH] Core closed before frontend process replacement", flush=True)
 
         for ctrl in controllers.values():
             sdl2.SDL_GameControllerClose(ctrl)
@@ -2105,7 +2174,8 @@ def run_core(
         if getattr(sys, "frozen", False) or "__compiled__" in globals():
             cmd = [sys.argv[0]]
         else:
-            cmd = [sys.executable, "-m", "vyperdrive.frontend"]
+            entry = os.environ.get("VYPERDRIVE_WINDOWS_ENTRY") if os.name == "nt" else None
+            cmd = [sys.executable, entry] if entry else [sys.executable, "-m", "vyperdrive.frontend"]
         if next_rom is not None:
             cmd.extend(["--rom", str(next_rom)])
         if next_core is not None:
@@ -2115,11 +2185,18 @@ def run_core(
             sdl2.SDL_DestroyWindow(window)
         sys.stdout.flush()
         sys.stderr.flush()
-        os.execv(cmd[0], cmd)
+        # Windows CRT execv builds a single command line; quote each argument.
+        os.execv(cmd[0], [subprocess.list2cmdline([arg]) for arg in cmd] if os.name == 'nt' else cmd)
 
-    def boot_rom(target_rom: Path | None) -> None:
+    def show_load_error(message: str) -> None:
+        print(f"[LOAD] {message}", flush=True)
+        overlay.load_error = message
+        overlay.visible = True
+
+    def boot_rom(target_rom: Path | None) -> bool:
         nonlocal \
             core, \
+            current_rom, \
             core_gl_ctx, \
             fps, \
             sample_rate, \
@@ -2132,12 +2209,29 @@ def run_core(
             audio_dev, \
             obtained_spec
         if core is None:
-            print("[CORE] No libretro core loaded. Select one under Core -> Load Core (.so).")
-            return
+            show_load_error("Select an emulator core before loading a game.")
+            return False
+        if target_rom is not None and not target_rom.is_file():
+            show_load_error(f"Game file not found: {target_rom}")
+            return False
+        if target_rom is not None:
+            try:
+                target_save, legacy_save = save_location(target_rom, ".srm")
+            except OSError as exc:
+                show_load_error(f"Could not open save directory: {exc}")
+                return False
+            if offer_legacy_import(
+                target_save, legacy_save,
+                lambda: handle_load_rom(target_rom),
+                start_fresh=lambda: handle_load_rom(target_rom),
+            ):
+                return False
         if current_rom is not None and core.game_loaded:
-            core.save_sram(sram_path_for(current_rom))
-
-        rewind_buffer.clear()
+            try:
+                core.save_sram(sram_path_for(current_rom))
+            except OSError as exc:
+                show_load_error(f"Could not save current game; switch cancelled: {exc}")
+                return False
 
         if not getattr(core, "is_native_vyper", False) and core.game_loaded and (core.hw_render_enabled or is_fragile_core(core_path)):
             cleanup_and_respawn(next_rom=target_rom, next_core=core_path)
@@ -2164,9 +2258,38 @@ def run_core(
                 pass
 
         overlay.apply_selected_bios()
+        try:
+            load_path = archive_cache.prepare(
+                target_rom, getattr(core, "core_path", None) or core_path,
+                core.valid_extensions, block_extract=getattr(core, "block_extract", False),
+            )
+        except (OSError, ValueError, RuntimeError) as exc:
+            show_load_error(f"Could not prepare game archive: {exc}")
+            return False
+        # Only clear rewind/audio after the replacement content is validated.
+        # Hardware process respawn keeps its own existing cleanup path.
+        rewind_buffer.clear()
+        if audio_dev > 0:
+            sdl2.SDL_ClearQueuedAudio(audio_dev)
         sdl2.SDL_GL_MakeCurrent(window, core_gl_ctx)
-        av_info = core.load_rom(target_rom)
-        sdl2.SDL_GL_MakeCurrent(window, gl_ctx)
+        try:
+            av_info = core.load_rom(load_path)
+        except (OSError, ValueError, RuntimeError) as exc:
+            archive_cache.discard()
+            if not core.game_loaded:
+                current_rom = None
+                core.shutdown_requested = False
+                restore_idle_splash()
+            show_load_error(f"Could not load game: {exc}")
+            return False
+        finally:
+            sdl2.SDL_GL_MakeCurrent(window, gl_ctx)
+        # Publish the new ROM only after the old game's SRAM has been saved
+        # and the new content has loaded successfully. Save identity is the
+        # original archive path, not its disposable load path.
+        archive_cache.commit()
+        current_rom = target_rom
+        overlay.load_error = ""
         overlay.core_name = core.core_name
         overlay.set_core_options_schema(core.core_options, core.option_choices, core.option_labels, core.option_visible, core.option_descriptions, core.option_categories)
 
@@ -2253,6 +2376,12 @@ def run_core(
             print(f"[{core_label}] P1 Control Mapping:")
             for line in mapping_lines:
                 print(line)
+        # Record only a successful load and the original content path, not
+        # a cache filename or a failed launch attempt.
+        if current_rom is not None:
+            overlay.radial.catalog.mark_played(current_rom)
+        return True
+
 
     def handle_reset() -> None:
         if core is None or not core.game_loaded or current_rom is None:
@@ -2264,6 +2393,39 @@ def run_core(
         core.save_sram(sram_path_for(current_rom))
         rewind_buffer.clear()
         core.reset()
+
+    def restore_idle_splash() -> None:
+        nonlocal current_rom, tex_w, tex_h, tex_fmt, texture, scanline_tex, fire_tex
+        sdl2.SDL_GL_MakeCurrent(window, gl_ctx)
+        current_rom = None
+        archive_cache.release_active()
+        rewind_buffer.clear()
+        overlay.paused = True
+
+        if audio_dev > 0:
+            sdl2.SDL_ClearQueuedAudio(audio_dev)
+
+        # Restore RGB24 texture & logical size for the idle splash + Doom fire
+        tex_w, tex_h = splash_w, splash_h
+        tex_fmt = sdl2.SDL_PIXELFORMAT_ABGR8888
+        sdl2.SDL_DestroyTexture(texture)
+        sdl2.SDL_DestroyTexture(scanline_tex)
+        sdl2.SDL_DestroyTexture(fire_tex)
+        texture = create_stream_texture(renderer, tex_fmt, tex_w, tex_h, linear=False)
+        fire_tex = create_stream_texture(
+            renderer,
+            sdl2.SDL_PIXELFORMAT_RGB24,
+            doom_fire.fw,
+            doom_fire.fh,
+            linear=False,
+        )
+        sdl2.SDL_SetTextureBlendMode(texture, sdl2.SDL_BLENDMODE_BLEND)
+        sdl2.SDL_UpdateTexture(
+            texture, None, fg_rgba_base.ctypes.data_as(ctypes.c_void_p), tex_w * 4
+        )
+        scanline_tex = build_scanline_texture(renderer, tex_h, opacity=overlay.video.scanline_alpha)
+        sdl2.SDL_RenderSetLogicalSize(renderer, 0, 0)
+        sync_overlay_hw()
 
     def handle_power_off() -> None:
         nonlocal current_rom, tex_w, tex_h, tex_fmt, texture, scanline_tex, fire_tex
@@ -2299,62 +2461,38 @@ def run_core(
             glDisable(0x0B44)  # GL_CULL_FACE
         sdl2.SDL_RenderFlush(renderer)
 
-        current_rom = None
-        rewind_buffer.clear()
-        overlay.paused = True
-
-        if audio_dev > 0:
-            sdl2.SDL_ClearQueuedAudio(audio_dev)
-
-        # Restore RGB24 texture & logical size for the idle splash + Doom fire
-        tex_w, tex_h = splash_w, splash_h
-        tex_fmt = sdl2.SDL_PIXELFORMAT_ABGR8888
-        sdl2.SDL_DestroyTexture(texture)
-        sdl2.SDL_DestroyTexture(scanline_tex)
-        sdl2.SDL_DestroyTexture(fire_tex)
-        texture = create_stream_texture(renderer, tex_fmt, tex_w, tex_h, linear=False)
-        fire_tex = create_stream_texture(
-            renderer,
-            sdl2.SDL_PIXELFORMAT_RGB24,
-            doom_fire.fw,
-            doom_fire.fh,
-            linear=False,
-        )
-        sdl2.SDL_SetTextureBlendMode(texture, sdl2.SDL_BLENDMODE_BLEND)
-        sdl2.SDL_UpdateTexture(
-            texture, None, fg_rgba_base.ctypes.data_as(ctypes.c_void_p), tex_w * 4
-        )
-        scanline_tex = build_scanline_texture(renderer, tex_h, opacity=overlay.video.scanline_alpha)
-        sdl2.SDL_RenderSetLogicalSize(renderer, 0, 0)
-        sync_overlay_hw()
+        restore_idle_splash()
 
         # remove gpgx!!!
         print(f"[{core.core_name}] Powered off -> returning to idle splash")
 
     def handle_load_rom(new_rom: Path) -> None:
-
-        nonlocal current_rom
-        if core is None:
-            print("[CORE] No libretro core loaded. Select one under Core -> Load Core (.so).")
-            return
-        current_rom = new_rom
-        boot_rom(current_rom)
-        overlay.paused = False
+        if boot_rom(new_rom):
+            overlay.paused = False
+            if overlay.radial.active:
+                overlay.radial.close(resume=True)
 
     def handle_boot_bios() -> None:
-        nonlocal current_rom
-        if core is None:
-            return
-        current_rom = None
-        boot_rom(None)
-        overlay.paused = False
-        # overlay.visible = False
+        if boot_rom(None):
+            overlay.paused = False
+            if overlay.radial.active:
+                overlay.radial.close(resume=True)
 
     pending_core_path: Path | None = None
+    pending_core_rom: Path | None = None
 
     def handle_load_core(new_core_path: Path) -> None:
-        nonlocal pending_core_path
+        nonlocal pending_core_path,pending_core_rom
         pending_core_path = new_core_path
+        pending_core_rom = None
+
+    def handle_library_game(rom: Path,new_core: Path) -> None:
+        nonlocal pending_core_path,pending_core_rom
+        if core_path and Path(core_path).resolve()==new_core.resolve():
+            handle_load_rom(rom)
+        else:
+            pending_core_path=new_core
+            pending_core_rom=rom
 
     def handle_quit() -> None:
 
@@ -2409,11 +2547,11 @@ def run_core(
 
     pending_hw_thumb: Path | None = None
 
-    def handle_save_state(slot: int | None = None) -> None:
+    def handle_save_state(slot: int | None = None) -> bool:
 
         nonlocal pending_hw_thumb
         if core is None or not core.game_loaded or current_rom is None:
-            return
+            return False
 
         s = overlay.state_slot if slot is None else slot
         state_path = state_path_for(current_rom, s)
@@ -2435,7 +2573,7 @@ def run_core(
                 overlay.ui.invalidate_textures()
 
         if blob:
-            state_path.write_bytes(blob)
+            atomic_write_bytes(state_path, blob)
             if core.hw_frame_rendered:
                 if pre_captured:
                     overlay.ui.clear_image_cache()
@@ -2445,6 +2583,8 @@ def run_core(
                 capture_state_thumbnail(tp)
                 overlay.ui.clear_image_cache()
             print(f"[STATE] Saved -> {state_path.name} ({len(blob)} bytes)")
+            return True
+        return False
 
     def handle_load_state(slot: int | None = None) -> bool:
 
@@ -2453,9 +2593,14 @@ def run_core(
 
         s = overlay.state_slot if slot is None else slot
 
-        state_path = state_path_for(current_rom, s)
+        try:
+            state_path, legacy_state = save_location(current_rom, f".ss{s}")
+        except OSError as exc:
+            show_load_error(f"Could not open save state directory: {exc}")
+            return False
         if not state_path.exists():
-            print(f"[STATE] No save state found: {state_path.name}")
+            if not offer_legacy_import(state_path, legacy_state, lambda: handle_load_state(s)):
+                print(f"[STATE] No save state found: {state_path.name}")
             return False
 
         raw_state = state_path.read_bytes()
@@ -2489,7 +2634,8 @@ def run_core(
             if getattr(sys, "frozen", False) or "__compiled__" in globals():
                 cmd = [sys.argv[0]]
             else:
-                cmd = [sys.executable, "-m", "vyperdrive.frontend"]
+                entry = os.environ.get("VYPERDRIVE_WINDOWS_ENTRY") if os.name == "nt" else None
+            cmd = [sys.executable, entry] if entry else [sys.executable, "-m", "vyperdrive.frontend"]
             if current_rom is not None:
                 cmd.extend(["--rom", str(current_rom)])
             if core_path is not None:
@@ -2536,7 +2682,12 @@ def run_core(
         on_launch_p2_instance=handle_launch_p2_instance,
         # net_host=net_host,
     )
+    overlay.on_load_library_game=handle_library_game
+    overlay.get_active_state_status=get_active_state_status
+    overlay.get_active_content_key=get_active_content_key
     overlay.resolved_udp_remote = initial_resolved_remote
+    if startup_error:
+        show_load_error(startup_error)
     if os.environ.get("VYPERDRIVE_SYSTEM_DIR"):
         overlay.net_settings.system_dir_override = os.environ["VYPERDRIVE_SYSTEM_DIR"]
         if os.environ.get("XEMU_NET_UDP_LOCAL"):
@@ -2545,7 +2696,10 @@ def run_core(
             overlay.net_settings.udp_remote = os.environ["XEMU_NET_UDP_REMOTE"]
     if core is not None:
         overlay.core_name = core.core_name
-        overlay.set_valid_extensions(core.valid_extensions)
+        overlay.set_valid_extensions(set(core.valid_extensions) | ({"zip"} if archive_extensions(
+            getattr(core, "core_path", None) or core_path, core.valid_extensions,
+            block_extract=getattr(core, "block_extract", False),
+        ) else set()))
         overlay.set_core_input_descriptors(core.core_name, core.input_descriptors, port=0)
         overlay.set_core_options_schema(core.core_options, core.option_choices, core.option_labels, core.option_visible, core.option_descriptions, core.option_categories)
         for k, v in overlay.core_opts.to_libretro_dict().items():
@@ -2658,8 +2812,8 @@ def run_core(
     fire_lookup = np.ix_(fire_row_idx, fire_col_idx)
 
     if current_rom is not None:
-        boot_rom(current_rom)
-        # overlay.visible = False
+        if not boot_rom(current_rom) and not (core is not None and core.game_loaded):
+            restore_idle_splash()
     else:
         sdl2.SDL_DestroyTexture(texture)
         tex_fmt = sdl2.SDL_PIXELFORMAT_ABGR8888
@@ -2669,6 +2823,8 @@ def run_core(
         sdl2.SDL_UpdateTexture(
             texture, None, fg_rgba_base.ctypes.data_as(ctypes.c_void_p), tex_w * 4
         )
+    # Make the initially selected idle core available to both interfaces.
+    sync_overlay_hw()
     controllers: dict[int, ctypes.c_void_p] = {}
     inst_to_port: dict[int, int] = {}
 
@@ -2686,6 +2842,7 @@ def run_core(
         port = 0 if 0 not in controllers else 1
         controllers[port] = ctrl
         inst_to_port[inst_id] = port
+        overlay.radial.connection_changed(len(controllers), idle=core is None or not core.game_loaded)
         name = sdl2.SDL_GameControllerName(ctrl).decode("utf-8", errors="replace")
         print(f"Player {port + 1} Controller connected: {name}")
 
@@ -2703,17 +2860,75 @@ def run_core(
     frame = 0
     window_start = time.perf_counter()
 
+    def clear_wheel_inputs() -> None:
+        nonlocal kb_bits, kb_rewind, fast_forward
+        kb_bits = 0
+        kb_rewind = fast_forward = False
+        for port in (0, 1):
+            pad_bits[port] = stick_bits[port] = 0
+            if core is None:
+                continue
+            if getattr(core, "is_native_vyper", False):
+                core.clear_native_port(port)
+            else:
+                for index in (RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_INDEX_ANALOG_RIGHT):
+                    for axis in (RETRO_DEVICE_ID_ANALOG_X, RETRO_DEVICE_ID_ANALOG_Y):
+                        core.set_analog(port, index, axis, 0)
+                for button in (RETRO_DEVICE_ID_JOYPAD_L2, RETRO_DEVICE_ID_JOYPAD_R2):
+                    core.set_analog(port, RETRO_DEVICE_INDEX_ANALOG_BUTTON, button, 0)
+
     try:
         while running and not (core is not None and core.shutdown_requested):
             frame_start = time.perf_counter()
 
             if pending_core_path is not None:
                 target_core = pending_core_path
+                target_rom = pending_core_rom
                 pending_core_path = None
+                pending_core_rom = None
+                if not target_core.is_file():
+                    show_load_error(f"Core file not found: {target_core}")
+                    continue
                 if core is not None and (
                     core.game_loaded or core.hw_render_enabled or is_fragile_core(core_path)
                 ):
-                    cleanup_and_respawn(next_rom=None, next_core=target_core)
+                    # Only opt tested Windows software cores into live switching.
+                    # Keep process replacement for hardware, fragile and untested cores,
+                    # plus scripts/replay/REPL which may retain native-memory references.
+                    stable_software = {
+                        "fceumm_libretro.dll", "gambatte_libretro.dll",
+                        "tgbdual_libretro.dll", "mednafen_pce_fast_libretro.dll",
+                    }
+                    script = overlay.script_engine
+                    replay = getattr(overlay, "vxor_session", None)
+                    safe_live_switch = (
+                        os.name == "nt" and core.game_loaded
+                        and not core.hw_render_enabled
+                        and not getattr(core, "is_native_vyper", False)
+                        and Path(core_path or "").name.lower() in stable_software
+                        and target_core.name.lower() in stable_software
+                        and not script.on_frame_cb and not script.active_ns
+                        and script.lua_rt is None and not overlay._py_cmd_log
+                        and not any(getattr(replay, flag, False) for flag in
+                                    ("recording", "playing_live", "scrubbing"))
+                    )
+                    if not safe_live_switch:
+                        cleanup_and_respawn(next_rom=target_rom, next_core=target_core)
+                    # Save first and abort without unloading on disk write failure.
+                    if current_rom is not None:
+                        try:
+                            core.save_sram(sram_path_for(current_rom))
+                        except OSError as exc:
+                            show_load_error(f"Could not save current game; switch cancelled: {exc}")
+                            continue
+                    # Clear published native memory before unloading content, then
+                    # restore the idle surface and audio; core.close() below releases DLL.
+                    overlay.set_hardware_context({"wram": None, "sram": None, "vram": None,
+                                                  "gb_telemetry": None, "rom_path": None})
+                    overlay.script_engine.bind_wram(None)
+                    overlay.core = None
+                    core.unload_rom()
+                    restore_idle_splash()
                 was_hw = core is not None and core.hw_render_enabled
                 if core is not None:
                     if was_hw and core_gl_ctx:
@@ -2733,7 +2948,19 @@ def run_core(
                         overlay.ui.invalidate_textures()
 
                 core_path = str(target_core.resolve())
-                core = load_emulation_core(core_path)
+                try:
+                    core = load_emulation_core(core_path)
+                except (OSError, AttributeError, ValueError, RuntimeError) as exc:
+                    core = None
+                    core_path = None
+                    overlay.core_name = "default"
+                    overlay.set_valid_extensions([])
+                    overlay.set_core_input_descriptors("default", {}, port=0)
+                    overlay.set_core_options_schema({}, {})
+                    restore_idle_splash()
+                    show_load_error(f"Could not load core: {exc}")
+                    continue
+                overlay.load_error = ""
                 core.hw_proc_resolver = sdl2.SDL_GL_GetProcAddress
 
                 for k, v in overlay.core_opts.to_libretro_dict().items():
@@ -2743,13 +2970,17 @@ def run_core(
                 overlay.set_core_options_schema(
                     core.core_options, core.option_choices, core.option_labels, core.option_visible, core.option_descriptions, core.option_categories
                 )
-                overlay.set_valid_extensions(core.valid_extensions)
+                overlay.set_valid_extensions(set(core.valid_extensions) | ({"zip"} if archive_extensions(
+                    getattr(core, "core_path", None) or core_path, core.valid_extensions,
+                    block_extract=getattr(core, "block_extract", False),
+                ) else set()))
 
                 overlay.core_name = core.core_name
                 overlay.refresh_bios_list()
                 overlay.apply_selected_bios()
                 sync_overlay_hw()
                 print(f"[CORE] Loaded {core.core_name} ({target_core.name})")
+                if target_rom is not None:handle_load_rom(target_rom)
 
             touch_mode = (
                 (
@@ -2765,6 +2996,7 @@ def run_core(
                 and core.game_loaded
                 and not overlay.paused
                 and not overlay.visible
+                and not overlay.radial.active
                 and "melonds" in core.core_name.lower()
                 and touch_mode == "mouse"
             )
@@ -2780,7 +3012,51 @@ def run_core(
                     running = False
                     continue
 
+                wheel = overlay.radial
+                if event.type in (sdl2.SDL_CONTROLLERBUTTONDOWN, sdl2.SDL_CONTROLLERBUTTONUP):
+                    port = inst_to_port.get(int(event.cbutton.which))
+                    if port is not None:
+                        btn = int(event.cbutton.button)
+                        down = event.type == sdl2.SDL_CONTROLLERBUTTONDOWN
+                        primary = port == min(controllers)
+                        if primary and down and not wheel.active and btn in (sdl2.SDL_CONTROLLER_BUTTON_START, sdl2.SDL_CONTROLLER_BUTTON_BACK):
+                            other = sdl2.SDL_CONTROLLER_BUTTON_BACK if btn == sdl2.SDL_CONTROLLER_BUTTON_START else sdl2.SDL_CONTROLLER_BUTTON_START
+                            if sdl2.SDL_GameControllerGetButton(controllers[port], other):
+                                wheel.open()
+                                clear_wheel_inputs()
+                                continue
+                        if wheel.active and not primary:
+                            continue
+                        remapping = overlay.listening_for is not None or overlay.native_listening_for is not None
+                        if primary and (btn == sdl2.SDL_CONTROLLER_BUTTON_GUIDE or not remapping):
+                            was_active = wheel.active
+                            if wheel.button(btn, down):
+                                if was_active != wheel.active:
+                                    clear_wheel_inputs()
+                                continue
+                if event.type == sdl2.SDL_CONTROLLERAXISMOTION and wheel.active:
+                    port = inst_to_port.get(int(event.caxis.which))
+                    remapping = overlay.listening_for is not None or overlay.native_listening_for is not None
+                    if port is not None and not remapping:
+                        if port == min(controllers):
+                            wheel.axis(int(event.caxis.axis), int(event.caxis.value))
+                        continue
+                if event.type in (sdl2.SDL_KEYDOWN, sdl2.SDL_KEYUP):
+                    key = event.key.keysym.sym
+                    if key == sdl2.SDLK_F1 and event.key.repeat:
+                        continue
+                    was_active = wheel.active
+                    if wheel.key(key, event.type == sdl2.SDL_KEYDOWN):
+                        if was_active != wheel.active:
+                            clear_wheel_inputs()
+                        continue
                 if overlay.handle_event(event):
+                    continue
+                if wheel.active and event.type in (
+                    sdl2.SDL_MOUSEBUTTONDOWN, sdl2.SDL_MOUSEBUTTONUP,
+                    sdl2.SDL_MOUSEMOTION, sdl2.SDL_MOUSEWHEEL,
+                    sdl2.SDL_KEYDOWN, sdl2.SDL_KEYUP,
+                ):
                     continue
 
                 key_map = overlay.bindings.key_map
@@ -2857,6 +3133,7 @@ def run_core(
                             core.set_analog(
                                 port, RETRO_DEVICE_INDEX_ANALOG_BUTTON, RETRO_DEVICE_ID_JOYPAD_R2, 0
                             )
+                        overlay.radial.connection_changed(len(controllers), idle=core is None or not core.game_loaded)
                         print(f"Player {port + 1} Controller disconnected")
 
                 elif event.type == sdl2.SDL_CONTROLLERBUTTONDOWN:
@@ -3023,7 +3300,7 @@ def run_core(
             vxor_sess = getattr(overlay, "vxor_session", None)
             is_vxor_playing = not is_idle and bool(vxor_sess and vxor_sess.playing_live and not vxor_sess.scrubbing and not vxor_sess.recording)
             dbg_stepping = not is_idle and getattr(overlay, "dbg_step_frames_pending", 0) > 0
-            is_paused = (overlay.paused and not is_vxor_playing and not dbg_stepping) or is_idle
+            is_paused = (overlay.paused and not is_vxor_playing and not dbg_stepping) or is_idle or overlay.radial.active
             is_vxor_scrubbing = not is_paused and bool(vxor_sess and vxor_sess.scrubbing)
             is_rewinding = kb_rewind and not is_paused and not is_vxor_scrubbing and not is_vxor_playing
 
@@ -3387,31 +3664,41 @@ def run_core(
                         core.report_audio_buffer_status(False, 0, False)
 
                 elif core is not None:
-                    if core.audio_buffer:
-                        audio_bytes = bytes(core.audio_buffer)
-                        sdl2.SDL_QueueAudio(audio_dev, audio_bytes, len(audio_bytes))
-
+                    # Bound latency and memory even if the audio device stops
+                    # consuming samples. Keep complete interleaved S16 stereo frames.
+                    queue_capacity = max(4, (max_queued_bytes * 2) // 4 * 4)
+                    audio_bytes = bytes(core.audio_buffer)
+                    if len(audio_bytes) > queue_capacity:
+                        audio_bytes = audio_bytes[-queue_capacity:]
                     queued = sdl2.SDL_GetQueuedAudioSize(audio_dev)
-                    occupancy = int((queued * 100) / max(1, max_queued_bytes))
-                    underrun = queued < (max_queued_bytes // 5)
-                    core.report_audio_buffer_status(True, occupancy, underrun)
+                    if queued + len(audio_bytes) > queue_capacity:
+                        sdl2.SDL_ClearQueuedAudio(audio_dev)
 
-                    # Keep audio buffer near ~55% so PCEE2 doesn't throttle/hold frames
-                    if is_ps2:
-                        target_bytes = int(max_queued_bytes * 0.55)
-                        wait_start = time.perf_counter()
-                        while (
-                            sdl2.SDL_GetQueuedAudioSize(audio_dev) > target_bytes
-                            and (time.perf_counter() - wait_start) < 0.016
-                        ):
-                            time.sleep(0.0005)
-                    elif is_xbox:
-                        xbox_max_bytes = int(max_queued_bytes * 0.30)
-                        while sdl2.SDL_GetQueuedAudioSize(audio_dev) > xbox_max_bytes:
-                            time.sleep(0.0005)
+                    if audio_bytes and sdl2.SDL_QueueAudio(
+                        audio_dev, audio_bytes, len(audio_bytes)
+                    ) != 0:
+                        core.report_audio_buffer_status(False, 0, False)
                     else:
-                        while sdl2.SDL_GetQueuedAudioSize(audio_dev) > max_queued_bytes:
-                            time.sleep(0.001)
+                        queued = sdl2.SDL_GetQueuedAudioSize(audio_dev)
+                        occupancy = int((queued * 100) / max(1, max_queued_bytes))
+                        underrun = queued < (max_queued_bytes // 5)
+                        core.report_audio_buffer_status(True, occupancy, underrun)
+
+                        # Preserve core-specific queue targets, but never spin
+                        # indefinitely: return to the SDL event loop each frame.
+                        if is_ps2:
+                            target_bytes = int(max_queued_bytes * 0.55)
+                        elif is_xbox:
+                            target_bytes = int(max_queued_bytes * 0.30)
+                        else:
+                            target_bytes = max_queued_bytes
+                        sleep_interval = 0.0005 if is_ps2 or is_xbox else 0.001
+                        deadline = time.perf_counter() + 0.016
+                        while sdl2.SDL_GetQueuedAudioSize(audio_dev) > target_bytes:
+                            remaining = deadline - time.perf_counter()
+                            if remaining <= 0:
+                                break
+                            time.sleep(min(sleep_interval, remaining))
 
             if not fast_forward:
                 target_fps = 60.0 if (is_paused or is_rewinding or is_vxor_scrubbing) else max(30.0, fps)
@@ -3429,9 +3716,17 @@ def run_core(
                     core.save_sram(sram_path_for(current_rom))
 
     finally:
-        # net_host.stop()
+        # A failed final save must not prevent native-core and SDL cleanup.
+        # Preserve the previous atomic save, report the failure, and make the
+        # process exit unsuccessful after teardown.
+        pending_exception = sys.exc_info()[0] is not None
+        final_save_error: OSError | None = None
         if current_rom is not None and core is not None and core.game_loaded:
-            core.save_sram(sram_path_for(current_rom))
+            try:
+                core.save_sram(sram_path_for(current_rom))
+            except OSError as exc:
+                final_save_error = exc
+                print(f"[SAVE ERROR] Final SRAM save failed: {exc}", file=sys.stderr, flush=True)
 
         is_xemu = core is not None and "xemu" in f"{core.core_name} {core_path or ''}".lower()
         vk_ctx_to_destroy = core.vk_context if core is not None else None
@@ -3459,13 +3754,14 @@ def run_core(
             sdl2.SDL_DestroyWindow(window)
             sys.stdout.flush()
             sys.stderr.flush()
-            os._exit(0)
+            os._exit(1 if pending_exception or final_save_error is not None else 0)
         if core is not None:
             if core_gl_ctx:
                 sdl2.SDL_GL_MakeCurrent(window, core_gl_ctx)
             core.close()
             if core_gl_ctx:
                 sdl2.SDL_GL_MakeCurrent(window, gl_ctx)
+        archive_cache.close()
         if vk_ctx_to_destroy is not None:
             if core_gl_ctx:
                 sdl2.SDL_GL_MakeCurrent(window, core_gl_ctx)
@@ -3475,6 +3771,8 @@ def run_core(
         sdl2.SDL_DestroyWindow(window)
         if not used_vulkan:
             sdl2.SDL_Quit()
+        if final_save_error is not None and not pending_exception:
+            raise final_save_error
 
 
 def main() -> None:

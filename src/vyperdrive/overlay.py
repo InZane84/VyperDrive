@@ -19,6 +19,7 @@ from typing import Any
 
 import numpy as np
 import sdl2
+from .controller_wheel import ControllerWheel
 from imgui_bundle import imgui, imgui_color_text_edit as ed
 
 from .artwork import ArtworkManager
@@ -669,7 +670,10 @@ class UIFontManager:
         if hasattr(imgui, "ConfigFlags_") and hasattr(imgui.ConfigFlags_, "docking_enable"):
             io.config_flags |= imgui.ConfigFlags_.docking_enable
         if name == "Default (ProggyClean)":
-            fnt = io.fonts.add_font_default()
+            cfg=imgui.ImFontConfig()
+            cfg.size_pixels=self.font_size
+            fnt = io.fonts.add_font_default_vector(cfg)
+            self._merge_multilingual_fonts(io.fonts,fnt)
             self.fonts[name] = fnt
             return fnt
         path = self.available_paths.get(name)
@@ -678,11 +682,25 @@ class UIFontManager:
         try:
             fnt = io.fonts.add_font_from_file_ttf(path, self.font_size)
             if fnt is not None:
+                self._merge_multilingual_fonts(io.fonts,fnt)
                 self.fonts[name] = fnt
                 return fnt
         except Exception:
             pass
         return None
+
+    def _merge_multilingual_fonts(self,atlas,dst):
+        # ImGui 1.93 rasterizes glyphs on demand. Use installed Windows fonts
+        # rather than generating synthetic substitutions or renaming ROMs.
+        if os.name!="nt":return
+        fonts=Path(os.environ.get("WINDIR",r"C:\Windows"))/"Fonts"
+        for name in ("arial.ttf","msyh.ttc","msgothic.ttc","malgun.ttf","msjh.ttc","seguisym.ttf"):
+            path=fonts/name
+            if not path.is_file():continue
+            cfg=imgui.ImFontConfig()
+            cfg.merge_mode=True
+            cfg.dst_font=dst
+            atlas.add_font_from_file_ttf(str(path),self.font_size,cfg)
 
     def register_fonts(self):
         self._load_font_into_atlas("Default (ProggyClean)")
@@ -862,6 +880,13 @@ class SDL2ImGuiRenderer:
         return False
 
     def new_frame(self) -> None:
+        # Keep a bounded LRU of static cover/state textures, evicting only
+        # between frames so no current draw list references a freed texture.
+        static=[key for key in self._img_textures if not key.startswith("dyn_rgba|")]
+        for key in static[:-64]:
+            tid=self._img_textures.pop(key)
+            tex=self._textures.pop(tid,None)
+            if tex:sdl2.SDL_DestroyTexture(tex)
         imgui.set_current_context(self.ctx)
         io = imgui.get_io()
         w = ctypes.c_int(0)
@@ -1007,7 +1032,8 @@ class SDL2ImGuiRenderer:
         """Loads an image file into an SDL_Texture registered for imgui.image(). Returns (tex_id, w, h)."""
         key = f"{img_path}|{'nearest' if nearest else 'linear'}"
         if key in self._img_textures:
-            tid = self._img_textures[key]
+            tid = self._img_textures.pop(key)
+            self._img_textures[key]=tid
             sdl_tex = self._textures.get(tid)
             if sdl_tex:
                 w, h = ctypes.c_int(0), ctypes.c_int(0)
@@ -1208,8 +1234,11 @@ class VyperOverlay:
         self._state_status: str = ""
 
         self.visible = True
+        self.radial = ControllerWheel(self)
         self.paused = False
         self.core_name: str = "default"
+        self.load_error: str = ""
+        self.legacy_save_prompt = None
         self.active_port: int = 0  # 0 = Player 1, 1 = Player 2
         self.core_descriptors: dict[tuple[int, int], str] = {}
         self.bindings_by_port: dict[int, ControlBindings] = {
@@ -1779,7 +1808,7 @@ class VyperOverlay:
                     continue
                 if p.is_dir():
                     self.core_sub_dirs.append(p)
-                elif p.suffix.lower() == ".so":
+                elif p.suffix.lower() == (".dll" if os.name == "nt" else ".so"):
                     self.core_files.append(p)
 
     def refresh_shader_list(self) -> None:
@@ -1904,7 +1933,7 @@ class VyperOverlay:
                 self.listening_for = None
                 return True
 
-        if self.visible or self._has_open_windows:
+        if self.visible or self._has_open_windows or self.radial.active:
             return self.ui.process_event(event)
         return False
 
@@ -1991,10 +2020,44 @@ class VyperOverlay:
             else []
         )
         has_script_hud = bool(getattr(self.script_engine, "draw_cmds", None))
-        if not self.visible and not rewinding and not self._has_open_windows and not active_osd and not has_script_hud:
+        if not self.visible and not rewinding and not self._has_open_windows and not active_osd and not has_script_hud and not self.load_error and self.legacy_save_prompt is None and not self.radial.active:
             return
 
         self.ui.new_frame()
+        if self.load_error and not self.radial.active:
+            imgui.set_next_window_bg_alpha(0.94)
+            if imgui.begin("Load failed", None, imgui.WindowFlags_.always_auto_resize):
+                imgui.push_text_wrap_pos(imgui.get_cursor_pos_x() + 560.0)
+                imgui.text_unformatted(self.load_error)
+                imgui.pop_text_wrap_pos()
+                if imgui.button("Dismiss"):
+                    self.load_error = ""
+            imgui.end()
+        if self.legacy_save_prompt is not None and not self.radial.active:
+            legacy, target, decide, can_start_fresh = self.legacy_save_prompt
+            action = None
+            if imgui.begin("Legacy save found", None, imgui.WindowFlags_.always_auto_resize):
+                imgui.push_text_wrap_pos(imgui.get_cursor_pos_x() + 620.0)
+                imgui.text_unformatted(
+                    "An older save has the same game filename. Import only if you know "
+                    "it belongs to this exact game. The original will be preserved."
+                )
+                imgui.text_unformatted(f"Old: {legacy}")
+                imgui.text_unformatted(f"New: {target}")
+                imgui.pop_text_wrap_pos()
+                if imgui.button("Import this save"):
+                    action = "import"
+                imgui.same_line()
+                if can_start_fresh:
+                    if imgui.button("Start fresh"):
+                        action = "fresh"
+                    imgui.same_line()
+                if imgui.button("Cancel"):
+                    action = "cancel"
+            imgui.end()
+            if action is not None:
+                self.legacy_save_prompt = None
+                decide(action)
         if has_script_hud:
             self._render_script_hud()
 
@@ -2042,7 +2105,9 @@ class VyperOverlay:
             imgui.end()
 
         # 1. Top Strip Bar (toggled via Esc)
-        if self.visible:
+        if self.radial.active:
+            self.radial.render(current_rom_name, fps)
+        elif self.visible:
             self._render_main_menu_bar(current_rom_name, fps)
             self._render_bottom_status_bar(current_rom_name, fps)
 
@@ -2057,30 +2122,31 @@ class VyperOverlay:
             self.vxor_session.recording = False
             self.vxor_session.playing_live = False
             self.vxor_session.scrubbing = False
-        if self.show_debugger_lite:
-            self._render_debugger_lite_window()
-        if self.show_ram_tools:
-            self._render_ram_tools_window()
-        if self.show_cpu_vdp:
-            self._render_cpu_vdp_window()
-        if self.show_gb_ppu_viewer:
-            self._render_gb_ppu_window()
-        if self.show_mem_viewer:
-            self._render_memory_viewer_window()
-        if self.show_py_console:
-            self._render_python_console_window()
-        if self.show_coop_script:
-            self._render_coop_script_window()
-        if self.show_vxor_window:
-            self._render_vxor_window(self.core)
-        if self.show_code_editor:
-            self._render_code_editor_window()
-        if self.show_shader_params:
-            self._render_shader_params_window()
-        if self.show_core_options:
-            self._render_core_options_window()
-        if self.show_native_controls:
-            self._render_native_controls_window()
+        if not self.radial.active:
+            if self.show_debugger_lite:
+                self._render_debugger_lite_window()
+            if self.show_ram_tools:
+                self._render_ram_tools_window()
+            if self.show_cpu_vdp:
+                self._render_cpu_vdp_window()
+            if self.show_gb_ppu_viewer:
+                self._render_gb_ppu_window()
+            if self.show_mem_viewer:
+                self._render_memory_viewer_window()
+            if self.show_py_console:
+                self._render_python_console_window()
+            if self.show_coop_script:
+                self._render_coop_script_window()
+            if self.show_vxor_window:
+                self._render_vxor_window(self.core)
+            if self.show_code_editor:
+                self._render_code_editor_window()
+            if self.show_shader_params:
+                self._render_shader_params_window()
+            if self.show_core_options:
+                self._render_core_options_window()
+            if self.show_native_controls:
+                self._render_native_controls_window()
 
         bar_h = (imgui.get_frame_height() + 4.0) if self.visible else 0.0
         self.ui._update_central_viewport_rect(status_bar_h=bar_h)
@@ -2138,7 +2204,7 @@ class VyperOverlay:
 
             # --- Core Options Dropdown ---
             if imgui.begin_menu("Core"):
-                if imgui.begin_menu("Load Core (.so)"):
+                if imgui.begin_menu("Load Core (.dll)"):
                     if imgui.button("Up (..)##CoreUp"):
                         if self.core_dir.parent != self.core_dir:
                             self.core_dir = self.core_dir.parent
@@ -2175,7 +2241,7 @@ class VyperOverlay:
                     imgui.separator()
 
                     if not self.core_sub_dirs and not self.core_files:
-                        imgui.text("No folders or .so libretro cores here.")
+                        imgui.text("No folders or native libretro cores here.")
                     else:
                         if imgui.begin_child(
                             "CoreMenuScroll", imgui.ImVec2(380.0, 260.0), imgui.ChildFlags_.borders
@@ -2370,7 +2436,7 @@ class VyperOverlay:
                                 imgui.close_current_popup()
                             imgui.end_disabled()
                             if not has_core and imgui.is_item_hovered(imgui.HoveredFlags_.allow_when_disabled):
-                                imgui.set_tooltip("Load a libretro core first (Core -> Load Core (.so))")
+                                imgui.set_tooltip("Load a libretro core first (Core -> Load Core (.dll))")
                         else:
                             imgui.text_disabled(
                                 "Load a CORE first then click on ROM title to preview..."
@@ -3090,16 +3156,10 @@ class VyperOverlay:
             self._dbg_loaded_rom = rom_str
             self._dbg_rom_bytes = b""
             if rp is not None and Path(rp).is_file():
-                p_rom = Path(rp)
+                p_rom = Path(self.hw.get("rom_payload_path") or rp)
                 try:
-                    if p_rom.suffix.lower() == ".zip":
-                        import zipfile
-                        with zipfile.ZipFile(p_rom, "r") as zf:
-                            for name in zf.namelist():
-                                if name.lower().endswith((".gb", ".gbc", ".sgb", ".md", ".gen", ".bin", ".sms")):
-                                    self._dbg_rom_bytes = zf.read(name)
-                                    break
-                    else:
+                    # Read the validated payload, never reopen a mutable ZIP.
+                    if p_rom.suffix.lower() != ".zip":
                         self._dbg_rom_bytes = p_rom.read_bytes()
                 except Exception:
                     self._dbg_rom_bytes = b""
@@ -5340,6 +5400,7 @@ class VyperOverlay:
         imgui.end()
 
     def shutdown(self) -> None:
+        self.artwork.close()
         self.ui.shutdown()
 
 
