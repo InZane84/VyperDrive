@@ -22,6 +22,7 @@ import sdl2
 from imgui_bundle import imgui, imgui_color_text_edit as ed
 
 from .artwork import ArtworkManager
+from .gb_hw_regs import GB_HW_REGS, decode_gb_hw_live, gb_hw_label, get_gb_hw_reg
 from .script_engine import LiveScriptEngine
 from .libretro_core import (
     RETRO_DEVICE_ID_JOYPAD_A,
@@ -3159,18 +3160,7 @@ class VyperOverlay:
 
     @staticmethod
     def _gb_hw_label(addr: int) -> str:
-        labels = {
-            0xFF00: "JOYP", 0xFF01: "SB", 0xFF02: "SC", 0xFF04: "DIV",
-            0xFF05: "TIMA", 0xFF06: "TMA", 0xFF07: "TAC", 0xFF0F: "IF",
-            0xFF10: "NR10", 0xFF12: "NR12", 0xFF14: "NR14", 0xFF24: "NR50",
-            0xFF25: "NR51", 0xFF26: "NR52", 0xFF40: "LCDC", 0xFF41: "STAT",
-            0xFF42: "SCY", 0xFF43: "SCX", 0xFF44: "LY", 0xFF45: "LYC",
-            0xFF46: "DMA", 0xFF47: "BGP", 0xFF48: "OBP0", 0xFF49: "OBP1",
-            0xFF4A: "WY", 0xFF4B: "WX", 0xFF4D: "KEY1", 0xFF4F: "VBK",
-            0xFF55: "HDMA5", 0xFF68: "BCPS", 0xFF69: "BCPD", 0xFF6A: "OCPS",
-            0xFF6B: "OCPD", 0xFF70: "SVBK", 0xFFFF: "IE",
-        }
-        return labels.get(addr & 0xFFFF, "")
+        return gb_hw_label(addr)
 
     def build_script_debugger_api(self) -> dict[str, Any]:
         def _regs() -> dict[str, Any]:
@@ -3555,6 +3545,12 @@ class VyperOverlay:
             return "LD ($FF00+C), A", [op], "mem"
         if op == 0xF2:
             return "LD A, ($FF00+C)", [op], "mem"
+        if op == 0xE8:
+            e8 = d8 - 256 if d8 & 0x80 else d8
+            return f"ADD SP, {e8:+d}", [op, d8], "alu"
+        if op == 0xF8:
+            e8 = d8 - 256 if d8 & 0x80 else d8
+            return f"LD HL, SP{e8:+d}", [op, d8], "mem"
         if op == 0xEA:
             return f"LD (${d16:04X}), A", [op, d8, d16 >> 8], "mem"
         if op == 0xFA:
@@ -3593,7 +3589,9 @@ class VyperOverlay:
             "VRAM" if addr < 0xA000 else
             "SRAM" if addr < 0xC000 else
             "WRAM" if addr < 0xE000 else
+            "ECHO" if addr < 0xFE00 else
             "OAM" if 0xFE00 <= addr <= 0xFE9F else
+            "UNUSED" if 0xFEA0 <= addr <= 0xFEFF else
             "I/O" if 0xFF00 <= addr <= 0xFF7F else
             "HRAM" if 0xFF80 <= addr <= 0xFFFE else "IE"
         )
@@ -3654,6 +3652,8 @@ class VyperOverlay:
             flags_str = "Z:Z  N:1  H:H  C:C"
         elif head in ("ADC",):
             flags_str = "Z:Z  N:0  H:H  C:C"
+        elif op0 in (0xE8, 0xF8):
+            flags_str = "Z:0  N:0  H:H  C:C"
         elif head == "ADD":
             flags_str = "Z:-  N:0  H:H  C:C" if "HL" in mnem else "Z:Z  N:0  H:H  C:C"
         elif head == "INC":
@@ -3691,6 +3691,12 @@ class VyperOverlay:
             t_cyc = "24T (6M)"
         elif op0 == 0x08:
             t_cyc = "20T (5M)"
+        elif op0 == 0xE8:
+            t_cyc = "16T (4M)"
+        elif op0 == 0xF8:
+            t_cyc = "12T (3M)"
+        elif op0 == 0xE9:
+            t_cyc = "4T (1M)"
         elif op0 in (0xC3, 0xC9, 0xD9, 0xC5, 0xD5, 0xE5, 0xF5, 0xEA, 0xFA) or (op0 & 0xC7) == 0xC7:
             t_cyc = "16T (4M)"
         elif op0 in (0x18, 0xC1, 0xD1, 0xE1, 0xF1, 0xE0, 0xF0, 0xE8, 0xF8) or (op0 & 0xCF) == 0x01 or op0 in (0x34, 0x35, 0x36):
@@ -3705,7 +3711,7 @@ class VyperOverlay:
 
         # Live condition evaluation for conditional JP / JR / CALL / RET
         if regs and head in ("JP", "JR", "CALL", "RET"):
-            m_cc = re.match(r"^(?:JP|JR|CALL|RET)\s+(NZ|Z|NC|C)", mnem)
+            m_cc = re.match(r"^(?:JP|JR|CALL|RET)\s+(NZ|Z|NC|C)(?:,|$)", mnem)
             if m_cc:
                 cc = m_cc.group(1)
                 f_reg = regs.get("F", 0)
@@ -3724,17 +3730,20 @@ class VyperOverlay:
                 )
 
         # Resolve target address or memory operand
-        m_addr = re.search(r"\$([0-9A-Fa-f]{4})", mnem)
-        target_addr: int | None = int(m_addr.group(1), 16) if m_addr else None
-        if target_addr is None and regs:
-            if "(HL" in mnem:
-                target_addr = regs.get("HL")
-            elif "(BC)" in mnem:
-                target_addr = regs.get("BC")
-            elif "(DE)" in mnem:
-                target_addr = regs.get("DE")
-            elif "($FF00+C)" in mnem:
-                target_addr = 0xFF00 | (regs.get("C", 0) & 0xFF)
+        target_addr: int | None = None
+        if regs and "($FF00+C)" in mnem:
+            target_addr = 0xFF00 | (regs.get("C", 0) & 0xFF)
+        else:
+            m_addr = re.search(r"\$([0-9A-Fa-f]{4})", mnem)
+            if m_addr:
+                target_addr = int(m_addr.group(1), 16)
+            elif regs:
+                if "(HL" in mnem:
+                    target_addr = regs.get("HL")
+                elif "(BC)" in mnem:
+                    target_addr = regs.get("BC")
+                elif "(DE)" in mnem:
+                    target_addr = regs.get("DE")
 
         if target_addr is not None:
             imgui.separator()
@@ -3753,12 +3762,23 @@ class VyperOverlay:
                 w16 = b0 | (b1 << 8)
                 imgui.text(f"Target ${target_addr:04X}{lbl_str}:")
                 imgui.text(f"  Byte: ${b0:02X} ({b0})   Word16: ${w16:04X} ({w16})")
+                hw_info = get_gb_hw_reg(target_addr)
+                if hw_info is not None:
+                    h_name, h_acc, h_mod, h_desc, h_bits = hw_info
+                    imgui.separator()
+                    imgui.text_colored((0.45, 0.95, 0.65, 1.0), f"{h_name}  [{h_acc} | {h_mod}]  bits={b0:08b}")
+                    imgui.text_wrapped(h_desc)
+                    for d_line in decode_gb_hw_live(target_addr, b0):
+                        imgui.text_colored((1.0, 0.88, 0.42, 1.0), f"  {d_line}")
+                    for b_line in h_bits:
+                        imgui.text_disabled(f"  {b_line}")
 
         # Show referenced live register values
         if regs:
             found_regs = []
+            operands_txt = re.sub(r"\$[0-9A-Fa-f]+", "", " ".join(mnem.split()[1:]))
             for rname in ("AF", "BC", "DE", "HL", "SP", "A", "B", "C", "D", "E", "H", "L"):
-                if re.search(rf"{rname}", mnem) and rname in regs:
+                if re.search(rf"\b{rname}\b", operands_txt) and rname in regs:
                     w_fmt = 4 if len(rname) == 2 else 2
                     found_regs.append(f"{rname}=${regs[rname]:0{w_fmt}X}")
             if found_regs:
@@ -3923,7 +3943,11 @@ class VyperOverlay:
                 for row_i in range(24):
                     mnem, raw_b, kind = self._disasm_sm83_one(addr)
                     io_tag = ""
-                    if "$" in mnem:
+                    if "($FF00+C)" in mnem:
+                        eff_io = 0xFF00 | gb_regs["C"]
+                        lbl = self._gb_hw_label(eff_io)
+                        io_tag = f"  ; ${eff_io:04X} {lbl}" if lbl else f"  ; ${eff_io:04X}"
+                    elif "$" in mnem:
                         try:
                             hx = mnem.split("$", 1)[1][:4].rstrip("), ")
                             if len(hx) == 4:
@@ -3997,9 +4021,71 @@ class VyperOverlay:
         imgui.same_line(0.0, 0.0)
 
         if imgui.begin_child("DbgStatusPane", imgui.ImVec2(right_w, mid_h), imgui.ChildFlags_.borders):
-            imgui.text_colored(self._theme_accent(), "Status")
-            imgui.separator()
-            if has_gb_telem:
+            if has_gb_telem and imgui.begin_tab_bar("DbgRightTabs"):
+                show_status_tab = imgui.begin_tab_item("Status")[0]
+                if show_status_tab:
+                    imgui.end_tab_item()
+                show_io_tab = imgui.begin_tab_item("I/O Regs")[0]
+                if show_io_tab:
+                    imgui.end_tab_item()
+                imgui.end_tab_bar()
+            else:
+                imgui.text_colored(self._theme_accent(), "Status")
+                imgui.separator()
+                show_io_tab = False
+            if has_gb_telem and show_io_tab:
+                io_filt = getattr(self, "_dbg_io_filter", "")
+                imgui.set_next_item_width(max(80.0, imgui.get_content_region_avail().x - 68.0))
+                _, io_filt = imgui.input_text_with_hint("##DbgIoFilt", "Filter (LCD, NR, JOY)", io_filt)
+                self._dbg_io_filter = io_filt
+                imgui.same_line()
+                io_wave = getattr(self, "_dbg_io_show_wave", False)
+                _, io_wave = imgui.checkbox("WAV", io_wave)
+                self._dbg_io_show_wave = io_wave
+                io_buf = None
+                sl_fn = getattr(self.core, "mem_read_slice", None)
+                if sl_fn is not None and getattr(self.core, "game_loaded", False):
+                    got_io = sl_fn(0xFF00, 0x100)
+                    if got_io is not None and len(got_io) == 0x100:
+                        io_buf = bytes(got_io)
+                fq = io_filt.strip().lower()
+                tflags_io = imgui.TableFlags_.borders_inner_h | imgui.TableFlags_.row_bg | imgui.TableFlags_.scroll_y | imgui.TableFlags_.sizing_fixed_fit
+                if imgui.begin_table("DbgIoRegsTbl", 4, tflags_io):
+                    imgui.table_setup_scroll_freeze(0, 1)
+                    imgui.table_setup_column("Addr")
+                    imgui.table_setup_column("Name")
+                    imgui.table_setup_column("Hex")
+                    imgui.table_setup_column("Bits", imgui.TableColumnFlags_.width_stretch)
+                    imgui.table_headers_row()
+                    for ra in sorted(GB_HW_REGS):
+                        if not io_wave and 0xFF30 <= ra <= 0xFF3F:
+                            continue
+                        hn, ha, hm, hd, hb = GB_HW_REGS[ra]
+                        if fq and fq not in f"{ra:04x}" and fq not in hn.lower() and fq not in hd.lower():
+                            continue
+                        rv = io_buf[ra - 0xFF00] if io_buf is not None else self._dbg_read_byte(ra)
+                        imgui.table_next_row()
+                        imgui.table_next_column()
+                        imgui.selectable(f"${ra:04X}##io_{ra}", False, imgui.SelectableFlags_.span_all_columns.value)
+                        if imgui.is_item_hovered():
+                            imgui.begin_tooltip()
+                            imgui.push_text_wrap_pos(420.0)
+                            imgui.text_colored((0.45, 0.95, 0.65, 1.0), f"${ra:04X} {hn}  [{ha} | {hm}]  val=${rv:02X} ({rv:08b})")
+                            imgui.text_wrapped(hd)
+                            for dl in decode_gb_hw_live(ra, rv):
+                                imgui.text_colored((1.0, 0.88, 0.42, 1.0), f"  {dl}")
+                            for bl in hb:
+                                imgui.text_disabled(f"  {bl}")
+                            imgui.pop_text_wrap_pos()
+                            imgui.end_tooltip()
+                        imgui.table_next_column()
+                        imgui.text_colored(self._theme_accent(), hn)
+                        imgui.table_next_column()
+                        imgui.text(f"${rv:02X}")
+                        imgui.table_next_column()
+                        imgui.text_disabled(f"{rv:08b}")
+                    imgui.end_table()
+            elif has_gb_telem:
                 raw = bytes(telem[:32])
                 pc = int.from_bytes(raw[0:2], "little")
                 sp = int.from_bytes(raw[2:4], "little")
@@ -4047,7 +4133,9 @@ class VyperOverlay:
                         imgui.table_next_column(); _reg_field("E", de & 0xFF, 2, 0xFF)
                         imgui.table_next_column(); _reg_field("HL", hl, 4, 0xFFFF)
                         imgui.end_table()
-                    imgui.text_disabled(f"H: {hl >> 8:02X}   L: {hl & 0xFF:02X}   (Enter to write)")
+                    imgui.text_disabled(f"H: {hl >> 8:02X}   L: {hl & 0xFF:02X}")
+                    imgui.text_disabled(f"AF:{af & 0xFFF0:04X}  BC:{bc:04X}  DE:{de:04X}")
+                    imgui.text_disabled("(Enter in box to write reg)")
                     imgui.separator()
                     f_cur = af & 0xF0
                     for fi, (flbl, fbit) in enumerate((("Z", 0x80), ("N", 0x40), ("H", 0x20), ("C", 0x10))):
@@ -4070,12 +4158,41 @@ class VyperOverlay:
                     f_c = "C" if (af & 0x10) else "-"
                     imgui.text(f"Flags: [{f_z}] [{f_n}] [{f_h}] [{f_c}]")
                 imgui.separator()
+                def _gb_hw_tip(*entries: tuple[int, int]) -> None:
+                    if not imgui.is_item_hovered():
+                        return
+                    imgui.begin_tooltip()
+                    imgui.push_text_wrap_pos(420.0)
+                    for idx_e, (ra, rv) in enumerate(entries):
+                        hi = get_gb_hw_reg(ra)
+                        if hi is None:
+                            continue
+                        if idx_e > 0:
+                            imgui.separator()
+                        hn, ha, hm, hd, hb = hi
+                        imgui.text_colored((0.45, 0.95, 0.65, 1.0), f"${ra:04X} {hn}  [{ha} | {hm}]  val=${rv:02X} ({rv:08b})")
+                        imgui.text_wrapped(hd)
+                        for dl in decode_gb_hw_live(ra, rv):
+                            imgui.text_colored((1.0, 0.88, 0.42, 1.0), f"  {dl}")
+                        for bl in hb:
+                            imgui.text_disabled(f"  {bl}")
+                    imgui.pop_text_wrap_pos()
+                    imgui.end_tooltip()
                 imgui.text(f"Scanline (LY): {ly:3d} (${ly:02X})")
+                _gb_hw_tip((0xFF44, ly))
                 imgui.text(f"LYC: {lyc:3d}  Mode: {stat & 3}")
+                _gb_hw_tip((0xFF45, lyc), (0xFF41, stat))
                 imgui.text(f"LCDC: ${lcdc:02X}  STAT: ${stat:02X}")
+                _gb_hw_tip((0xFF40, lcdc), (0xFF41, stat))
                 imgui.text(f"Scroll: ({scx}, {scy})")
+                _gb_hw_tip((0xFF43, scx), (0xFF42, scy))
                 imgui.text(f"IE: ${raw[29]:02X}   IF: ${raw[28]:02X}")
+                _gb_hw_tip((0xFFFF, raw[29]), (0xFF0F, raw[28]))
                 imgui.text(f"Speed: {'1x DMG' if raw[30] == 0xFF else ('2x CGB' if raw[30] & 0x80 else '1x Normal')}")
+                _gb_hw_tip((0xFF4D, raw[30]))
+                joyp_v = self._dbg_read_byte(0xFF00)
+                imgui.text(f"JOYP ($FF00): ${joyp_v:02X}")
+                _gb_hw_tip((0xFF00, joyp_v))
                 imgui.separator()
                 imgui.text_colored(self._theme_accent(), "Call Stack (SP)")
                 for s_off in range(0, 12, 2):
