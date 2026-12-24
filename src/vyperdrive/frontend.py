@@ -2661,6 +2661,14 @@ def run_core(
     overlay.on_ghost_play = _ghost_play
     overlay.on_ghost_stop = _ghost_stop
     overlay.on_ghost_load_file = _ghost_load_file
+    from .ui.input.ghost_wheel_overlay import GhostWheelOverlay
+    ghost_wheel = GhostWheelOverlay(
+        on_record_start=_ghost_record_start,
+        on_record_stop=_ghost_record_stop,
+        on_play=_ghost_play,
+        on_stop=_ghost_stop,
+    )
+    overlay.ghost_wheel = ghost_wheel
     if core is not None and current_rom is not None:
         overlay.ghost_recordings_dir = _ghost_path_for(core, current_rom).parent
         overlay._ghost_files_cache = None
@@ -3020,12 +3028,23 @@ def run_core(
                     port = inst_to_port.get(int(event.caxis.which))
                     if port is None:
                         continue
+                    axis = int(event.caxis.axis)
+                    val = int(event.caxis.value)
+                    if ghost_wheel.handle_axis_event(
+                        axis,
+                        val,
+                        core=core,
+                        current_rom=current_rom,
+                        core_path=core_path,
+                        blocked=False,
+                        is_recording=ghost_recorder.recording,
+                        is_playing=ghost_player.active,
+                    ):
+                        continue
                     if getattr(core, "is_native_vyper", False):
-                        core.set_native_axis_raw(port, int(event.caxis.axis), int(event.caxis.value))
+                        core.set_native_axis_raw(port, axis, val)
                         continue
                     p_map = overlay.bindings_for_port(port).pad_btn_map
-                    axis = event.caxis.axis
-                    val = int(event.caxis.value)
                     norm_val = 0 if abs(val) < DEADZONE else max(-32767, min(32767, val))
 
                     if axis in (

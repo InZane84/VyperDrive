@@ -1998,7 +1998,8 @@ class VyperOverlay:
             else []
         )
         has_script_hud = bool(getattr(self.script_engine, "draw_cmds", None))
-        if not self.visible and not rewinding and not self._has_open_windows and not active_osd and not has_script_hud:
+        has_ghost_wheel = bool(getattr(getattr(self, "ghost_wheel", None), "active", False))
+        if not self.visible and not rewinding and not self._has_open_windows and not active_osd and not has_script_hud and not has_ghost_wheel:
             return
 
         self.ui.new_frame()
@@ -2089,6 +2090,15 @@ class VyperOverlay:
         if self.show_native_controls:
             self._render_native_controls_window()
 
+        gw = getattr(self, "ghost_wheel", None)
+        if gw is not None:
+            imgui.set_current_context(self.ui.ctx)
+            gw.render(
+                is_recording=(self.ghost_status_txt == "REC GHOST"),
+                is_playing=self.ghost_status_txt.startswith("GHOST "),
+                accent_rgba=self._theme_accent(),
+                menu_bar_open=bool(self.visible),
+            )
         bar_h = (imgui.get_frame_height() + 4.0) if self.visible else 0.0
         self.ui._update_central_viewport_rect(status_bar_h=bar_h)
         self.ui.render()
