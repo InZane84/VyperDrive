@@ -167,14 +167,22 @@ class GhostWheelOverlay:
         cx = float(io.display_size.x) - outer_r - margin
         cy = top_pad + outer_r
 
+        style = imgui.get_style()
+        pop_v = style.color_(imgui.Col_.popup_bg)
+        win_v = style.color_(imgui.Col_.window_bg)
+        brd_v = style.color_(imgui.Col_.border)
+        txt_v = style.color_(imgui.Col_.text)
+        dis_v = style.color_(imgui.Col_.text_disabled)
+
         dl = imgui.get_foreground_draw_list()
-        bg_col = imgui.get_color_u32((0.08, 0.10, 0.14, 0.88))
-        ring_col = imgui.get_color_u32((0.45, 0.55, 0.68, 0.85))
-        div_col = imgui.get_color_u32((0.35, 0.42, 0.52, 0.55))
+        bg_col = imgui.get_color_u32((pop_v.x, pop_v.y, pop_v.z, max(0.88, pop_v.w)))
+        hub_col = imgui.get_color_u32((win_v.x, win_v.y, win_v.z, 0.96))
+        ring_col = imgui.get_color_u32((brd_v.x, brd_v.y, brd_v.z, max(0.85, brd_v.w)))
+        div_col = imgui.get_color_u32((brd_v.x, brd_v.y, brd_v.z, 0.55))
         hi_col = imgui.get_color_u32((accent_rgba[0], accent_rgba[1], accent_rgba[2], 0.34))
         acc_u32 = imgui.get_color_u32(accent_rgba)
-        txt_u32 = imgui.get_color_u32((0.95, 0.97, 1.0, 1.0))
-        sub_u32 = imgui.get_color_u32((0.70, 0.76, 0.84, 0.90))
+        txt_u32 = imgui.get_color_u32((txt_v.x, txt_v.y, txt_v.z, 1.0))
+        sub_u32 = imgui.get_color_u32((dis_v.x, dis_v.y, dis_v.z, 0.92))
 
         # Outer circle
         dl.add_circle_filled(imgui.ImVec2(cx, cy), outer_r, bg_col, 64)
@@ -201,7 +209,7 @@ class GhostWheelOverlay:
             )
 
         # Center hub + live right-stick cursor dot
-        dl.add_circle_filled(imgui.ImVec2(cx, cy), inner_r, imgui.get_color_u32((0.06, 0.08, 0.11, 0.95)), 36)
+        dl.add_circle_filled(imgui.ImVec2(cx, cy), inner_r, hub_col, 36)
         dl.add_circle(imgui.ImVec2(cx, cy), inner_r, ring_col, 36, 1.5)
         nx = max(-1.0, min(1.0, self.rx / 32767.0))
         ny = max(-1.0, min(1.0, self.ry / 32767.0))
