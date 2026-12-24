@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import math
+import time
 from pathlib import Path
 from typing import Callable
 
@@ -15,6 +16,7 @@ SNES_CORE_KEYS = ("snes9x", "bsnes", "mesen", "snes", "ares")
 TRIGGER_OPEN_THRESH = 14000
 TRIGGER_CLOSE_THRESH = 7000
 STICK_DEADZONE = 9500
+TAP_MAX_SEC = 0.22
 
 
 class GhostWheelOverlay:
@@ -34,6 +36,10 @@ class GhostWheelOverlay:
         self.on_stop = on_stop
 
         self.active: bool = False
+        self.pinned: bool = False
+        self.l2_held: bool = False
+        self._l2_press_ts: float = 0.0
+        self._interacted_while_held: bool = False
         self.moving: bool = False
         self.rx: int = 0
         self.ry: int = 0
@@ -84,6 +90,10 @@ class GhostWheelOverlay:
         if self.moving:
             self._save_pos()
         self.active = False
+        self.pinned = False
+        self.l2_held = False
+        self._l2_press_ts = 0.0
+        self._interacted_while_held = False
         self.moving = False
         self.rx = 0
         self.ry = 0
@@ -141,23 +151,43 @@ class GhostWheelOverlay:
 
         if axis == sdl2.SDL_CONTROLLER_AXIS_TRIGGERLEFT:
             trig = max(0, min(32767, int(val)))
-            if not self.active and trig >= TRIGGER_OPEN_THRESH:
-                self.active = True
-                self._update_selection()
+            if not self.l2_held and trig >= TRIGGER_OPEN_THRESH:
+                self.l2_held = True
+                self._l2_press_ts = time.monotonic()
+                self._interacted_while_held = False
+                if not self.active:
+                    self.active = True
+                    self.pinned = False
+                    self._update_selection()
                 return True
-            if self.active:
+            if self.l2_held:
                 if trig <= TRIGGER_CLOSE_THRESH:
-                    chosen = self.selected_idx
-                    self.reset()
-                    if chosen is not None:
-                        self._execute_slice(chosen, is_recording, is_playing)
+                    held_dur = time.monotonic() - self._l2_press_ts
+                    self.l2_held = False
+                    was_pinned = self.pinned
+                    interacted = self._interacted_while_held
+                    self._interacted_while_held = False
+                    if was_pinned:
+                        # Tapping L2 while already pinned open dismisses the wheel
+                        self.reset()
+                    elif not interacted and held_dur < TAP_MAX_SEC:
+                        # Quick tap from closed state -> pin wheel open
+                        self.pinned = True
+                    else:
+                        # Held >= 0.22s or flicked stick while holding L2 -> execute on release & close
+                        chosen = self.selected_idx
+                        self.reset()
+                        if chosen is not None:
+                            self._execute_slice(chosen, is_recording, is_playing)
                 return True
-            return False
+            return self.active
 
         if self.active and axis == sdl2.SDL_CONTROLLER_AXIS_TRIGGERRIGHT:
             trig_r = max(0, min(32767, int(val)))
             if not self.moving and trig_r >= TRIGGER_OPEN_THRESH:
                 self.moving = True
+                if self.l2_held:
+                    self._interacted_while_held = True
                 self.selected_idx = None
             elif self.moving and trig_r <= TRIGGER_CLOSE_THRESH:
                 self.moving = False
@@ -176,8 +206,33 @@ class GhostWheelOverlay:
                 self.ry = clamped
             if not self.moving:
                 self._update_selection()
+                if self.l2_held and self.selected_idx is not None:
+                    self._interacted_while_held = True
             return True
 
+        return False
+
+    def handle_button_event(
+        self,
+        button: int,
+        pressed: bool,
+        *,
+        core,
+        current_rom: Path | None,
+        core_path: Path | str | None = None,
+        blocked: bool = False,
+        is_recording: bool = False,
+        is_playing: bool = False,
+    ) -> bool:
+        """Consumes R3 click while the wheel is active to trigger the highlighted slice without closing."""
+        if blocked or not self.active or not self.is_supported_context(core, current_rom, core_path=core_path):
+            return False
+        if button == sdl2.SDL_CONTROLLER_BUTTON_RIGHTSTICK:
+            if pressed and not self.moving and self.selected_idx is not None:
+                if self.l2_held:
+                    self._interacted_while_held = True
+                self._execute_slice(self.selected_idx, is_recording, is_playing)
+            return True
         return False
 
     def render(
@@ -292,6 +347,11 @@ class GhostWheelOverlay:
 
         if self.moving:
             dl.add_circle(imgui.ImVec2(cx, cy), outer_r + 2.0, acc_u32, 64, 2.5)
-        hint = "Move: R-Stick (Rel. R2)" if self.moving else "Release L2 | R2: Move"
+        if self.moving:
+            hint = "Move: R-Stick (Rel. R2)"
+        elif self.pinned:
+            hint = "R3: Select | Tap L2: Close"
+        else:
+            hint = "Release L2 | R2: Move"
         hsz = imgui.calc_text_size(hint)
         dl.add_text(imgui.ImVec2(cx - hsz.x * 0.5, cy + outer_r + 6.0), acc_u32 if self.moving else sub_u32, hint)

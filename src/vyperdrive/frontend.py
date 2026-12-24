@@ -3000,6 +3000,17 @@ def run_core(
                     port = inst_to_port.get(int(event.cbutton.which))
                     if port is not None:
                         btn = int(event.cbutton.button)
+                        if ghost_wheel.handle_button_event(
+                            btn,
+                            True,
+                            core=core,
+                            current_rom=current_rom,
+                            core_path=core_path,
+                            blocked=False,
+                            is_recording=ghost_recorder.recording,
+                            is_playing=ghost_player.active,
+                        ):
+                            continue
                         if getattr(core, "is_native_vyper", False):
                             prof = core.get_native_profile(port)
                             for b_idx, bound_btn in prof.pad_btn_for_bit.items():
@@ -3014,6 +3025,17 @@ def run_core(
                     port = inst_to_port.get(int(event.cbutton.which))
                     if port is not None:
                         btn = int(event.cbutton.button)
+                        if ghost_wheel.handle_button_event(
+                            btn,
+                            False,
+                            core=core,
+                            current_rom=current_rom,
+                            core_path=core_path,
+                            blocked=False,
+                            is_recording=ghost_recorder.recording,
+                            is_playing=ghost_player.active,
+                        ):
+                            continue
                         if getattr(core, "is_native_vyper", False):
                             prof = core.get_native_profile(port)
                             for b_idx, bound_btn in prof.pad_btn_for_bit.items():
