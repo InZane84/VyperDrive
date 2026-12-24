@@ -2286,6 +2286,10 @@ class VyperOverlay:
 
                     ch, gt.median_denoise = imgui.checkbox("Rain / Dither Denoise", gt.median_denoise)
                     changed_any |= ch
+                    ch, gt.sprite_lock_mode = imgui.checkbox("Absolute Sprite Lock (Sprite-Only Mode)", gt.sprite_lock_mode)
+                    if imgui.is_item_hovered():
+                        imgui.set_tooltip("Disables background/window layers on supported 2D cores so only sprites render (eliminates CV alignment noise).")
+                    changed_any |= ch
 
                     if imgui.button("Reset CV Defaults"):
                         self.ghost_tune = GhostTuneSettings()

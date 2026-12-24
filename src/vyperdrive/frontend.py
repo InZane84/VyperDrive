@@ -2494,7 +2494,7 @@ def run_core(
         blob = core.serialize_state(compress_level=3)
         if blob:
             overlay.ghost_status_txt = "REC GHOST"
-            ghost_recorder.start(core.core_name, current_rom.name, blob)
+            ghost_recorder.start(core.core_name, current_rom.name, blob, sprite_lock=overlay.ghost_tune.sprite_lock_mode)
 
     def _ghost_record_stop() -> None:
         if current_rom is None:
@@ -2995,7 +2995,15 @@ def run_core(
                     overlay.script_engine.step_frame()
                     core.step_frame()
                     if ghost_recorder.recording:
-                        ghost_recorder.record_frame(p1_retro_bits, eff_p2_bits)
+                        ghost_recorder.record_frame(
+                            p1_retro_bits, eff_p2_bits,
+                            frame_buf=core.frame_buffer,
+                            width=core.frame_width,
+                            height=core.frame_height,
+                            pitch=core.frame_pitch,
+                            pixel_format=core.pixel_format,
+                            hud_top_pct=overlay.ghost_tune.hud_top_pct,
+                        )
                     if ghost_player.active:
                         if ghost_player.step() and core.frame_buffer and ghost_player.core and ghost_player.core.frame_buffer:
                             overlay.ghost_status_txt = f"GHOST {ghost_player.cursor}/{len(ghost_player.recording.frames)}"
@@ -3008,6 +3016,13 @@ def run_core(
                                 core.pixel_format,
                                 opacity=overlay.ghost_opacity,
                                 tune=overlay.ghost_tune,
+                                sprite_lock=ghost_player.recording.sprite_lock if ghost_player.recording else False,
+                                ghost_bg_buf=ghost_player.bg_core.frame_buffer if (ghost_player.bg_core and ghost_player.bg_core.frame_buffer) else None,
+                                ghost_cam_xy=(
+                                    ghost_player.recording.cam_offsets[ghost_player.cursor - 1]
+                                    if (ghost_player.recording and getattr(ghost_player.recording, "cam_offsets", None) and 0 < ghost_player.cursor <= len(ghost_player.recording.cam_offsets))
+                                    else None
+                                ),
                             )
                         else:
                             overlay.ghost_status_txt = ""
