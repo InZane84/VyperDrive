@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 from __future__ import annotations
 
+import json
 import math
 from pathlib import Path
 from typing import Callable
@@ -33,9 +34,35 @@ class GhostWheelOverlay:
         self.on_stop = on_stop
 
         self.active: bool = False
+        self.moving: bool = False
         self.rx: int = 0
         self.ry: int = 0
         self.selected_idx: int | None = None  # 0=Top, 1=Right, 2=Bottom, 3=Left
+        self._cfg_path: Path = Path.home() / ".config" / "vyperdrive" / "ghost_wheel.json"
+        self.pos_norm: list[float] | None = self._load_pos()
+
+    def _load_pos(self) -> list[float] | None:
+        try:
+            if self._cfg_path.is_file():
+                data = json.loads(self._cfg_path.read_text(encoding="utf-8"))
+                pos = data.get("pos_norm")
+                if isinstance(pos, list) and len(pos) == 2:
+                    return [float(pos[0]), float(pos[1])]
+        except Exception:
+            pass
+        return None
+
+    def _save_pos(self) -> None:
+        if self.pos_norm is None:
+            return
+        try:
+            self._cfg_path.parent.mkdir(parents=True, exist_ok=True)
+            self._cfg_path.write_text(
+                json.dumps({"pos_norm": [round(self.pos_norm[0], 4), round(self.pos_norm[1], 4)]}, indent=2),
+                encoding="utf-8",
+            )
+        except Exception:
+            pass
 
     @staticmethod
     def is_supported_context(core, current_rom: Path | None, core_path: Path | str | None = None) -> bool:
@@ -54,7 +81,10 @@ class GhostWheelOverlay:
         return False
 
     def reset(self) -> None:
+        if self.moving:
+            self._save_pos()
         self.active = False
+        self.moving = False
         self.rx = 0
         self.ry = 0
         self.selected_idx = None
@@ -124,6 +154,17 @@ class GhostWheelOverlay:
                 return True
             return False
 
+        if self.active and axis == sdl2.SDL_CONTROLLER_AXIS_TRIGGERRIGHT:
+            trig_r = max(0, min(32767, int(val)))
+            if not self.moving and trig_r >= TRIGGER_OPEN_THRESH:
+                self.moving = True
+                self.selected_idx = None
+            elif self.moving and trig_r <= TRIGGER_CLOSE_THRESH:
+                self.moving = False
+                self._save_pos()
+                self._update_selection()
+            return True
+
         if self.active and axis in (
             sdl2.SDL_CONTROLLER_AXIS_RIGHTX,
             sdl2.SDL_CONTROLLER_AXIS_RIGHTY,
@@ -133,7 +174,8 @@ class GhostWheelOverlay:
                 self.rx = clamped
             else:
                 self.ry = clamped
-            self._update_selection()
+            if not self.moving:
+                self._update_selection()
             return True
 
         return False
@@ -162,10 +204,31 @@ class GhostWheelOverlay:
         outer_r = inner_r + band_w
 
         io = imgui.get_io()
+        disp_w = max(1.0, float(io.display_size.x))
+        disp_h = max(1.0, float(io.display_size.y))
         margin = 18.0
         top_pad = (imgui.get_frame_height() + 14.0) if menu_bar_open else margin
-        cx = float(io.display_size.x) - outer_r - margin
-        cy = top_pad + outer_r
+        bot_pad = margin + 18.0
+
+        min_cx = outer_r + margin
+        max_cx = max(min_cx, disp_w - outer_r - margin)
+        min_cy = outer_r + top_pad
+        max_cy = max(min_cy, disp_h - outer_r - bot_pad)
+
+        if self.pos_norm is None:
+            cx, cy = max_cx, min_cy
+        else:
+            cx = max(min_cx, min(max_cx, self.pos_norm[0] * disp_w))
+            cy = max(min_cy, min(max_cy, self.pos_norm[1] * disp_h))
+
+        if self.moving:
+            mag = math.hypot(self.rx, self.ry)
+            if mag >= STICK_DEADZONE:
+                dt = max(1.0 / 240.0, min(0.05, float(getattr(io, "delta_time", 1.0 / 60.0) or (1.0 / 60.0))))
+                speed = 540.0
+                cx = max(min_cx, min(max_cx, cx + (self.rx / 32767.0) * speed * dt))
+                cy = max(min_cy, min(max_cy, cy + (self.ry / 32767.0) * speed * dt))
+            self.pos_norm = [cx / disp_w, cy / disp_h]
 
         style = imgui.get_style()
         pop_v = style.color_(imgui.Col_.popup_bg)
@@ -227,6 +290,8 @@ class GhostWheelOverlay:
             col = acc_u32 if self.selected_idx == idx else txt_u32
             dl.add_text(imgui.ImVec2(lx - sz.x * 0.5, ly - sz.y * 0.5), col, text)
 
-        hint = "Release L2"
+        if self.moving:
+            dl.add_circle(imgui.ImVec2(cx, cy), outer_r + 2.0, acc_u32, 64, 2.5)
+        hint = "Move: R-Stick (Rel. R2)" if self.moving else "Release L2 | R2: Move"
         hsz = imgui.calc_text_size(hint)
-        dl.add_text(imgui.ImVec2(cx - hsz.x * 0.5, cy + outer_r + 6.0), sub_u32, hint)
+        dl.add_text(imgui.ImVec2(cx - hsz.x * 0.5, cy + outer_r + 6.0), acc_u32 if self.moving else sub_u32, hint)
