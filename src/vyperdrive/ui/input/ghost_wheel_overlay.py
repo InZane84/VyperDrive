@@ -9,7 +9,7 @@ import sdl2
 from imgui_bundle import imgui
 
 SNES_EXTS = {".sfc", ".smc", ".swc", ".fig", ".bs", ".st"}
-SNES_CORE_KEYS = ("snes9x", "bsnes", "mesen-s", "mesen_s", "snes")
+SNES_CORE_KEYS = ("snes9x", "bsnes", "mesen", "snes", "ares")
 
 TRIGGER_OPEN_THRESH = 14000
 TRIGGER_CLOSE_THRESH = 7000
