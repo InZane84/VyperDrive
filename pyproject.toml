@@ -19,6 +19,7 @@ dependencies = [
     "lz4>=4.4.5",
     # should lower this so users of older python's can run it
     "numpy>=2.5.5",
+    "opencv-python-headless>=5.1.0.95",
     "pysdl2>=0.9.17",
     "pysdl2-dll>=2.32.10",
 ]

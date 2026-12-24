@@ -23,6 +23,7 @@ from imgui_bundle import imgui, imgui_color_text_edit as ed
 
 from .artwork import ArtworkManager
 from .gb_hw_regs import GB_HW_REGS, decode_gb_hw_live, gb_hw_label, get_gb_hw_reg
+from .ghost import GhostTuneSettings
 from .script_engine import LiveScriptEngine
 from .libretro_core import (
     RETRO_DEVICE_ID_JOYPAD_A,
@@ -1207,6 +1208,10 @@ class VyperOverlay:
         self.on_load_state = on_load_state
         self.state_slot: int = 0
         self._state_status: str = ""
+        self.ghost_replay_mode: bool = False
+        self.ghost_tune = GhostTuneSettings.load()
+        self.ghost_opacity: float = self.ghost_tune.opacity
+        self.ghost_status_txt: str = ""
 
         self.visible = True
         self.paused = False
@@ -1583,7 +1588,8 @@ class VyperOverlay:
                 )
 
 
-            right_txt = f"Slot {self.state_slot} (.ss{self.state_slot})  |  {fps:.1f} FPS"
+            g_part = f"  |  {self.ghost_status_txt}" if self.ghost_status_txt else ""
+            right_txt = f"Slot {self.state_slot} (.ss{self.state_slot}){g_part}  |  {fps:.1f} FPS"
             text_w = imgui.calc_text_size(right_txt).x
             avail_x = imgui.get_content_region_avail().x
             if avail_x > text_w + 12.0:
@@ -2886,6 +2892,88 @@ class VyperOverlay:
                 _, self.show_code_editor = imgui.menu_item(
                     "Code / Shader Editor", "", self.show_code_editor, True
                 )
+                imgui.separator()
+                if imgui.begin_menu("Ghost Replay (Shadow Core)"):
+                    is_rec = self.ghost_status_txt == "REC GHOST"
+                    is_play = self.ghost_status_txt.startswith("GHOST ")
+                    if not is_rec:
+                        if imgui.menu_item("Record Ghost Run", "", False, True)[0]:
+                            cb = getattr(self, "on_ghost_record_start", None)
+                            if callable(cb):
+                                cb()
+                    else:
+                        if imgui.menu_item("Stop & Save Ghost", "", False, True)[0]:
+                            cb = getattr(self, "on_ghost_record_stop", None)
+                            if callable(cb):
+                                cb()
+                    if imgui.menu_item("Play Ghost Overlay", "", False, not is_rec)[0]:
+                        cb = getattr(self, "on_ghost_play", None)
+                        if callable(cb):
+                            cb()
+                    if is_play:
+                        if imgui.menu_item("Stop Ghost Overlay", "", False, True)[0]:
+                            cb = getattr(self, "on_ghost_stop", None)
+                            if callable(cb):
+                                cb()
+                    imgui.separator()
+                    imgui.text_colored(self._theme_accent(), "CV Detection Tuning:")
+                    gt = self.ghost_tune
+                    changed_any = False
+
+                    imgui.set_next_item_width(170.0)
+                    ch, gt.opacity = imgui.slider_float("Ghost Opacity", gt.opacity, 0.15, 1.0, "%.2f")
+                    if ch:
+                        self.ghost_opacity = gt.opacity
+                        changed_any = True
+
+                    imgui.set_next_item_width(170.0)
+                    ch, gt.bubble_radius_px = imgui.slider_int("Visibility Bubble (px)", gt.bubble_radius_px, 24, 180)
+                    if imgui.is_item_hovered():
+                        imgui.set_tooltip("Radius around ghost player (28-44px = player only; 100+ = whip/enemies).")
+                    changed_any |= ch
+
+                    imgui.set_next_item_width(170.0)
+                    ch, gt.min_match_score = imgui.slider_float("Room Match Conf.", gt.min_match_score, 0.40, 0.95, "%.2f")
+                    if imgui.is_item_hovered():
+                        imgui.set_tooltip("Lower = show ghost through rain/parallax; Higher = stricter room overlap.")
+                    changed_any |= ch
+
+                    imgui.set_next_item_width(170.0)
+                    ch, gt.diff_thresh = imgui.slider_int("Sprite Sensitivity", gt.diff_thresh, 15, 150)
+                    if imgui.is_item_hovered():
+                        imgui.set_tooltip("Lower = detect faint sprites on bright backgrounds; Higher = ignore background shimmer.")
+                    changed_any |= ch
+
+                    imgui.set_next_item_width(170.0)
+                    hud_pct_100 = int(round(gt.hud_top_pct * 100.0))
+                    ch, new_hud = imgui.slider_int("Top HUD Mask (%)", hud_pct_100, 0, 30, "%d%%")
+                    if ch:
+                        gt.hud_top_pct = new_hud / 100.0
+                        changed_any = True
+
+                    imgui.set_next_item_width(170.0)
+                    ch, gt.max_sprite_area = imgui.slider_int("Max Sprite Size (px)", gt.max_sprite_area, 500, 12000)
+                    changed_any |= ch
+
+                    ch, gt.median_denoise = imgui.checkbox("Rain / Dither Denoise", gt.median_denoise)
+                    changed_any |= ch
+                    ch, gt.sprite_lock_mode = imgui.checkbox("Absolute Sprite Lock (Sprite-Only Mode)", gt.sprite_lock_mode)
+                    if imgui.is_item_hovered():
+                        imgui.set_tooltip("Disables background/window layers on supported 2D cores so only sprites render (eliminates CV alignment noise).")
+                    changed_any |= ch
+
+                    if imgui.button("Reset CV Defaults"):
+                        self.ghost_tune = GhostTuneSettings()
+                        self.ghost_opacity = self.ghost_tune.opacity
+                        changed_any = True
+
+                    if changed_any:
+                        self.ghost_tune.save()
+
+                    if self.ghost_status_txt:
+                        imgui.separator()
+                        imgui.text_colored(self._theme_accent(), f"Status: {self.ghost_status_txt}")
+                    imgui.end_menu()
                 imgui.end_menu()
 
             # --- Theme & Sprites Dropdown ---

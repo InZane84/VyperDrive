@@ -16,6 +16,7 @@ from pathlib import Path
 import numpy as np
 import sdl2
 
+from .ghost import GhostPlayer, GhostRecorder, composite_ghost_frame
 from .libretro_core import (
     RETRO_DEVICE_ID_ANALOG_X,
     RETRO_DEVICE_ID_ANALOG_Y,
@@ -2407,6 +2408,8 @@ def run_core(
             print(f"[STATE] Pre-serialize HW thumbnail skipped: {exc}")
         return False
 
+    ghost_recorder = GhostRecorder()
+    ghost_player = GhostPlayer()
     pending_hw_thumb: Path | None = None
 
     def handle_save_state(slot: int | None = None) -> None:
@@ -2474,6 +2477,15 @@ def run_core(
         if ok:
             rewind_buffer.clear()
             print(f"[STATE] Loaded <- {state_path.name}")
+            if overlay.ghost_replay_mode and not core.hw_render_enabled:
+                ghost_disk = Path("replays") / f"{current_rom.stem}.ghost"
+                finished = ghost_recorder.stop()
+                if finished is not None:
+                    ghost_recorder.save_to_disk(ghost_disk)
+                overlay.ghost_status_txt = ""
+                replay_rec = ghost_recorder.last_completed or ghost_recorder.load_from_disk(ghost_disk)
+                if replay_rec is not None and core_path is not None:
+                    ghost_player.start(core_path, current_rom, replay_rec, core.core_options)
         return bool(ok)
 
     def handle_launch_p2_instance() -> str:
@@ -2536,6 +2548,43 @@ def run_core(
         on_launch_p2_instance=handle_launch_p2_instance,
         # net_host=net_host,
     )
+    def _ghost_record_start() -> None:
+        if core is None or not core.game_loaded or current_rom is None or core.hw_render_enabled:
+            return
+        ghost_player.stop()
+        blob = core.serialize_state(compress_level=3)
+        if blob:
+            overlay.ghost_status_txt = "REC GHOST"
+            ghost_recorder.start(core.core_name, current_rom.name, blob, sprite_lock=overlay.ghost_tune.sprite_lock_mode)
+
+    def _ghost_record_stop() -> None:
+        if current_rom is None:
+            return
+        finished = ghost_recorder.stop()
+        overlay.ghost_status_txt = ""
+        if finished is not None:
+            ghost_recorder.save_to_disk(Path("replays") / f"{current_rom.stem}.ghost")
+
+    def _ghost_play() -> None:
+        if core is None or not core.game_loaded or current_rom is None or core_path is None or core.hw_render_enabled:
+            return
+        if ghost_recorder.recording:
+            _ghost_record_stop()
+        ghost_disk = Path("replays") / f"{current_rom.stem}.ghost"
+        replay_rec = ghost_recorder.last_completed or ghost_recorder.load_from_disk(ghost_disk)
+        if replay_rec is not None:
+            ghost_player.start(core_path, current_rom, replay_rec, core.core_options)
+        else:
+            print("[GHOST] No ghost recording found to play.")
+
+    def _ghost_stop() -> None:
+        ghost_player.stop()
+        overlay.ghost_status_txt = ""
+
+    overlay.on_ghost_record_start = _ghost_record_start
+    overlay.on_ghost_record_stop = _ghost_record_stop
+    overlay.on_ghost_play = _ghost_play
+    overlay.on_ghost_stop = _ghost_stop
     overlay.resolved_udp_remote = initial_resolved_remote
     if os.environ.get("VYPERDRIVE_SYSTEM_DIR"):
         overlay.net_settings.system_dir_override = os.environ["VYPERDRIVE_SYSTEM_DIR"]
@@ -2715,6 +2764,7 @@ def run_core(
                 ):
                     cleanup_and_respawn(next_rom=None, next_core=target_core)
                 was_hw = core is not None and core.hw_render_enabled
+                ghost_player.stop()
                 if core is not None:
                     if was_hw and core_gl_ctx:
                         sdl2.SDL_GL_MakeCurrent(window, core_gl_ctx)
@@ -3051,6 +3101,38 @@ def run_core(
                         overlay.dbg_step_frames_pending -= 1
                         if overlay.dbg_step_frames_pending <= 0:
                             overlay.paused = True
+                    if ghost_recorder.recording:
+                        ghost_recorder.record_frame(
+                            p1_retro_bits, eff_p2_bits,
+                            frame_buf=core.frame_buffer,
+                            width=core.frame_width,
+                            height=core.frame_height,
+                            pitch=core.frame_pitch,
+                            pixel_format=core.pixel_format,
+                            hud_top_pct=overlay.ghost_tune.hud_top_pct,
+                        )
+                    if ghost_player.active:
+                        if ghost_player.step() and core.frame_buffer and ghost_player.core and ghost_player.core.frame_buffer:
+                            overlay.ghost_status_txt = f"GHOST {ghost_player.cursor}/{len(ghost_player.recording.frames)}"
+                            core.frame_buffer = composite_ghost_frame(
+                                core.frame_buffer,
+                                ghost_player.core.frame_buffer,
+                                core.frame_width,
+                                core.frame_height,
+                                core.frame_pitch,
+                                core.pixel_format,
+                                opacity=overlay.ghost_opacity,
+                                tune=overlay.ghost_tune,
+                                sprite_lock=ghost_player.recording.sprite_lock if ghost_player.recording else False,
+                                ghost_bg_buf=ghost_player.bg_core.frame_buffer if (ghost_player.bg_core and ghost_player.bg_core.frame_buffer) else None,
+                                ghost_cam_xy=(
+                                    ghost_player.recording.cam_offsets[ghost_player.cursor - 1]
+                                    if (ghost_player.recording and getattr(ghost_player.recording, "cam_offsets", None) and 0 < ghost_player.cursor <= len(ghost_player.recording.cam_offsets))
+                                    else None
+                                ),
+                            )
+                        else:
+                            overlay.ghost_status_txt = ""
 
                     # Stream framebuffer + PCM audio to connected Guest Client
                     # if net_host.client_addr is not None and core.frame_buffer:
@@ -3460,6 +3542,7 @@ def run_core(
             sys.stdout.flush()
             sys.stderr.flush()
             os._exit(0)
+        ghost_player.stop()
         if core is not None:
             if core_gl_ctx:
                 sdl2.SDL_GL_MakeCurrent(window, core_gl_ctx)
