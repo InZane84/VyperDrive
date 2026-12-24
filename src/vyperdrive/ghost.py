@@ -10,7 +10,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
+from .core_loader import load_emulation_core
 from .libretro_core import LibretroCore
+from .vyper_native_core import VyperNativeCore
 
 
 
@@ -115,13 +117,14 @@ class _CameraScrollTracker:
             return self.cam_x, self.cam_y
         h, w, _ = bgr.shape
         hud_top = max(0, min(h // 2, int(round(h * hud_top_pct))))
-        sub = bgr[hud_top:, :]
+        hud_bot = (h - 18) if w <= 180 else h
+        sub = bgr[hud_top:hud_bot, :]
         sh, sw = sub.shape[:2]
         if sh < 48 or sw < 64:
             return self.cam_x, self.cam_y
         gray = cv2.cvtColor(sub, cv2.COLOR_BGR2GRAY)
         if self.prev_gray is not None and self.prev_gray.shape == gray.shape:
-            margin = 16
+            margin = 10 if sw <= 180 else 16
             tw = max(24, sw // 4)
             th = max(20, sh // 4)
             # Sample top-left, top-right, bottom-left, bottom-right background blocks (avoiding center player sprite)
@@ -136,7 +139,7 @@ class _CameraScrollTracker:
                 if bx < margin or by < margin or bx + tw > sw - margin or by + th > sh - margin:
                     continue
                 tpl = gray[by : by + th, bx : bx + tw]
-                if float(tpl.std()) < 6.0:
+                if float(tpl.std()) < (2.5 if sw <= 180 else 6.0):
                     continue
                 search = self.prev_gray[by - margin : by + th + margin, bx - margin : bx + tw + margin]
                 res = cv2.matchTemplate(search, tpl, cv2.TM_CCOEFF_NORMED)
@@ -228,8 +231,8 @@ class GhostPlayer:
     """Runs isolated shadow LibretroCore instances in lockstep with a GhostRecording."""
 
     def __init__(self) -> None:
-        self.core: Optional[LibretroCore] = None
-        self.bg_core: Optional[LibretroCore] = None
+        self.core: Optional[LibretroCore | VyperNativeCore] = None
+        self.bg_core: Optional[LibretroCore | VyperNativeCore] = None
         self.temp_so: Optional[Path] = None
         self.bg_temp_so: Optional[Path] = None
         self.recording: Optional[GhostRecording] = None
@@ -260,7 +263,7 @@ class GhostPlayer:
         ghost_saves = tmp_dir / "saves"
         ghost_saves.mkdir(parents=True, exist_ok=True)
 
-        shadow = LibretroCore(str(ghost_so), save_dir=ghost_saves)
+        shadow = load_emulation_core(str(ghost_so), save_dir=ghost_saves)
         if core_options:
             for k, v in core_options.items():
                 shadow.set_core_option(k, v)
@@ -294,11 +297,11 @@ class GhostPlayer:
             print("[GHOST] Failed to unserialize initial state in shadow core.")
             return False
 
-        if recording.sprite_lock:
+        if recording.sprite_lock and "pyboy" not in recording.core_name.lower():
             bg_so = tmp_dir / f"ghost_bg_{os.getpid()}_{src_so.name}"
             shutil.copyfile(src_so, bg_so)
             self.bg_temp_so = bg_so
-            bg_shadow = LibretroCore(str(bg_so), save_dir=ghost_saves)
+            bg_shadow = load_emulation_core(str(bg_so), save_dir=ghost_saves)
             if core_options:
                 for k, v in core_options.items():
                     bg_shadow.set_core_option(k, v)
@@ -333,10 +336,32 @@ class GhostPlayer:
                 bg_shadow.close()
                 self._cleanup_so()
 
+        for _sc in (shadow, self.bg_core):
+            if _sc is not None and hasattr(_sc, "lib"):
+                try:
+                    import ctypes as _ct
+                    if hasattr(_sc.lib, "retro_set_audio_sample"):
+                        _sc.lib.retro_set_audio_sample(_ct.c_void_p(0))
+                    if hasattr(_sc.lib, "retro_set_audio_sample_batch"):
+                        _sc.lib.retro_set_audio_sample_batch(_ct.c_void_p(0))
+                except Exception:
+                    pass
         self.core = shadow
         self.recording = recording
         self.cursor = 0
         self.active = True
+        if recording.frames:
+            p1_0, p2_0 = recording.frames[0]
+            for btn in range(16):
+                self.core.set_button(0, btn, pressed=bool(p1_0 & (1 << btn)))
+                self.core.set_button(1, btn, pressed=bool(p2_0 & (1 << btn)))
+            self.core.step_frame()
+            if self.bg_core is not None:
+                for btn in range(16):
+                    self.bg_core.set_button(0, btn, pressed=bool(p1_0 & (1 << btn)))
+                    self.bg_core.set_button(1, btn, pressed=bool(p2_0 & (1 << btn)))
+                self.bg_core.step_frame()
+            self.cursor = 1
         reset_ghost_camera_tracking()
         print(f"[GHOST] Shadow playback started ({len(recording.frames)} frames @ {shadow.frame_width}x{shadow.frame_height}, dual_bg={self.bg_core is not None})")
         return True
@@ -355,11 +380,15 @@ class GhostPlayer:
             self.core.set_button(1, btn, pressed=bool(p2_bits & (1 << btn)))
 
         self.core.step_frame()
+        if hasattr(self.core, "audio_buffer"):
+            self.core.audio_buffer.clear()
         if self.bg_core is not None:
             for btn in range(16):
                 self.bg_core.set_button(0, btn, pressed=bool(p1_bits & (1 << btn)))
                 self.bg_core.set_button(1, btn, pressed=bool(p2_bits & (1 << btn)))
             self.bg_core.step_frame()
+            if hasattr(self.bg_core, "audio_buffer"):
+                self.bg_core.audio_buffer.clear()
         self.cursor += 1
         return True
 
@@ -392,12 +421,62 @@ _COMP_BUF: Optional[np.ndarray] = None
 
 _LIVE_CAM_TRACKER = _CameraScrollTracker()
 
+class _GBScrollTracker:
+    """Unwraps Game Boy PPU SCX ($FF43) and SCY ($FF42) hardware scroll registers."""
+
+    def __init__(self) -> None:
+        self.prev_scx: Optional[int] = None
+        self.prev_scy: Optional[int] = None
+        self.cam_x: int = 0
+        self.cam_y: int = 0
+        self.mem_space: Optional[int] = None
+
+    def reset(self) -> None:
+        self.prev_scx = None
+        self.prev_scy = None
+        self.cam_x = 0
+        self.cam_y = 0
+        self.mem_space = None
+
+    def update(self, core_obj) -> Optional[tuple[int, int]]:
+        lib = getattr(core_obj, "lib", None)
+        if lib is None or not hasattr(lib, "vyper_mem_read"):
+            return None
+        import ctypes as _ct
+        v_scx = _ct.c_uint8(0)
+        v_scy = _ct.c_uint8(0)
+        spaces = (self.mem_space,) if self.mem_space is not None else (-2, -1, 0, 1)
+        ok_sp = None
+        for sp in spaces:
+            if lib.vyper_mem_read(sp, 0xFF43, _ct.byref(v_scx)):
+                ok_sp = sp
+                break
+        if ok_sp is None:
+            return None
+        if self.mem_space is None:
+            self.mem_space = ok_sp
+            print(f"[GHOST GB SCROLL] Locked SCX/SCY on mem_space={ok_sp} (SCX={v_scx.value})")
+        lib.vyper_mem_read(ok_sp, 0xFF42, _ct.byref(v_scy))
+        scx, scy = int(v_scx.value), int(v_scy.value)
+        if self.prev_scx is not None and self.prev_scy is not None:
+            dx = ((scx - self.prev_scx + 128) % 256) - 128
+            dy = ((scy - self.prev_scy + 128) % 256) - 128
+            self.cam_x += dx
+            self.cam_y += dy
+        self.prev_scx = scx
+        self.prev_scy = scy
+        return (self.cam_x, self.cam_y)
+
+_LIVE_GB_SCROLL = _GBScrollTracker()
+_GHOST_GB_SCROLL = _GBScrollTracker()
 _LAST_BG_LOCK: Optional[tuple[int, int, int]] = None
 _LAST_GHOST_POS: Optional[tuple[float, float]] = None
 
 def reset_ghost_camera_tracking() -> None:
     global _LAST_BG_LOCK, _LAST_GHOST_POS
     _LIVE_CAM_TRACKER.reset()
+    _LIVE_GB_SCROLL.reset()
+    _GHOST_GB_SCROLL.reset()
     _LAST_BG_LOCK = None
     _LAST_GHOST_POS = None
 
@@ -545,6 +624,7 @@ def composite_ghost_frame(
     sprite_lock: bool = False,
     ghost_cam_xy: Optional[tuple[int, int]] = None,
     ghost_bg_buf: Optional[bytes] = None,
+    hw_cam_delta: Optional[tuple[int, int]] = None,
 ) -> bytes:
     """Composites aligned ghost sprites onto live_buf using core-agnostic CV settings."""
     global _COMP_BUF
@@ -553,7 +633,7 @@ def composite_ghost_frame(
 
     cfg = tune if tune is not None else GhostTuneSettings()
     eff_opacity = float(cfg.opacity) if tune is not None else float(opacity)
-    hud_top = max(0, min(height // 2, int(round(height * cfg.hud_top_pct))))
+    hud_top = 0 if height <= 160 else max(0, min(height // 2, int(round(height * cfg.hud_top_pct))))
 
     is_32 = pixel_format == 1
     stride = pitch // (4 if is_32 else 2)
@@ -587,31 +667,43 @@ def composite_ghost_frame(
             ghost_bgr[:, :, 0] = (g16 & 0x1F) << 3
 
     global _LAST_BG_LOCK, _LAST_GHOST_POS
-    cam_dx, cam_dy = 0, 0
+    if hw_cam_delta is not None:
+        cam_dx, cam_dy = int(hw_cam_delta[0]), int(hw_cam_delta[1])
+    elif ghost_bg_buf:
+        cam_dx, cam_dy = 0, 0
+    else:
+        live_cx, live_cy = _LIVE_CAM_TRACKER.update(live_bgr, hud_top_pct=cfg.hud_top_pct)
+        if ghost_cam_xy is not None:
+            cam_dx = int(ghost_cam_xy[0] - live_cx)
+            cam_dy = int(ghost_cam_xy[1] - live_cy)
+        else:
+            cam_dx, cam_dy = 0, 0
     bg_matched = False
     if sprite_lock and ghost_bg_buf:
         g_bg_bgr = _buf_to_bgr(ghost_bg_buf, width, height, pitch, pixel_format)
         if g_bg_bgr is not None:
-            l_gray = cv2.cvtColor(live_bgr[hud_top:, :], cv2.COLOR_BGR2GRAY)
-            g_gray = cv2.cvtColor(g_bg_bgr[hud_top:, :], cv2.COLOR_BGR2GRAY)
+            l_gray_full = cv2.cvtColor(live_bgr[hud_top:, :], cv2.COLOR_BGR2GRAY)
+            g_gray_full = cv2.cvtColor(g_bg_bgr[hud_top:, :], cv2.COLOR_BGR2GRAY)
+            l_gray = cv2.resize(l_gray_full, (0, 0), fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA)
+            g_gray = cv2.resize(g_gray_full, (0, 0), fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA)
             sh, sw = g_gray.shape
-            tw, th = max(26, sw // 4), max(22, sh // 4)
-            mid_y = max(6, (sh - th) // 2)
+            tw, th = max(14, sw // 4), max(12, sh // 4)
+            mid_y = max(3, (sh - th) // 2)
             anchors = [
-                (10, 6), (sw - tw - 10, 6),
-                (10, mid_y), ((sw - tw) // 2, mid_y), (sw - tw - 10, mid_y),
-                (10, max(6, sh - th - 6)), (sw - tw - 10, max(6, sh - th - 6)),
+                (5, 3), (sw - tw - 5, 3),
+                (5, mid_y), ((sw - tw) // 2, mid_y), (sw - tw - 5, mid_y),
+                (5, max(3, sh - th - 3)), (sw - tw - 5, max(3, sh - th - 3)),
             ]
             hits: list[tuple[int, int, float]] = []
             for ax, ay in anchors:
                 if ax < 0 or ay < 0 or ax + tw > sw or ay + th > sh:
                     continue
                 tpl = g_gray[ay : ay + th, ax : ax + tw]
-                if float(tpl.std()) < 5.5:
+                if float(tpl.std()) < 5.0:
                     continue
                 res = cv2.matchTemplate(l_gray, tpl, cv2.TM_CCOEFF_NORMED)
                 _, mval, _, mloc = cv2.minMaxLoc(res)
-                dx_i, dy_i = int(mloc[0] - ax), int(mloc[1] - ay)
+                dx_i, dy_i = int((mloc[0] - ax) * 2), int((mloc[1] - ay) * 2)
                 near_prev = (_LAST_BG_LOCK is not None and abs(dx_i - _LAST_BG_LOCK[0]) <= 14 and abs(dy_i - _LAST_BG_LOCK[1]) <= 14)
                 if mval >= (0.56 if near_prev else 0.68):
                     hits.append((dx_i, dy_i, float(mval)))
@@ -620,7 +712,8 @@ def composite_ghost_frame(
                 grp = [h for h in hits if abs(h[0] - hx) <= 3 and abs(h[1] - hy) <= 3]
                 if (len(grp), sum(x[2] for x in grp)) > (len(best_grp), sum(x[2] for x in best_grp)):
                     best_grp = grp
-            if len(best_grp) >= 2 or (len(best_grp) == 1 and best_grp[0][2] >= 0.72):
+            need_hits = 3 if _LAST_BG_LOCK is None else 2
+            if len(best_grp) >= need_hits or (len(best_grp) == 1 and best_grp[0][2] >= (0.82 if _LAST_BG_LOCK is None else 0.72)):
                 cam_dx = int(round(sum(x[0] for x in best_grp) / len(best_grp)))
                 cam_dy = int(round(sum(x[1] for x in best_grp) / len(best_grp)))
                 bg_matched = True
@@ -636,26 +729,20 @@ def composite_ghost_frame(
         if ghost_bg_buf and not bg_matched:
             return live_buf
         # Pure sprite-layer extraction (no CV template matching); isolates main player sprite cluster
-        sub_g = ghost_bgr[hud_top:, :]
-        bg_b = int(np.median(sub_g[:, :, 0]))
-        bg_g = int(np.median(sub_g[:, :, 1]))
-        bg_r = int(np.median(sub_g[:, :, 2]))
-        g_diff = (
-            np.abs(sub_g[:, :, 0].astype(np.int16) - bg_b)
-            + np.abs(sub_g[:, :, 1].astype(np.int16) - bg_g)
-            + np.abs(sub_g[:, :, 2].astype(np.int16) - bg_r)
-        )
-        raw_sub = (g_diff > 18).astype(np.uint8) * 255
-        # Strip 8px left/right overscan/edge-wrap border artifacts so they never smear across the live screen when shifted
+        sub_g = ghost_bgr[hud_top:, :].astype(np.int16)
+        # Per-scanline median tracks SNES HDMA backdrop color gradients accurately on every row
+        row_bg = np.median(sub_g, axis=1, keepdims=True).astype(np.int16)
+        g_diff = np.max(np.abs(sub_g - row_bg), axis=2)
+        raw_sub = (g_diff > 5).astype(np.uint8) * 255
         raw_sub[:, :8] = 0
         raw_sub[:, -8:] = 0
-        merged_sub = cv2.dilate(raw_sub, np.ones((7, 7), np.uint8), iterations=1)
+        merged_sub = cv2.dilate(raw_sub, np.ones((11, 11), np.uint8), iterations=1)
         num_l, labels, stats, centroids = cv2.connectedComponentsWithStats(merged_sub, connectivity=8)
         sub_h, sub_w = raw_sub.shape
         best_c = None
         for lbl in range(1, num_l):
             area = int(stats[lbl, cv2.CC_STAT_AREA])
-            if 40 <= area <= int(cfg.max_sprite_area) * 3:
+            if 40 <= area <= int(cfg.max_sprite_area) * 4:
                 cx, cy = float(centroids[lbl][0]), float(centroids[lbl][1])
                 ref_x, ref_y = _LAST_GHOST_POS if _LAST_GHOST_POS is not None else (sub_w * 0.5, sub_h * 0.5)
                 dist = ((cx - ref_x) ** 2 + (cy - ref_y) ** 2) ** 0.5
@@ -667,9 +754,11 @@ def composite_ghost_frame(
             _, pcx, pcy = best_c
             _LAST_GHOST_POS = (pcx, pcy)
             yy, xx = np.ogrid[:sub_h, :sub_w]
-            bub_r = max(int(cfg.bubble_radius_px), 56)
-            in_bub = ((xx - pcx) ** 2 + (yy - pcy) ** 2) <= (bub_r ** 2)
-            mask[hud_top:, :] = (raw_sub > 0) & in_bub
+            rx = max(float(cfg.bubble_radius_px), 72.0)
+            ry = max(float(cfg.bubble_radius_px) * 1.4, 96.0)
+            in_bub = (((xx - pcx) / rx) ** 2 + ((yy - pcy) / ry) ** 2) <= 1.0
+            filled_sub = cv2.morphologyEx(raw_sub, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
+            mask[hud_top:, :] = (filled_sub > 0) & in_bub
         dx, dy = cam_dx, cam_dy
     else:
         mask, dx, dy = _cv2_align_and_mask(

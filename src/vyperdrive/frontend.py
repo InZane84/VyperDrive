@@ -1791,6 +1791,68 @@ def write_xemu_net_cfg(sys_dir: Path, bind_addr: str, remote_addr: str) -> Path:
     return cfg_path
 
 
+def _ghost_dir_for(core_obj) -> Path:
+    sys_base = Path(os.environ["VYPERDRIVE_SYSTEM_DIR"]) if os.environ.get("VYPERDRIVE_SYSTEM_DIR") else (Path.home() / ".local" / "share" / "vyperdrive" / "system")
+    raw_name = str(getattr(core_obj, "core_name", "") or "unknown")
+    clean = raw_name.split("(")[0].strip()
+    low = clean.lower()
+    aliases = {
+        "flycast": "dc",
+        "swanstation": "swanstation",
+        "duckstation": "swanstation",
+        "melonds ds": "melonDS DS",
+        "melonds": "melonds",
+        "dolphin": "dolphin-emu",
+        "mupen64plus-next": "Mupen64plus",
+        "paralleln64": "ParallelN64",
+    }
+    folder = aliases.get(low)
+    if folder is None and sys_base.exists():
+        for d in sys_base.iterdir():
+            if d.is_dir() and d.name.lower() == low:
+                folder = d.name
+                break
+    if folder is None:
+        folder = "".join(c if c.isalnum() or c in ("-", "_") else "_" for c in low).strip("_") or "default"
+    return sys_base / folder / "ghost_recordings"
+
+def _ghost_path_for(core_obj, rom_p: Path, *, unique: bool = False) -> Path:
+    gdir = _ghost_dir_for(core_obj)
+    base = gdir / f"{rom_p.stem}.ghost"
+    if not unique or not base.exists():
+        return base
+    idx = 1
+    while True:
+        cand = gdir / f"{rom_p.stem}_{idx:02d}.ghost"
+        if not cand.exists():
+            return cand
+        idx += 1
+
+def _unused_old_ghost_path_for(core_obj, rom_p: Path) -> Path:
+    sys_base = Path(os.environ["VYPERDRIVE_SYSTEM_DIR"]) if os.environ.get("VYPERDRIVE_SYSTEM_DIR") else (Path.home() / ".local" / "share" / "vyperdrive" / "system")
+    raw_name = str(getattr(core_obj, "core_name", "") or "unknown")
+    clean = raw_name.split("(")[0].strip()
+    low = clean.lower()
+    aliases = {
+        "flycast": "dc",
+        "swanstation": "swanstation",
+        "duckstation": "swanstation",
+        "melonds ds": "melonDS DS",
+        "melonds": "melonds",
+        "dolphin": "dolphin-emu",
+        "mupen64plus-next": "Mupen64plus",
+        "paralleln64": "ParallelN64",
+    }
+    folder = aliases.get(low)
+    if folder is None and sys_base.exists():
+        for d in sys_base.iterdir():
+            if d.is_dir() and d.name.lower() == low:
+                folder = d.name
+                break
+    if folder is None:
+        folder = "".join(c if c.isalnum() or c in ("-", "_") else "_" for c in low).strip("_") or "default"
+    return sys_base / folder / "ghost_recordings" / f"{rom_p.stem}.ghost"
+
 def apply_network_env(net_cfg: NetworkSettings, force: bool = False) -> str:
     """Resolves UDP endpoints, sets VYPERDRIVE_SYSTEM_DIR, and writes system/xemu/net.cfg."""
     sys_override = net_cfg.system_dir_override.strip()
@@ -2478,7 +2540,7 @@ def run_core(
             rewind_buffer.clear()
             print(f"[STATE] Loaded <- {state_path.name}")
             if overlay.ghost_replay_mode and not core.hw_render_enabled:
-                ghost_disk = Path("replays") / f"{current_rom.stem}.ghost"
+                ghost_disk = _ghost_path_for(core, current_rom)
                 finished = ghost_recorder.stop()
                 if finished is not None:
                     ghost_recorder.save_to_disk(ghost_disk)
@@ -2563,14 +2625,27 @@ def run_core(
         finished = ghost_recorder.stop()
         overlay.ghost_status_txt = ""
         if finished is not None:
-            ghost_recorder.save_to_disk(Path("replays") / f"{current_rom.stem}.ghost")
+            out_p = _ghost_path_for(core, current_rom, unique=True)
+            ghost_recorder.save_to_disk(out_p)
+            overlay.ghost_recordings_dir = out_p.parent
+            overlay.ghost_loaded_name = out_p.name
+            overlay._ghost_files_cache = None
+
+    def _ghost_load_file(ghost_p: Path) -> None:
+        rec = ghost_recorder.load_from_disk(ghost_p)
+        if rec is not None:
+            ghost_recorder.last_completed = rec
+            overlay.ghost_loaded_name = ghost_p.name
+            overlay.ghost_status_txt = f"Loaded {ghost_p.stem}"
+        else:
+            overlay.ghost_status_txt = f"Failed: {ghost_p.name}"
 
     def _ghost_play() -> None:
         if core is None or not core.game_loaded or current_rom is None or core_path is None or core.hw_render_enabled:
             return
         if ghost_recorder.recording:
             _ghost_record_stop()
-        ghost_disk = Path("replays") / f"{current_rom.stem}.ghost"
+        ghost_disk = _ghost_path_for(core, current_rom)
         replay_rec = ghost_recorder.last_completed or ghost_recorder.load_from_disk(ghost_disk)
         if replay_rec is not None:
             ghost_player.start(core_path, current_rom, replay_rec, core.core_options)
@@ -2585,6 +2660,10 @@ def run_core(
     overlay.on_ghost_record_stop = _ghost_record_stop
     overlay.on_ghost_play = _ghost_play
     overlay.on_ghost_stop = _ghost_stop
+    overlay.on_ghost_load_file = _ghost_load_file
+    if core is not None and current_rom is not None:
+        overlay.ghost_recordings_dir = _ghost_path_for(core, current_rom).parent
+        overlay._ghost_files_cache = None
     overlay.resolved_udp_remote = initial_resolved_remote
     if os.environ.get("VYPERDRIVE_SYSTEM_DIR"):
         overlay.net_settings.system_dir_override = os.environ["VYPERDRIVE_SYSTEM_DIR"]
@@ -3102,8 +3181,10 @@ def run_core(
                         if overlay.dbg_step_frames_pending <= 0:
                             overlay.paused = True
                     if ghost_recorder.recording:
+                        rec_p1 = int(core._pads[0].buttons) if getattr(core, "is_native_vyper", False) else p1_retro_bits
+                        rec_p2 = int(core._pads[1].buttons) if getattr(core, "is_native_vyper", False) else eff_p2_bits
                         ghost_recorder.record_frame(
-                            p1_retro_bits, eff_p2_bits,
+                            rec_p1, rec_p2,
                             frame_buf=core.frame_buffer,
                             width=core.frame_width,
                             height=core.frame_height,
@@ -3125,6 +3206,14 @@ def run_core(
                                 tune=overlay.ghost_tune,
                                 sprite_lock=ghost_player.recording.sprite_lock if ghost_player.recording else False,
                                 ghost_bg_buf=ghost_player.bg_core.frame_buffer if (ghost_player.bg_core and ghost_player.bg_core.frame_buffer) else None,
+                                hw_cam_delta=(
+                                    (lambda mod: (lambda g_xy, l_xy: (g_xy[0] - l_xy[0], g_xy[1] - l_xy[1]) if (g_xy and l_xy) else None)(
+                                        mod._GHOST_GB_SCROLL.update(ghost_player.core),
+                                        mod._LIVE_GB_SCROLL.update(core),
+                                    ))(__import__("vyperdrive.ghost", fromlist=["_GHOST_GB_SCROLL"]))
+                                    if "pyboy" in core.core_name.lower()
+                                    else None
+                                ),
                                 ghost_cam_xy=(
                                     ghost_player.recording.cam_offsets[ghost_player.cursor - 1]
                                     if (ghost_player.recording and getattr(ghost_player.recording, "cam_offsets", None) and 0 < ghost_player.cursor <= len(ghost_player.recording.cam_offsets))
@@ -3449,6 +3538,11 @@ def run_core(
                 sync_overlay_hw()
                 if getattr(overlay, "show_debugger_lite", False) and not overlay.paused:
                     overlay.check_debugger_breaks()
+            if core is not None:
+                _cur_gdir = _ghost_dir_for(core)
+                if getattr(overlay, "ghost_recordings_dir", None) != _cur_gdir:
+                    overlay.ghost_recordings_dir = _cur_gdir
+                    overlay._ghost_files_cache = None
             overlay.render(rom_label, last_fps, rewinding=is_rewinding)
             sdl2.SDL_RenderPresent(renderer)
 

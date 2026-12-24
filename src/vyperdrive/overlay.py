@@ -2957,18 +2957,43 @@ class VyperOverlay:
 
                     ch, gt.median_denoise = imgui.checkbox("Rain / Dither Denoise", gt.median_denoise)
                     changed_any |= ch
+                    if imgui.button("Reset CV Defaults"):
+                        self.ghost_tune = GhostTuneSettings()
+                        self.ghost_opacity = self.ghost_tune.opacity
+                        changed_any = True
+                    imgui.separator()
                     ch, gt.sprite_lock_mode = imgui.checkbox("Absolute Sprite Lock (Sprite-Only Mode)", gt.sprite_lock_mode)
                     if imgui.is_item_hovered():
                         imgui.set_tooltip("Disables background/window layers on supported 2D cores so only sprites render (eliminates CV alignment noise).")
                     changed_any |= ch
 
-                    if imgui.button("Reset CV Defaults"):
-                        self.ghost_tune = GhostTuneSettings()
-                        self.ghost_opacity = self.ghost_tune.opacity
-                        changed_any = True
 
                     if changed_any:
                         self.ghost_tune.save()
+
+                    imgui.separator()
+                    imgui.text_disabled("Saved Ghosts (Core Directory):")
+                    if imgui.is_window_appearing() or imgui.small_button("Refresh Ghosts"):
+                        self._ghost_files_cache = None
+                    if getattr(self, "_ghost_files_cache", None) is None:
+                        g_dir = getattr(self, "ghost_recordings_dir", None)
+                        if g_dir is not None and Path(g_dir).is_dir():
+                            self._ghost_files_cache = sorted(Path(g_dir).glob("*.ghost"), key=lambda p: p.name.lower())
+                        else:
+                            self._ghost_files_cache = []
+                    g_files = getattr(self, "_ghost_files_cache", [])
+                    loaded_g = getattr(self, "ghost_loaded_name", "")
+                    if not g_files:
+                        imgui.text_disabled("  (No .ghost files found)")
+                    else:
+                        for gf in g_files:
+                            is_sel = (gf.name == loaded_g)
+                            lbl = f"{gf.name} [Loaded]" if is_sel else gf.name
+                            if imgui.menu_item(lbl, "", is_sel)[0]:
+                                self.ghost_loaded_name = gf.name
+                                cb_load = getattr(self, "on_ghost_load_file", None)
+                                if cb_load:
+                                    cb_load(gf)
 
                     if self.ghost_status_txt:
                         imgui.separator()
