@@ -67,7 +67,8 @@ mkdir -p "$RUNTIME_DIR" "$CACHE_ROOT/pyboy_ext"
 
 (
     cd "$PYBOY_DIR"
-    "$PY_EXE" setup.py build_py --build-lib "$CACHE_ROOT/pyboy_ext" build_ext --build-lib "$CACHE_ROOT/pyboy_ext"
+    find pyboy -type f \( -name "*.c" -o -name "*.so" \) -delete && rm -rf build
+    "$PY_EXE" setup.py build_py --build-lib "$CACHE_ROOT/pyboy_ext" build_ext --force --build-lib "$CACHE_ROOT/pyboy_ext"
 )
 cp -r "$CACHE_ROOT/pyboy_ext/pyboy" "$RUNTIME_DIR/pyboy"
 
