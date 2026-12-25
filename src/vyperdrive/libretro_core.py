@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 
 import ctypes
+import sys
 import logging
 import os
 import zlib
@@ -509,7 +510,7 @@ class LibretroCore:
         self._var_val_bufs: dict[str, bytes] = {}
 
         # Load shared library & inspect system info
-        self.lib = ctypes.CDLL(self.core_path)
+        self.lib = ctypes.CDLL(self.core_path, winmode=0) if sys.platform == "win32" else ctypes.CDLL(self.core_path)
         self._setup_signatures()
 
         sys_info = RetroSystemInfo()
@@ -1158,10 +1159,17 @@ class LibretroCore:
             self.lib = None
             if not any(k in core_lower for k in ("pcee", "pcsx2", "azahar", "citra")):
                 try:
-                    libdl = ctypes.CDLL(None)
-                    libdl.dlclose.argtypes = [ctypes.c_void_p]
-                    libdl.dlclose.restype = ctypes.c_int
-                    while libdl.dlclose(handle) == 0:
-                        pass
+                    if sys.platform == "win32":
+                        k32 = ctypes.windll.kernel32
+                        k32.FreeLibrary.argtypes = [ctypes.c_void_p]
+                        k32.FreeLibrary.restype = ctypes.c_int
+                        while k32.FreeLibrary(handle):
+                            pass
+                    else:
+                        libdl = ctypes.CDLL(None)
+                        libdl.dlclose.argtypes = [ctypes.c_void_p]
+                        libdl.dlclose.restype = ctypes.c_int
+                        while libdl.dlclose(handle) == 0:
+                            pass
                 except Exception:
                     pass

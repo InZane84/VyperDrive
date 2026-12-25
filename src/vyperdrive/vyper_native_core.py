@@ -2,6 +2,8 @@
 # Copyright (c) 2026 InZane84
 
 from __future__ import annotations
+
+import sys
 from collections import deque
 import ctypes, os, threading, time, zlib
 from pathlib import Path
@@ -148,7 +150,7 @@ class VyperNativeCore:
         self.option_categories: dict[str, str] = {}
         self.osd_messages: list[dict] = []
 
-        self.lib = ctypes.CDLL(self.core_path)
+        self.lib = ctypes.CDLL(self.core_path, winmode=0) if sys.platform == "win32" else ctypes.CDLL(self.core_path)
         self._bind_sigs()
         info = VyperSystemInfo()
         self.lib.vyper_get_system_info(ctypes.byref(info))

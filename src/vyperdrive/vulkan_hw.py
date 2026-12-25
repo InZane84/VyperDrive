@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import ctypes
+import sys
 import threading
+
+IS_WIN = sys.platform == "win32"
 
 import sdl2
 
@@ -63,6 +66,27 @@ VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL = 6
 VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL = 7
 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL = 5
 VK_IMAGE_ASPECT_COLOR_BIT = 0x00000001
+VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT = 0x00000002
+VK_MEMORY_PROPERTY_HOST_COHERENT_BIT = 0x00000004
+GL_RGBA = 0x1908
+GL_UNSIGNED_BYTE = 0x1401
+GL_UNPACK_ROW_LENGTH = 0x0CF2
+
+class VkImageSubresource(ctypes.Structure):
+    _fields_ = [
+        ("aspectMask", ctypes.c_uint32),
+        ("mipLevel", ctypes.c_uint32),
+        ("arrayLayer", ctypes.c_uint32),
+    ]
+
+class VkSubresourceLayout(ctypes.Structure):
+    _fields_ = [
+        ("offset", ctypes.c_uint64),
+        ("size", ctypes.c_uint64),
+        ("rowPitch", ctypes.c_uint64),
+        ("arrayPitch", ctypes.c_uint64),
+        ("depthPitch", ctypes.c_uint64),
+    ]
 VK_FILTER_NEAREST = 0
 VK_FILTER_LINEAR = 1
 
@@ -339,13 +363,20 @@ class VulkanHWContext:
     NUM_SYNC_INDICES = 2
 
     def __init__(self, negotiation: RetroHWRenderContextNegotiationInterfaceVulkan | None = None):
-        self.libvk = ctypes.CDLL("libvulkan.so.1")
-        libdl = ctypes.CDLL(None)
-        libdl.dlsym.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
-        libdl.dlsym.restype = ctypes.c_void_p
-
-        raw_inst_addr = libdl.dlsym(self.libvk._handle, b"vkGetInstanceProcAddr")
-        raw_dev_addr = libdl.dlsym(self.libvk._handle, b"vkGetDeviceProcAddr")
+        if IS_WIN:
+            self.libvk = ctypes.WinDLL("vulkan-1.dll")
+            k32 = ctypes.windll.kernel32
+            k32.GetProcAddress.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
+            k32.GetProcAddress.restype = ctypes.c_void_p
+            raw_inst_addr = k32.GetProcAddress(self.libvk._handle, b"vkGetInstanceProcAddr")
+            raw_dev_addr = k32.GetProcAddress(self.libvk._handle, b"vkGetDeviceProcAddr")
+        else:
+            self.libvk = ctypes.CDLL("libvulkan.so.1")
+            libdl = ctypes.CDLL(None)
+            libdl.dlsym.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
+            libdl.dlsym.restype = ctypes.c_void_p
+            raw_inst_addr = libdl.dlsym(self.libvk._handle, b"vkGetInstanceProcAddr")
+            raw_dev_addr = libdl.dlsym(self.libvk._handle, b"vkGetDeviceProcAddr")
         self._raw_vkGetInstanceProcAddr = ctypes.c_void_p(raw_inst_addr)
         self._raw_vkGetDeviceProcAddr = ctypes.c_void_p(raw_dev_addr)
 
@@ -386,6 +417,8 @@ class VulkanHWContext:
         self.vk_shared_mem = 0
         self.gl_mem_obj = 0
         self.gl_tex = 0
+        self._mapped_ptr: int = 0
+        self._mapped_row_pixels: int = 0
 
         self._init_vulkan()
         self._init_gl_interop()
@@ -425,16 +458,24 @@ class VulkanHWContext:
         if not app_info_ptr:
             app_info_ptr = ctypes.addressof(default_app)
 
-        inst_exts = (ctypes.c_char_p * 2)(
-            b"VK_KHR_external_memory_capabilities",
-            b"VK_KHR_external_semaphore_capabilities",
-        )
-        inst_ci = VkInstanceCreateInfo(
-            sType=VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
-            pApplicationInfo=app_info_ptr,
-            enabledExtensionCount=2,
-            ppEnabledExtensionNames=inst_exts,
-        )
+        if IS_WIN:
+            inst_ci = VkInstanceCreateInfo(
+                sType=VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
+                pApplicationInfo=app_info_ptr,
+                enabledExtensionCount=0,
+                ppEnabledExtensionNames=None,
+            )
+        else:
+            inst_exts = (ctypes.c_char_p * 2)(
+                b"VK_KHR_external_memory_capabilities",
+                b"VK_KHR_external_semaphore_capabilities",
+            )
+            inst_ci = VkInstanceCreateInfo(
+                sType=VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
+                pApplicationInfo=app_info_ptr,
+                enabledExtensionCount=2,
+                ppEnabledExtensionNames=inst_exts,
+            )
         res = vkCreateInstance(ctypes.byref(inst_ci), None, ctypes.byref(self.instance))
         if res != VK_SUCCESS:
             raise RuntimeError(f"vkCreateInstance failed: {res}")
@@ -454,10 +495,15 @@ class VulkanHWContext:
         vkEnumeratePhysicalDevices(self.instance, ctypes.byref(count), gpus)
         self.gpu = ctypes.c_void_p(gpus[0])
 
-        req_dev_exts = (ctypes.c_char_p * 2)(
-            b"VK_KHR_external_memory",
-            b"VK_KHR_external_memory_fd",
+        req_dev_exts = (
+            None
+            if IS_WIN
+            else (ctypes.c_char_p * 2)(
+                b"VK_KHR_external_memory",
+                b"VK_KHR_external_memory_fd",
+            )
         )
+        req_dev_ext_count = 0 if IS_WIN else 2
 
         if self.negotiation and self.negotiation.create_device:
             ctx_out = RetroVulkanContext()
@@ -468,7 +514,7 @@ class VulkanHWContext:
                 None,
                 self._raw_vkGetInstanceProcAddr,
                 req_dev_exts,
-                2,
+                req_dev_ext_count,
                 None,
                 0,
                 None,
@@ -492,7 +538,7 @@ class VulkanHWContext:
                 sType=VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
                 queueCreateInfoCount=1,
                 pQueueCreateInfos=ctypes.pointer(q_ci),
-                enabledExtensionCount=2,
+                enabledExtensionCount=req_dev_ext_count,
                 ppEnabledExtensionNames=req_dev_exts,
             )
             vkCreateDevice = self._inst_fn(
@@ -592,13 +638,26 @@ class VulkanHWContext:
             ctypes.c_uint64,
             ctypes.c_uint64,
         )
-        self._vkGetMemoryFdKHR = self._dev_fn(
-            b"vkGetMemoryFdKHR",
-            ctypes.c_int,
-            ctypes.c_void_p,
-            ctypes.POINTER(VkMemoryGetFdInfoKHR),
-            ctypes.POINTER(ctypes.c_int),
-        )
+        if IS_WIN:
+            self._vkGetMemoryFdKHR = None
+            self._vkMapMemory = self._dev_fn(
+                b"vkMapMemory", ctypes.c_int, ctypes.c_void_p,
+                ctypes.c_uint64, ctypes.c_uint64, ctypes.c_uint64,
+                ctypes.c_uint32, ctypes.POINTER(ctypes.c_void_p),
+            )
+            self._vkUnmapMemory = self._dev_fn(
+                b"vkUnmapMemory", None, ctypes.c_void_p, ctypes.c_uint64
+            )
+            self._vkGetImageSubresourceLayout = self._dev_fn(
+                b"vkGetImageSubresourceLayout", None, ctypes.c_void_p,
+                ctypes.c_uint64, ctypes.POINTER(VkImageSubresource),
+                ctypes.POINTER(VkSubresourceLayout),
+            )
+        else:
+            self._vkGetMemoryFdKHR = self._dev_fn(
+                b"vkGetMemoryFdKHR", ctypes.c_int, ctypes.c_void_p,
+                ctypes.POINTER(VkMemoryGetFdInfoKHR), ctypes.POINTER(ctypes.c_int),
+            )
         self._vkCreateCommandPool = self._dev_fn(
             b"vkCreateCommandPool",
             ctypes.c_int,
@@ -679,6 +738,24 @@ class VulkanHWContext:
         )
 
     def _init_gl_interop(self) -> None:
+        if IS_WIN:
+            self._glTexImage2D = _gl_proc(
+                b"glTexImage2D", None, ctypes.c_uint, ctypes.c_int, ctypes.c_int,
+                ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_uint,
+                ctypes.c_uint, ctypes.c_void_p,
+            )
+            self._glTexSubImage2D = _gl_proc(
+                b"glTexSubImage2D", None, ctypes.c_uint, ctypes.c_int, ctypes.c_int,
+                ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_uint,
+                ctypes.c_uint, ctypes.c_void_p,
+            )
+            self._glPixelStorei = _gl_proc(b"glPixelStorei", None, ctypes.c_uint, ctypes.c_int)
+            self._glGenTextures = _gl_proc(b"glGenTextures", None, ctypes.c_int, ctypes.POINTER(ctypes.c_uint))
+            self._glDeleteTextures = _gl_proc(b"glDeleteTextures", None, ctypes.c_int, ctypes.POINTER(ctypes.c_uint))
+            self._glBindTexture = _gl_proc(b"glBindTexture", None, ctypes.c_uint, ctypes.c_uint)
+            self._glTexParameteri = _gl_proc(b"glTexParameteri", None, ctypes.c_uint, ctypes.c_uint, ctypes.c_int)
+            self._glFinish = _gl_proc(b"glFinish", None)
+            return
         self._glCreateMemoryObjectsEXT = _gl_proc(
             b"glCreateMemoryObjectsEXT", None, ctypes.c_int, ctypes.POINTER(ctypes.c_uint)
         )
@@ -734,6 +811,72 @@ class VulkanHWContext:
         if width == self.shared_width and height == self.shared_height and self.gl_tex:
             return
         self._destroy_shared_texture()
+
+        if IS_WIN:
+            img_ci = VkImageCreateInfo(
+                sType=VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+                imageType=VK_IMAGE_TYPE_2D,
+                format=VK_FORMAT_R8G8B8A8_UNORM,
+                extent=VkExtent3D(width, height, 1),
+                mipLevels=1,
+                arrayLayers=1,
+                samples=VK_SAMPLE_COUNT_1_BIT,
+                tiling=VK_IMAGE_TILING_LINEAR,
+                usage=VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                sharingMode=VK_SHARING_MODE_EXCLUSIVE,
+                initialLayout=VK_IMAGE_LAYOUT_UNDEFINED,
+            )
+            vk_img = ctypes.c_uint64(0)
+            res = self._vkCreateImage(self.device, ctypes.byref(img_ci), None, ctypes.byref(vk_img))
+            if res != VK_SUCCESS:
+                raise RuntimeError(f"vkCreateImage (win32 staging) failed: {res}")
+            self.vk_shared_image = vk_img.value
+
+            mem_req = VkMemoryRequirements()
+            self._vkGetImageMemoryRequirements(self.device, self.vk_shared_image, ctypes.byref(mem_req))
+
+            alloc_info = VkMemoryAllocateInfo(
+                sType=VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+                allocationSize=mem_req.size,
+                memoryTypeIndex=self._find_mem_type(
+                    mem_req.memoryTypeBits,
+                    VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                ),
+            )
+            vk_mem = ctypes.c_uint64(0)
+            res = self._vkAllocateMemory(self.device, ctypes.byref(alloc_info), None, ctypes.byref(vk_mem))
+            if res != VK_SUCCESS:
+                raise RuntimeError(f"vkAllocateMemory (win32 staging) failed: {res}")
+            self.vk_shared_mem = vk_mem.value
+            self._vkBindImageMemory(self.device, self.vk_shared_image, self.vk_shared_mem, 0)
+
+            subres = VkImageSubresource(aspectMask=VK_IMAGE_ASPECT_COLOR_BIT, mipLevel=0, arrayLayer=0)
+            layout = VkSubresourceLayout()
+            self._vkGetImageSubresourceLayout(
+                self.device, self.vk_shared_image, ctypes.byref(subres), ctypes.byref(layout)
+            )
+            self._mapped_row_pixels = max(width, int(layout.rowPitch // 4))
+
+            mapped = ctypes.c_void_p()
+            res = self._vkMapMemory(self.device, self.vk_shared_mem, 0, mem_req.size, 0, ctypes.byref(mapped))
+            if res != VK_SUCCESS or not mapped.value:
+                raise RuntimeError(f"vkMapMemory (win32 staging) failed: {res}")
+            self._mapped_ptr = int(mapped.value) + int(layout.offset)
+
+            tex = ctypes.c_uint(0)
+            self._glGenTextures(1, ctypes.byref(tex))
+            self.gl_tex = tex.value
+            self._glBindTexture(GL_TEXTURE_2D, self.gl_tex)
+            self._glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR)
+            self._glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR)
+            self._glTexImage2D(
+                GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, None
+            )
+            self._glBindTexture(GL_TEXTURE_2D, 0)
+
+            self.shared_width = width
+            self.shared_height = height
+            return
 
         ext_img_ci = VkExternalMemoryImageCreateInfo(
             sType=VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO,
@@ -825,6 +968,10 @@ class VulkanHWContext:
         if self.vk_shared_image:
             self._vkDestroyImage(self.device, self.vk_shared_image, None)
             self.vk_shared_image = 0
+        if self._mapped_ptr and self.vk_shared_mem:
+            self._vkUnmapMemory(self.device, self.vk_shared_mem)
+            self._mapped_ptr = 0
+            self._mapped_row_pixels = 0
         if self.vk_shared_mem:
             self._vkFreeMemory(self.device, self.vk_shared_mem, None)
             self.vk_shared_mem = 0
@@ -1047,6 +1194,15 @@ class VulkanHWContext:
                 fence = ctypes.c_uint64(self._fences[self._sync_index])
                 self._vkQueueSubmit(self.queue, 1, ctypes.byref(blit_sub), fence.value)
                 self._vkWaitForFences(self.device, 1, ctypes.byref(fence), 1, 0xFFFFFFFFFFFFFFFF)
+                if IS_WIN and self._mapped_ptr and self.gl_tex:
+                    self._glBindTexture(GL_TEXTURE_2D, self.gl_tex)
+                    self._glPixelStorei(GL_UNPACK_ROW_LENGTH, self._mapped_row_pixels)
+                    self._glTexSubImage2D(
+                        GL_TEXTURE_2D, 0, 0, 0, width, height,
+                        GL_RGBA, GL_UNSIGNED_BYTE, ctypes.c_void_p(self._mapped_ptr),
+                    )
+                    self._glPixelStorei(GL_UNPACK_ROW_LENGTH, 0)
+                    self._glBindTexture(GL_TEXTURE_2D, 0)
 
         self._sync_index = (self._sync_index + 1) % self.NUM_SYNC_INDICES
         return self.gl_tex

@@ -2196,7 +2196,7 @@ def run_core(
             audio_dev, \
             obtained_spec
         if core is None:
-            print("[CORE] No libretro core loaded. Select one under Core -> Load Core (.so).")
+            print(f"[CORE] No libretro core loaded. Select one under Core -> Load Core ({(".dll" if sys.platform == "win32" else ".so")}).")
             return
         if current_rom is not None and core.game_loaded:
             core.save_sram(sram_path_for(current_rom))
@@ -2399,7 +2399,7 @@ def run_core(
 
         nonlocal current_rom
         if core is None:
-            print("[CORE] No libretro core loaded. Select one under Core -> Load Core (.so).")
+            print(f"[CORE] No libretro core loaded. Select one under Core -> Load Core ({(".dll" if sys.platform == "win32" else ".so")}).")
             return
         current_rom = new_rom
         boot_rom(current_rom)
@@ -3762,10 +3762,10 @@ def main() -> None:
 
     parser = argparse.ArgumentParser(description="VyperDrive Libretro Frontend")
     parser.add_argument("rom", nargs="?", default=None, help="Path to ROM file")
-    parser.add_argument("core", nargs="?", default=None, help="Path to libretro core (.so)")
+    parser.add_argument("core", nargs="?", default=None, help="Path to libretro core (.so / .dll)")
     parser.add_argument("--rom", dest="rom_flag", default=None, help="Path to ROM file")
     parser.add_argument(
-        "--core", dest="core_flag", default=None, help="Path to libretro core (.so)"
+        "--core", dest="core_flag", default=None, help="Path to libretro core (.so / .dll)"
     )
     args = parser.parse_args()
 

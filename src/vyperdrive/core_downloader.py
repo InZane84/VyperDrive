@@ -4,13 +4,16 @@ import io
 import json
 import re
 import subprocess
+import sys
 import threading
 import zipfile
 from pathlib import Path
 
 from imgui_bundle import hello_imgui, imgui
 
-BUILDBOT_URL = "https://buildbot.libretro.com/nightly/linux/x86_64/latest/"
+IS_WIN = sys.platform == "win32"
+CORE_EXT = ".dll" if IS_WIN else ".so"
+BUILDBOT_URL = "https://buildbot.libretro.com/nightly/windows/x86_64/latest/" if IS_WIN else "https://buildbot.libretro.com/nightly/linux/x86_64/latest/"
 CONFIG_PATH = Path.home() / ".config" / "vyperdrive" / "core_downloader.json"
 
 
@@ -91,7 +94,7 @@ class CoreDownloaderPanel:
 
                 # Parse all *_libretro.so.zip links from the h5ai directory index
                 matches = re.findall(
-                    r'href=["\'](?:[^"\']*/)?([A-Za-z0-9_.\-]+_libretro\.so)\.zip["\']',
+                    rf'href=["\'](?:[^"\']*/)?([A-Za-z0-9_.\-]+_libretro\{CORE_EXT})\.zip["\']',
                     html,
                 )
                 cores = sorted(set(matches), key=str.lower)
@@ -153,7 +156,7 @@ class CoreDownloaderPanel:
         imgui.separator_text("Core Directory Config")
         imgui.set_next_item_width(-130)
         changed, new_dir = imgui.input_text_with_hint(
-            "##core_dir", "Enter destination folder for .so cores...", self.core_dir
+            "##core_dir", f"Enter destination folder for {CORE_EXT} cores...", self.core_dir
         )
         if changed:
             self.core_dir = new_dir
@@ -204,7 +207,7 @@ class CoreDownloaderPanel:
             imgui.table_headers_row()
 
             for so_name in cores_snapshot:
-                display_name = so_name.removesuffix("_libretro.so")
+                display_name = so_name.removesuffix(f"_libretro{CORE_EXT}")
                 if query and query not in display_name.lower() and query not in so_name.lower():
                     continue
 

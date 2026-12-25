@@ -1786,7 +1786,7 @@ class VyperOverlay:
                     continue
                 if p.is_dir():
                     self.core_sub_dirs.append(p)
-                elif p.suffix.lower() == ".so":
+                elif p.suffix.lower() in {".so", ".dll"}:
                     self.core_files.append(p)
 
     def refresh_shader_list(self) -> None:
@@ -2160,7 +2160,7 @@ class VyperOverlay:
 
             # --- Core Options Dropdown ---
             if imgui.begin_menu("Core"):
-                if imgui.begin_menu("Load Core (.so)"):
+                if imgui.begin_menu(f"Load Core ({(".dll" if sys.platform == "win32" else ".so")})"):
                     if imgui.button("Up (..)##CoreUp"):
                         if self.core_dir.parent != self.core_dir:
                             self.core_dir = self.core_dir.parent
@@ -2171,12 +2171,20 @@ class VyperOverlay:
                         if user_cores.is_dir():
                             self.core_dir = user_cores
                             self.refresh_core_list()
-                    imgui.same_line()
-                    if imgui.button("/usr/lib/libretro"):
-                        sys_cores = Path("/usr/lib/libretro")
-                        if sys_cores.is_dir():
-                            self.core_dir = sys_cores
-                            self.refresh_core_list()
+                    if sys.platform != "win32":
+                        imgui.same_line()
+                        if imgui.button("/usr/lib/libretro"):
+                            sys_cores = Path("/usr/lib/libretro")
+                            if sys_cores.is_dir():
+                                self.core_dir = sys_cores
+                                self.refresh_core_list()
+                    else:
+                        win_ra_cores = Path("C:/RetroArch-Win64/cores")
+                        if win_ra_cores.is_dir():
+                            imgui.same_line()
+                            if imgui.button("RetroArch Cores"):
+                                self.core_dir = win_ra_cores
+                                self.refresh_core_list()
                     imgui.same_line()
                     if imgui.button("VyperDrive##CoreVD"):
                         vd_cores = Path.home() / ".local" / "share" / "vyperdrive" / "cores"
@@ -2197,7 +2205,7 @@ class VyperOverlay:
                     imgui.separator()
 
                     if not self.core_sub_dirs and not self.core_files:
-                        imgui.text("No folders or .so libretro cores here.")
+                        imgui.text(f"No folders or {(".dll" if sys.platform == "win32" else ".so")} libretro cores here.")
                     else:
                         if imgui.begin_child(
                             "CoreMenuScroll", imgui.ImVec2(380.0, 260.0), imgui.ChildFlags_.borders
@@ -2392,7 +2400,7 @@ class VyperOverlay:
                                 imgui.close_current_popup()
                             imgui.end_disabled()
                             if not has_core and imgui.is_item_hovered(imgui.HoveredFlags_.allow_when_disabled):
-                                imgui.set_tooltip("Load a libretro core first (Core -> Load Core (.so))")
+                                imgui.set_tooltip(f"Load a libretro core first (Core -> Load Core ({(".dll" if sys.platform == "win32" else ".so")}))")
                         else:
                             imgui.text_disabled(
                                 "Load a CORE first then click on ROM title to preview..."
@@ -6839,7 +6847,7 @@ class VyperOverlay:
             return
 
         if not getattr(self.core, "is_native_vyper", False):
-            imgui.text_disabled("Load a VyperNative core (e.g. pcsx2_vyper.so) to configure direct SDL2 bindings.")
+            imgui.text_disabled(f"Load a VyperNative core (e.g. pcsx2_vyper{(".dll" if sys.platform == "win32" else ".so")}) to configure direct SDL2 bindings.")
             imgui.end()
             return
 
