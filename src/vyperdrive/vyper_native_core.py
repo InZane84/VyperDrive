@@ -535,6 +535,7 @@ NATIVE_PAD_ACTIONS: list[tuple[int, str, str]] = [
     (15, "R3 (Right Stick)",  "Stick"),
     (2,  "Select / Share",    "System"),
     (3,  "Start / Options",   "System"),
+    (16, "PS / Guide",        "System"),
 ]
 
 NATIVE_AXIS_SLOTS: list[tuple[str, str]] = [
@@ -624,6 +625,7 @@ class NativeControlProfile:
             15: sdl2.SDL_CONTROLLER_BUTTON_RIGHTSTICK,
             2:  sdl2.SDL_CONTROLLER_BUTTON_BACK,
             3:  sdl2.SDL_CONTROLLER_BUTTON_START,
+            16: sdl2.SDL_CONTROLLER_BUTTON_GUIDE,
         }
         self.key_for_bit = {
             0:  sdl2.SDLK_x,
@@ -642,6 +644,7 @@ class NativeControlProfile:
             15: sdl2.SDLK_2,
             2:  sdl2.SDLK_RSHIFT,
             3:  sdl2.SDLK_RETURN,
+            16: sdl2.SDLK_HOME,
         }
         self.axis_map = {
             "lx": sdl2.SDL_CONTROLLER_AXIS_LEFTX,

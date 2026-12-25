@@ -7011,6 +7011,11 @@ class VyperOverlay:
 
             st_y = p0.y + 184.0
             rad = 42.0
+            ps_on = bool(btns & (1 << 16))
+            ps_y = st_y - 16.0
+            dl.add_circle_filled(imgui.ImVec2(mid_x, ps_y), 12.0, acc_u32 if ps_on else dim_u32, 24)
+            dl.add_circle(imgui.ImVec2(mid_x, ps_y), 12.0, acc_u32 if ps_on else ring_u32, 24, 1.5 if ps_on else 1.0)
+            dl.add_text(imgui.ImVec2(mid_x - 6.0, ps_y - 7.0), txt_u32, "PS")
             for idx_st, (st_lbl, ax_x, ax_y, dz_v, l3_bit) in enumerate((
                 ("L-Stick", snap["lx"], snap["ly"], prof.left_deadzone, 14),
                 ("R-Stick", snap["rx"], snap["ry"], prof.right_deadzone, 15),
