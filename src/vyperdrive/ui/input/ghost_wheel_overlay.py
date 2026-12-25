@@ -57,6 +57,8 @@ class GhostWheelOverlay:
         self._stick_next_ts: float = 0.0
         self._marquee_idx: int = -1
         self._marquee_ts: float = 0.0
+        self._drawer_anim_t: float = 0.0
+        self._drawer_anim_target: float = 0.0
         self._cfg_path: Path = Path.home() / ".config" / "vyperdrive" / "ghost_wheel.json"
         self.pos_norm: list[float] | None = self._load_pos()
 
@@ -109,6 +111,8 @@ class GhostWheelOverlay:
         self._interacted_while_held = False
         self.moving = False
         self.drawer_open = False
+        self._drawer_anim_t = 0.0
+        self._drawer_anim_target = 0.0
         self._stick_nav_dir = 0
         self.rx = 0
         self.ry = 0
@@ -138,6 +142,7 @@ class GhostWheelOverlay:
         else:
             self.drawer_idx = 0
         self.drawer_open = True
+        self._drawer_anim_target = 1.0
         self.pinned = True
         self._stick_nav_dir = 0
         self._marquee_idx = self.drawer_idx
@@ -226,8 +231,8 @@ class GhostWheelOverlay:
                     was_pinned = self.pinned
                     interacted = self._interacted_while_held
                     self._interacted_while_held = False
-                    if self.drawer_open:
-                        self.drawer_open = False
+                    if self.drawer_open and self._drawer_anim_target > 0.5:
+                        self._drawer_anim_target = 0.0
                         self._stick_nav_dir = 0
                         self._update_selection()
                     elif was_pinned:
@@ -250,6 +255,8 @@ class GhostWheelOverlay:
             if not self.moving and trig_r >= TRIGGER_OPEN_THRESH:
                 self.moving = True
                 self.drawer_open = False
+                self._drawer_anim_t = 0.0
+                self._drawer_anim_target = 0.0
                 self._stick_nav_dir = 0
                 if self.l2_held:
                     self._interacted_while_held = True
@@ -298,13 +305,13 @@ class GhostWheelOverlay:
             return False
         if button == sdl2.SDL_CONTROLLER_BUTTON_RIGHTSTICK:
             if pressed and not self.moving:
-                if self.drawer_open:
+                if self.drawer_open and self._drawer_anim_target > 0.5:
                     if self.drawer_files and 0 <= self.drawer_idx < len(self.drawer_files):
                         chosen_file = self.drawer_files[self.drawer_idx]
                         self.loaded_name = chosen_file.name
                         if callable(self.on_load_file):
                             self.on_load_file(chosen_file)
-                    self.drawer_open = False
+                    self._drawer_anim_target = 0.0
                     self._stick_nav_dir = 0
                     self._update_selection()
                 elif self.selected_idx is not None:
@@ -326,7 +333,16 @@ class GhostWheelOverlay:
             return
 
         if self.drawer_open:
-            self._step_drawer_nav()
+            _anim_dt = max(1.0 / 240.0, min(0.05, float(getattr(imgui.get_io(), "delta_time", 1.0 / 60.0) or (1.0 / 60.0))))
+            _anim_step = _anim_dt / 0.16
+            if self._drawer_anim_t < self._drawer_anim_target:
+                self._drawer_anim_t = min(self._drawer_anim_target, self._drawer_anim_t + _anim_step)
+            elif self._drawer_anim_t > self._drawer_anim_target:
+                self._drawer_anim_t = max(self._drawer_anim_target, self._drawer_anim_t - _anim_step)
+                if self._drawer_anim_t <= 0.0:
+                    self.drawer_open = False
+            if self.drawer_open and self._drawer_anim_target > 0.5:
+                self._step_drawer_nav()
 
         labels = [
             (-90.0, "Stop Rec" if is_recording else "Record"),
@@ -367,11 +383,14 @@ class GhostWheelOverlay:
                 cy = max(min_cy, min(max_cy, cy + (self.ry / 32767.0) * speed * dt))
             self.pos_norm = [cx / disp_w, cy / disp_h]
 
-        if self.drawer_open:
+        _t = max(0.0, min(1.0, self._drawer_anim_t))
+        _ease = 1.0 - (1.0 - _t) ** 3
+
+        if self.drawer_open and _ease > 0.001:
             _sample_names = [f.stem for f in self.drawer_files] or ["(No saved ghosts)"]
             _max_item_w = max((imgui.calc_text_size(n).x for n in _sample_names), default=160.0)
             _list_w = max(210.0, min(360.0, _max_item_w + 38.0))
-            _needed_cx = 8.0 + _list_w + outer_r
+            _needed_cx = 8.0 + _list_w * _ease + outer_r
             if cx < _needed_cx:
                 cx = min(max_cx, _needed_cx)
 
@@ -447,7 +466,7 @@ class GhostWheelOverlay:
             col = acc_u32 if self.selected_idx == idx else txt_u32
             dl.add_text(imgui.ImVec2(lx - sz.x * 0.5, ly - sz.y * 0.5), col, text)
 
-        if self.drawer_open:
+        if self.drawer_open and _ease > 0.001:
             line_h = imgui.get_text_line_height_with_spacing() + 3.0
             header_h = line_h + 6.0
             wedge_half_h = outer_r * math.sin(math.radians(45.0))
@@ -460,20 +479,8 @@ class GhostWheelOverlay:
             max_item_w = max((imgui.calc_text_size(n).x for n in sample_names), default=160.0)
             list_w = max(210.0, min(360.0, max_item_w + 38.0))
 
-            # Always open on the Pick Ghost (left) side; nudge wheel right if needed to make room
             min_drawer_x0 = 8.0
-            needed_cx = min_drawer_x0 + list_w + outer_r
-            if cx < needed_cx:
-                cx = min(max_cx, needed_cx)
-                # Re-sync right-stick cursor dot to the shifted wheel center
-                dot_x = cx + nx * (inner_r - 6.0)
-                dot_y = cy + ny * (inner_r - 6.0)
-
-            dx0 = max(min_drawer_x0, cx - outer_r - list_w)
-            # Extend text area deeper into the opened left sector while staying clear of the hub & diagonal borders
-            text_x0 = dx0
-            text_x1 = cx - inner_r - 12.0
-
+            full_dx0 = max(min_drawer_x0, cx - outer_r - list_w)
             hub_top_x = cx + math.cos(math.radians(225.0)) * inner_r
             hub_top_y = cy + math.sin(math.radians(225.0)) * inner_r
             hub_bot_x = cx + math.cos(math.radians(135.0)) * inner_r
@@ -481,8 +488,16 @@ class GhostWheelOverlay:
             rim_top_x = cx + math.cos(math.radians(225.0)) * outer_r
             rim_bot_x = cx + math.cos(math.radians(135.0)) * outer_r
 
-            # Fill left rectangle + opened wedge funnel cleanly up to the center hub
-            dl.add_rect_filled(imgui.ImVec2(dx0, dy0), imgui.ImVec2(rim_top_x, dy1), bg_col, 0.0)
+            # Slide rigid drawer smoothly out from behind the wheel (no vertical bar sticking past 45-deg diagonals)
+            slide_shift = (1.0 - _ease) * (rim_top_x - full_dx0)
+            dx0 = full_dx0 + slide_shift
+            text_x0 = dx0
+            text_x1 = cx - inner_r - 12.0
+
+            dl.push_clip_rect(imgui.ImVec2(dx0 - 2.0, dy0 - 2.0), imgui.ImVec2(cx + 2.0, dy1 + 2.0), True)
+
+            if dx0 < rim_top_x:
+                dl.add_rect_filled(imgui.ImVec2(dx0, dy0), imgui.ImVec2(rim_top_x, dy1), bg_col, 0.0)
             funnel_pts = [
                 imgui.ImVec2(rim_top_x, dy0),
                 imgui.ImVec2(hub_top_x, hub_top_y),
@@ -567,6 +582,47 @@ class GhostWheelOverlay:
                         while len(lbl) > 4 and imgui.calc_text_size(lbl).x > max_tx:
                             lbl = lbl[:-4] + "..."
                         dl.add_text(imgui.ImVec2(text_x0 + 12.0, ry0 + 2.0), acc_u32 if is_cur else txt_u32, lbl)
+
+            dl.pop_clip_rect()
+
+            # Mask any sliding drawer pixels that extend above/below the 45-degree diagonal funnel walls
+            opaque_wheel_bg = imgui.get_color_u32((pop_v.x, pop_v.y, pop_v.z, 1.0))
+            for mask_start in (-135.0, 45.0):
+                m_pts = [imgui.ImVec2(cx, cy)]
+                for mi in range(17):
+                    mang = math.radians(mask_start + (90.0 * mi / 16.0))
+                    m_pts.append(imgui.ImVec2(cx + math.cos(mang) * outer_r, cy + math.sin(mang) * outer_r))
+                dl.add_convex_poly_filled(m_pts, opaque_wheel_bg)
+            # Re-draw diagonal dividers, outer rim, center hub, and Record/Stop All labels crisply on top
+            for deg in (45.0, 135.0, 225.0, 315.0):
+                rad = math.radians(deg)
+                dl.add_line(
+                    imgui.ImVec2(cx + math.cos(rad) * inner_r, cy + math.sin(rad) * inner_r),
+                    imgui.ImVec2(cx + math.cos(rad) * outer_r, cy + math.sin(rad) * outer_r),
+                    div_col,
+                    1.5,
+                )
+            rim_pts = [
+                imgui.ImVec2(
+                    cx + math.cos(math.radians(-135.0 + (270.0 * i / 48))) * outer_r,
+                    cy + math.sin(math.radians(-135.0 + (270.0 * i / 48))) * outer_r,
+                )
+                for i in range(49)
+            ]
+            dl.add_polyline(rim_pts, ring_col, 2.0, 0)
+            dl.add_circle_filled(imgui.ImVec2(cx, cy), inner_r, imgui.get_color_u32((win_v.x, win_v.y, win_v.z, 1.0)), 36)
+            dl.add_circle(imgui.ImVec2(cx, cy), inner_r, ring_col, 36, 1.5)
+            dl.add_circle_filled(imgui.ImVec2(dot_x, dot_y), 5.0, acc_u32)
+            # Re-draw closed cyan accent border on top of the masked funnel edges
+            dl.add_polyline(outline_pts, acc_u32, 1.8, 0)
+            for idx, (ang_deg, text) in enumerate(labels):
+                if idx in (0, 2):
+                    rad = math.radians(ang_deg)
+                    lx = cx + math.cos(rad) * label_r
+                    ly = cy + math.sin(rad) * label_r
+                    sz = imgui.calc_text_size(text)
+                    col = acc_u32 if self.selected_idx == idx else txt_u32
+                    dl.add_text(imgui.ImVec2(lx - sz.x * 0.5, ly - sz.y * 0.5), col, text)
 
         if self.moving:
             dl.add_circle(imgui.ImVec2(cx, cy), outer_r + 2.0, acc_u32, 64, 2.5)
