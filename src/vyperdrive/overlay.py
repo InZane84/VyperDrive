@@ -2103,7 +2103,7 @@ class VyperOverlay:
         guide_w = getattr(self, "guide_wheel", None)
         if guide_w is not None:
             imgui.set_current_context(self.ui.ctx)
-            guide_w.render(accent_rgba=self._theme_accent())
+            guide_w.render(accent_rgba=self._theme_accent(), ui=self.ui)
         bar_h = (imgui.get_frame_height() + 4.0) if self.visible else 0.0
         self.ui._update_central_viewport_rect(status_bar_h=bar_h)
         self.ui.render()

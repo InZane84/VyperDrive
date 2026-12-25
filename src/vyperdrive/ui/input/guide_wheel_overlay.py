@@ -215,7 +215,7 @@ class GuideWheelOverlay:
         # Root sphere: Core & ROMs on front meridian (lon=0), Save States on next meridian gore (lon=+45 deg)
         if self.mode == "theme":
             sh=self._cur_button_sheet()
-            return [(f"Theme: {self._cur_theme()}",0.0,-0.70,0.714),(f"Rounding: {self._cur_rounding()} px",0.0,-0.35,0.937),(f"Widget Borders: {chr(79)+chr(78) if self._cur_borders() else chr(79)+chr(70)+chr(70)}",0.0,0.0,1.0),(f"PSX Doom Fire: {chr(79)+chr(78) if self._cur_doom_fire() else chr(79)+chr(70)+chr(70)}",0.0,0.35,0.937),(f"Buttons: {Path(sh).stem if sh else chr(83)+chr(116)+chr(121)+chr(108)+chr(101)+chr(100)}",0.0,0.70,0.714)]
+            return [(f"Theme: {self._cur_theme()}",0.0,-0.62,0.785),(f"Rounding: {self._cur_rounding()} px",0.0,-0.31,0.951),(f"Widget Borders: {chr(79)+chr(78) if self._cur_borders() else chr(79)+chr(70)+chr(70)}",0.0,0.0,1.0),(f"PSX Doom Fire: {chr(79)+chr(78) if self._cur_doom_fire() else chr(79)+chr(70)+chr(70)}",0.0,0.31,0.951),(f"Buttons: {Path(sh).stem if sh else chr(83)+chr(116)+chr(121)+chr(108)+chr(101)+chr(100)}",0.0,0.62,0.785)]
         lon = math.radians(45.0)
         return [("Core",0.0,-0.42,0.907),("ROMs",0.0,0.42,0.907),("Save States",math.sin(lon),0.0,math.cos(lon)),("Theme",-math.sin(lon),0.0,math.cos(lon))]
 
@@ -507,7 +507,12 @@ class GuideWheelOverlay:
         ring_col: int,
         acc_rgba: tuple[float, float, float, float],
         brd_rgba: tuple[float, float, float, float],
+        nodes: list[tuple[str, float, float, float]] | None = None,
+        selected_idx: int = 0,
+        drawer_active: bool = False,
     ) -> None:
+        self._carved_labels: list[tuple[float,float,float,float,float,float,float,str,bool]] = []
+        self._pop_band = None
         carved = self.mode in ("states", "core", "theme")
         sphere_fill = imgui.get_color_u32((brd_rgba[0] * 0.06, brd_rgba[1] * 0.05, brd_rgba[2] * 0.04, 1.0))
         dl.add_circle_filled(imgui.ImVec2(cx, cy), radius, sphere_fill, 72)
@@ -525,8 +530,9 @@ class GuideWheelOverlay:
         eq_col = imgui.get_color_u32((acc_rgba[0], acc_rgba[1], acc_rgba[2], 0.48))
 
         gore_center_deg = 45.0 if (self.mode == "root" and self.selected_idx == 2) else (-45.0 if (self.mode == "root" and self.selected_idx == 3) else 0.0)
-        g_left = math.radians(gore_center_deg - 18.0)
-        g_right = math.radians(gore_center_deg + 18.0)
+        half_deg = 24.0 if carved else 18.0
+        g_left = math.radians(gore_center_deg - half_deg)
+        g_right = math.radians(gore_center_deg + half_deg)
 
         def _in_carved_opening(ux: float, uy: float, uz: float) -> bool:
             if not carved or uz <= 0.0:
@@ -696,6 +702,8 @@ class GuideWheelOverlay:
                 )
                 if poly:
                     dl.add_concave_poly_filled(poly, fill_col)
+                if nodes:
+                    self._draw_carved_bands(dl,cx,cy,radius,e_l,e_r,pole,n_l,n_r,l_facing,r_facing,acc_rgba,nodes,selected_idx,drawer_active)
                 _draw_depth_edge(self_samples)
                 dl.add_polyline([pt for pt, _ in occ_samples], gore_edge, 2.2, 0)
 
@@ -717,6 +725,8 @@ class GuideWheelOverlay:
                     dl.add_convex_poly_filled(poly_l, wall_l_solid)
                 if poly_r:
                     dl.add_convex_poly_filled(poly_r, wall_r_solid)
+                if nodes:
+                    self._draw_carved_bands(dl,cx,cy,radius,e_l,e_r,pole,n_l,n_r,l_facing,r_facing,acc_rgba,nodes,selected_idx,drawer_active)
                 _draw_depth_edge(left_samples)
                 _draw_depth_edge(right_samples)
                 dl.add_polyline(axis_pts, axis_edge, 1.3, 0)
@@ -727,7 +737,278 @@ class GuideWheelOverlay:
 
         dl.add_circle(imgui.ImVec2(cx, cy), radius, ring_col, 72, 2.0)
 
-    def render(self, *, accent_rgba: tuple[float, float, float, float] = (0.35, 0.85, 1.0, 1.0)) -> None:
+    def _draw_carved_bands(self,dl,cx,cy,radius,e_l,e_r,pole,n_l,n_r,l_facing,r_facing,acc_rgba,nodes,selected_idx,drawer_active) -> None:
+        dlat = 0.16 if self.mode == "core" else (0.14 if self.mode == "states" else 0.12)
+        dim_l = imgui.get_color_u32((0.0,0.0,0.0,0.34))
+        dim_r = imgui.get_color_u32((0.0,0.0,0.0,0.18))
+        e_dim = imgui.get_color_u32((acc_rgba[0],acc_rgba[1],acc_rgba[2],0.32))
+        self._carved_ctx = (cx,cy,radius,e_l,e_r,pole,n_l,n_r,l_facing,r_facing,dlat,24.0)
+        self._pop_band = None
+        def _wp(ev,t,lat):
+            ca,sa=math.cos(lat),math.sin(lat)
+            return (t*ca*ev[0]+sa*pole[0],t*ca*ev[1]+sa*pole[1],t*ca*ev[2]+sa*pole[2])
+        def _iv(pt):
+            return imgui.ImVec2(cx+pt[0]*radius,cy+pt[1]*radius)
+        def _mint(es,no,lat):
+            def _v(t):
+                px,py,_=_wp(es,t,lat)
+                fz=math.sqrt(max(0.0,1.0-px*px-py*py))
+                return (no[0]*px+no[1]*py+no[2]*fz)>=-1e-6
+            if not _v(1.0): return None
+            if _v(0.0): return 0.0
+            lo,hi=0.0,1.0
+            for _ in range(10):
+                mm=0.5*(lo+hi)
+                if _v(mm): hi=mm
+                else: lo=mm
+            return hi
+        n_front=_rot_yx(0.0,0.0,1.0,self.yaw,self.pitch)
+        for idx,(label,_ux,uy,uz) in enumerate(nodes):
+            if drawer_active and ((self.drawer_kind=="cores" and idx==0) or (self.drawer_kind=="themes" and idx==0) or (self.drawer_kind=="buttons" and idx==4)):
+                continue
+            lc=math.asin(max(-0.95,min(0.95,uy)))
+            l0,l1=lc-dlat,lc+dlat
+            is_sel=(not drawer_active) and (idx==selected_idx)
+            rz_c=_rot_yx(0.0,uy,uz,self.yaw,self.pitch)[2]
+            if is_sel:
+                if n_front[2]>0.02:
+                    self._pop_band=(lc,l0,l1,rz_c,label,n_front[2])
+                continue
+            if l_facing and r_facing:
+                rl0,rl1=_iv(_wp(e_l,1.0,l0)),_iv(_wp(e_l,1.0,l1))
+                rr0,rr1=_iv(_wp(e_r,1.0,l0)),_iv(_wp(e_r,1.0,l1))
+                ax0,ax1=_iv(_wp(e_l,0.0,l0)),_iv(_wp(e_l,0.0,l1))
+                dl.add_convex_poly_filled([rl0,ax0,ax1,rl1],dim_l)
+                dl.add_convex_poly_filled([ax0,rr0,rr1,ax1],dim_r)
+                dl.add_polyline([rl0,ax0,rr0],e_dim,1.0,0)
+                dl.add_polyline([rl1,ax1,rr1],e_dim,1.0,0)
+                self._carved_labels.append((lc,l0,l1,rz_c,label,False,0.0))
+            else:
+                es,no,fl=(e_l,n_r,dim_l) if l_facing else (e_r,n_l,dim_r)
+                rows=[]
+                for si in range(5):
+                    la=l0+(l1-l0)*si/4.0
+                    tm=_mint(es,no,la)
+                    if tm is not None:
+                        rows.append((_iv(_wp(es,1.0,la)),_iv(_wp(es,tm,la))))
+                if len(rows)>=2:
+                    poly=_clean_poly_cw([o for o,_ in rows]+[i for _,i in reversed(rows)])
+                    if poly:
+                        dl.add_concave_poly_filled(poly,fl)
+                    dl.add_line(rows[0][0],rows[0][1],e_dim,1.0)
+                    dl.add_line(rows[-1][0],rows[-1][1],e_dim,1.0)
+                tmc=_mint(es,no,lc)
+                if tmc is not None and len(rows)>=2:
+                    self._carved_labels.append((lc,l0,l1,rz_c,label,False,tmc))
+
+    def _draw_popped_band(self,dl,acc_rgba) -> None:
+        pb=getattr(self,"_pop_band",None)
+        ctx=getattr(self,"_carved_ctx",None)
+        if not pb or not ctx:
+            return
+        cx,cy,radius,e_l,e_r,pole,n_l,n_r,l_facing,r_facing,dlat,half_deg=ctx
+        lc,l0,l1,rz_c,label,nfz=pb
+        def _wp3(ev,t,lat):
+            ca,sa=math.cos(lat),math.sin(lat)
+            return (t*ca*ev[0]+sa*pole[0],t*ca*ev[1]+sa*pole[1],t*ca*ev[2]+sa*pole[2])
+        def _pt(ev,t,lat):
+            px,py,_=_wp3(ev,t,lat)
+            return imgui.ImVec2(cx+px*radius,cy+py*radius)
+        def _mint(es,no,lat):
+            def _v(t):
+                px,py,_=_wp3(es,t,lat)
+                fz=math.sqrt(max(0.0,1.0-px*px-py*py))
+                return (no[0]*px+no[1]*py+no[2]*fz)>=-1e-6
+            if not _v(1.0): return None
+            if _v(0.0): return 0.0
+            lo,hi=0.0,1.0
+            for _ in range(12):
+                mm=0.5*(lo+hi)
+                if _v(mm): hi=mm
+                else: lo=mm
+            return hi
+        def _occ_arc(e_occ,p_in,cap_lat,n_seg=12):
+            fz=math.sqrt(max(0.0,1.0-p_in[0]*p_in[0]-p_in[1]*p_in[1]))
+            dot_p=max(-1.0,min(1.0,p_in[0]*pole[0]+p_in[1]*pole[1]+fz*pole[2]))
+            la_in=math.asin(dot_p)
+            return [_pt(e_occ,1.0,la_in+(cap_lat-la_in)*i/n_seg) for i in range(n_seg+1)]
+        front_col=imgui.get_color_u32((0.08+acc_rgba[0]*0.30,0.08+acc_rgba[1]*0.30,0.08+acc_rgba[2]*0.30,1.0))
+        cap_col=imgui.get_color_u32((0.06+acc_rgba[0]*0.22,0.06+acc_rgba[1]*0.22,0.06+acc_rgba[2]*0.22,1.0))
+        e_sel=imgui.get_color_u32((acc_rgba[0],acc_rgba[1],acc_rgba[2],1.0))
+        e_cap=imgui.get_color_u32((acc_rgba[0],acc_rgba[1],acc_rgba[2],0.68))
+        e_lip=imgui.get_color_u32((acc_rgba[0],acc_rgba[1],acc_rgba[2],0.92))
+        if abs(pole[2])>1e-4:
+            cap_lat=l0 if pole[2]<0.0 else l1
+            pl,pr=_pt(e_l,1.0,cap_lat),_pt(e_r,1.0,cap_lat)
+            if l_facing and r_facing:
+                pin=_pt(e_l,0.0,cap_lat)
+                cp=_clean_poly_cw([pl,pr,pin])
+                if cp: dl.add_convex_poly_filled(cp,cap_col)
+                dl.add_line(pl,pin,e_cap,1.2)
+                dl.add_line(pin,pr,e_cap,1.2)
+            elif l_facing:
+                tm=_mint(e_l,n_r,cap_lat)
+                if tm is not None:
+                    p3=_wp3(e_l,tm,cap_lat)
+                    pin=_pt(e_l,tm,cap_lat)
+                    arc=_occ_arc(e_r,p3,cap_lat)
+                    cp=_clean_poly_cw([pl]+list(reversed(arc)))
+                    if cp: dl.add_concave_poly_filled(cp,cap_col)
+                    dl.add_line(pl,pin,e_cap,1.2)
+                    for i in range(len(arc)-1):
+                        dl.add_line(arc[i],arc[i+1],e_lip,2.2)
+            elif r_facing:
+                tm=_mint(e_r,n_l,cap_lat)
+                if tm is not None:
+                    p3=_wp3(e_r,tm,cap_lat)
+                    pin=_pt(e_r,tm,cap_lat)
+                    arc=_occ_arc(e_l,p3,cap_lat)
+                    cp=_clean_poly_cw(arc+[pr])
+                    if cp: dl.add_concave_poly_filled(cp,cap_col)
+                    dl.add_line(pin,pr,e_cap,1.2)
+                    for i in range(len(arc)-1):
+                        dl.add_line(arc[i],arc[i+1],e_lip,2.2)
+        steps=6
+        l_edge=[_pt(e_l,1.0,l0+(l1-l0)*i/steps) for i in range(steps+1)]
+        r_edge=[_pt(e_r,1.0,l0+(l1-l0)*i/steps) for i in range(steps+1)]
+        fq=_clean_poly_cw(l_edge+list(reversed(r_edge)))
+        if fq:
+            dl.add_convex_poly_filled(fq,front_col)
+        dl.add_line(l_edge[0],r_edge[0],e_sel,2.0)
+        dl.add_line(l_edge[-1],r_edge[-1],e_sel,2.0)
+        for i in range(steps):
+            dl.add_line(l_edge[i],l_edge[i+1],e_sel,2.0)
+            dl.add_line(r_edge[i],r_edge[i+1],e_sel,2.0)
+
+    def _draw_carved_text(self,dl,acc_rgba,txt_v,*,selected_only:bool=False) -> None:
+        ctx=getattr(self,"_carved_ctx",None)
+        if not ctx:
+            return
+        cx,cy,radius,e_l,e_r,pole,n_l,n_r,l_facing,r_facing,dlat,half_deg=ctx
+        font=imgui.get_font()
+        base_fs=max(1.0,float(imgui.get_font_size()))
+        baked=font.get_font_baked(base_fs) if hasattr(font,"get_font_baked") else None
+        g_src=float(getattr(baked,"size",None) or getattr(font,"font_size",base_fs) or base_fs)
+        find_g=baked.find_glyph if (baked is not None and hasattr(baked,"find_glyph")) else (font.find_glyph if hasattr(font,"find_glyph") else None)
+        use_quad=bool(find_g and hasattr(dl,"prim_reserve") and hasattr(dl,"prim_quad_uv"))
+        sin_h=math.sin(math.radians(half_deg))
+        def _pt(ev,t,lat):
+            ca,sa=math.cos(lat),math.sin(lat)
+            return imgui.ImVec2(cx+(t*ca*ev[0]+sa*pole[0])*radius,cy+(t*ca*ev[1]+sa*pole[1])*radius)
+        if selected_only:
+            pb=getattr(self,"_pop_band",None)
+            if not pb: return
+            lc,l0,l1,rz_c,label,nfz=pb
+            pl0,pl1=_pt(e_l,1.0,l0),_pt(e_l,1.0,l1)
+            pr0,pr1=_pt(e_r,1.0,l0),_pt(e_r,1.0,l1)
+            proj_h=min(math.hypot(pl1.x-pl0.x,pl1.y-pl0.y),math.hypot(pr1.x-pr0.x,pr1.y-pr0.y))
+            hfade=max(0.0,min(1.0,(proj_h-6.0)/10.0))
+            fade=max(0.0,min(1.0,(nfz-0.02)/0.22))*hfade
+            if fade<=0.02: return
+            cr,cg,cb=min(1.0,acc_rgba[0]*0.25+txt_v.x*0.82),min(1.0,acc_rgba[1]*0.25+txt_v.y*0.82),min(1.0,acc_rgba[2]*0.25+txt_v.z*0.82)
+            col=imgui.get_color_u32((cr,cg,cb,fade))
+            full_w=max(1.0,2.0*sin_h*math.cos(lc)*radius)
+            band_h=max(1.0,(l1-l0)*radius)
+            def _fpt(u,v):
+                lat=l0+(l1-l0)*v
+                pl=_pt(e_l,1.0,lat); pr=_pt(e_r,1.0,lat)
+                return imgui.ImVec2(pl.x+(pr.x-pl.x)*u,pl.y+(pr.y-pl.y)*u)
+            if not use_quad:
+                cp=_fpt(0.5,0.5); bsz=imgui.calc_text_size(label)
+                dl.add_text(imgui.ImVec2(cp.x-bsz.x*0.5,cp.y-bsz.y*0.5),col,label)
+                return
+            glyphs=[]; total_adv=0.0
+            for ch in label:
+                g=find_g(ord(ch))
+                if g is None: continue
+                glyphs.append(g); total_adv+=float(g.advance_x)
+            if not glyphs or total_adv<=0.0: return
+            g_sc=min((base_fs*1.12)/max(1.0,g_src),(full_w*0.90)/total_adv,(band_h*0.76)/max(1.0,g_src))
+            if g_sc*g_src<6.0: return
+            pen=-0.5*total_adv*g_sc
+            for g in glyphs:
+                adv=float(g.advance_x)*g_sc
+                vis=bool(getattr(g,"visible",True))
+                gx0,gx1,gy0,gy1=float(g.x0),float(g.x1),float(g.y0),float(g.y1)
+                if vis and gx1>gx0+0.01 and gy1>gy0+0.01:
+                    u0=0.5+(pen+gx0*g_sc)/full_w; u1=0.5+(pen+gx1*g_sc)/full_w
+                    if u1>0.02 and u0<0.98:
+                        gu0,gu1,gv0,gv1=float(g.u0),float(g.u1),float(g.v0),float(g.v1)
+                        if u0<0.02:
+                            fr=(0.02-u0)/max(1e-6,u1-u0); gu0=gu0+(gu1-gu0)*fr; u0=0.02
+                        if u1>0.98:
+                            fr=(0.98-u0)/max(1e-6,u1-u0); gu1=gu0+(gu1-gu0)*fr; u1=0.98
+                        v0=max(0.05,min(0.95,0.5+((gy0-0.5*g_src)*g_sc)/band_h))
+                        v1=max(0.05,min(0.95,0.5+((gy1-0.5*g_src)*g_sc)/band_h))
+                        dl.prim_reserve(6,4)
+                        dl.prim_quad_uv(_fpt(u0,v0),_fpt(u1,v0),_fpt(u1,v1),_fpt(u0,v1),imgui.ImVec2(gu0,gv0),imgui.ImVec2(gu1,gv0),imgui.ImVec2(gu1,gv1),imgui.ImVec2(gu0,gv1),col)
+                pen+=adv
+            return
+        if not self._carved_labels:
+            return
+        for lc,l0,l1,rz_c,label,_is_sel,tmc in self._carved_labels:
+            if rz_c<-0.05: continue
+            wall_w=max(1.0,sin_h*math.cos(lc)*radius)
+            band_h=max(1.0,(l1-l0)*radius)
+            depth_t=(rz_c+1.0)*0.5
+            alpha=(0.38+0.54*(depth_t**1.2))*0.86
+            col_l=imgui.get_color_u32((txt_v.x*0.84,txt_v.y*0.84,txt_v.z*0.84,alpha))
+            col_r=imgui.get_color_u32((txt_v.x,txt_v.y,txt_v.z,alpha))
+            if not use_quad:
+                ap=_pt(e_l,0.0,lc); bsz=imgui.calc_text_size(label)
+                dl.add_text(imgui.ImVec2(ap.x-bsz.x*0.5,ap.y-bsz.y*0.5),col_r,label)
+                continue
+            glyphs=[]; total_adv=0.0
+            for ch in label:
+                g=find_g(ord(ch))
+                if g is None: continue
+                glyphs.append(g); total_adv+=float(g.advance_x)
+            if not glyphs or total_adv<=0.0: continue
+            g_sc=min(base_fs/max(1.0,g_src),(2.0*wall_w*0.88)/total_adv,(band_h*0.68)/max(1.0,g_src))
+            if g_sc*g_src<6.5: continue
+            pen=-0.5*total_adv*g_sc
+            def _emit(ev,s0,s1,v0,v1,u0,u1,gv0,gv1,col,is_left):
+                if s1<=s0: return
+                if is_left:
+                    t0,t1=-s1/wall_w,-s0/wall_w
+                    if t1<=tmc or t0>=1.0: return
+                    if t0<tmc:
+                        fr=(tmc-t0)/max(1e-6,t1-t0); u1=u1+(u0-u1)*fr; t0=tmc
+                    if t1>1.0:
+                        fr=(1.0-t0)/max(1e-6,t1-t0); u0=u1+(u0-u1)*fr; t1=1.0
+                    la0,la1=l0+(l1-l0)*v0,l0+(l1-l0)*v1
+                    p0,p1,p2,p3=_pt(ev,t1,la0),_pt(ev,t0,la0),_pt(ev,t0,la1),_pt(ev,t1,la1)
+                else:
+                    t0,t1=s0/wall_w,s1/wall_w
+                    if t1<=tmc or t0>=1.0: return
+                    if t0<tmc:
+                        fr=(tmc-t0)/max(1e-6,t1-t0); u0=u0+(u1-u0)*fr; t0=tmc
+                    if t1>1.0:
+                        fr=(1.0-t0)/max(1e-6,t1-t0); u1=u0+(u1-u0)*fr; t1=1.0
+                    la0,la1=l0+(l1-l0)*v0,l0+(l1-l0)*v1
+                    p0,p1,p2,p3=_pt(ev,t0,la0),_pt(ev,t1,la0),_pt(ev,t1,la1),_pt(ev,t0,la1)
+                dl.prim_reserve(6,4)
+                dl.prim_quad_uv(p0,p1,p2,p3,imgui.ImVec2(u0,gv0),imgui.ImVec2(u1,gv0),imgui.ImVec2(u1,gv1),imgui.ImVec2(u0,gv1),col)
+            for g in glyphs:
+                adv=float(g.advance_x)*g_sc
+                vis=bool(getattr(g,"visible",True))
+                gx0,gx1,gy0,gy1=float(g.x0),float(g.x1),float(g.y0),float(g.y1)
+                if vis and gx1>gx0+0.01 and gy1>gy0+0.01:
+                    s0,s1=pen+gx0*g_sc,pen+gx1*g_sc
+                    v0=max(0.04,min(0.96,0.5+((gy0-0.5*g_src)*g_sc)/band_h))
+                    v1=max(0.04,min(0.96,0.5+((gy1-0.5*g_src)*g_sc)/band_h))
+                    u0,u1,gv0,gv1=float(g.u0),float(g.u1),float(g.v0),float(g.v1)
+                    if s0<0.0 and s1>0.0:
+                        fm=(-s0)/max(1e-6,s1-s0); um=u0+(u1-u0)*fm
+                        if l_facing: _emit(e_l,s0,0.0,v0,v1,u0,um,gv0,gv1,col_l,True)
+                        if r_facing: _emit(e_r,0.0,s1,v0,v1,um,u1,gv0,gv1,col_r,False)
+                    elif s1<=0.0:
+                        if l_facing: _emit(e_l,s0,s1,v0,v1,u0,u1,gv0,gv1,col_l,True)
+                    else:
+                        if r_facing: _emit(e_r,s0,s1,v0,v1,u0,u1,gv0,gv1,col_r,False)
+                pen+=adv
+
+    def render(self, *, accent_rgba: tuple[float, float, float, float] = (0.35, 0.85, 1.0, 1.0), ui=None) -> None:
         if not self.active:
             return
 
@@ -757,14 +1038,15 @@ class GuideWheelOverlay:
             self._vel_pitch = -ny * 2.4
             self.yaw += self._vel_yaw * dt
             self.pitch = max(-1.25, min(1.25, self.pitch + self._vel_pitch * dt))
-            best_i = self.selected_idx
-            best_z = -2.0
-            for idx, (_, ux, uy, uz) in enumerate(nodes):
-                _, _, rz = _rot_yx(ux, uy, uz, self.yaw, self.pitch)
-                if rz > best_z:
-                    best_z = rz
-                    best_i = idx
-            self.selected_idx = best_i
+            if self.mode == "root":
+                best_i = self.selected_idx
+                best_z = -2.0
+                for idx, (_, ux, uy, uz) in enumerate(nodes):
+                    _, _, rz = _rot_yx(ux, uy, uz, self.yaw, self.pitch)
+                    if rz > best_z:
+                        best_z = rz
+                        best_i = idx
+                self.selected_idx = best_i
         elif self._snapping:
             tyaw, tpitch = self._snap_angles_for_node(self.selected_idx)
             dyaw = (tyaw - self.yaw + math.pi) % (2.0 * math.pi) - math.pi
@@ -810,16 +1092,43 @@ class GuideWheelOverlay:
         txt_u32 = imgui.get_color_u32((txt_v.x, txt_v.y, txt_v.z, 1.0))
         sub_u32 = imgui.get_color_u32((dis_v.x, dis_v.y, dis_v.z, 0.92))
 
-        self._draw_3d_sphere(
-            dl,
-            cx,
-            cy,
-            outer_r,
-            bg_col=bg_col,
-            ring_col=ring_col,
-            acc_rgba=accent_rgba,
-            brd_rgba=(brd_v.x, brd_v.y, brd_v.z, brd_v.w),
-        )
+        _gl_ok = False
+        if self.mode in ("states", "core", "theme"):
+            if getattr(self, "_sphere_gl", None) is None:
+                from .sphere_gl import SphereGLRenderer
+                self._sphere_gl = SphereGLRenderer()
+            _tid, _dh = self._sphere_gl.render_carved(
+                outer_r=outer_r, yaw=self.yaw, pitch=self.pitch, mode=self.mode,
+                nodes=nodes, selected_idx=self.selected_idx,
+                drawer_active=drawer_active, drawer_kind=self.drawer_kind,
+                acc_rgba=accent_rgba,
+                brd_rgba=(brd_v.x, brd_v.y, brd_v.z, brd_v.w),
+                txt_rgba=(txt_v.x, txt_v.y, txt_v.z, 1.0),
+                ui_obj=ui,
+            )
+            if _tid:
+                dl.add_image(
+                    imgui.ImTextureRef(int(_tid)),
+                    imgui.ImVec2(cx - _dh, cy - _dh),
+                    imgui.ImVec2(cx + _dh, cy + _dh),
+                    imgui.ImVec2(0.0, 1.0),
+                    imgui.ImVec2(1.0, 0.0),
+                )
+                _gl_ok = True
+        if not _gl_ok:
+            self._draw_3d_sphere(
+                dl,
+                cx,
+                cy,
+                outer_r,
+                bg_col=bg_col,
+                ring_col=ring_col,
+                acc_rgba=accent_rgba,
+                brd_rgba=(brd_v.x, brd_v.y, brd_v.z, brd_v.w),
+                nodes=nodes,
+                selected_idx=self.selected_idx,
+                drawer_active=drawer_active,
+            )
 
         projected: list[tuple[float, int, str, float, float]] = []
         for idx, (label, ux, uy, uz) in enumerate(nodes):
@@ -830,7 +1139,12 @@ class GuideWheelOverlay:
 
         gore_c = math.radians(45.0 if (self.mode == "root" and self.selected_idx == 2) else (-45.0 if (self.mode == "root" and self.selected_idx == 3) else 0.0))
         wedge_open_z = _rot_yx(math.sin(gore_c), 0.0, math.cos(gore_c), self.yaw, self.pitch)[2]
-        for rz3, idx, label, sx, sy in projected:
+        if not _gl_ok and self.mode in ("states", "core", "theme"):
+            self._draw_carved_text(dl, accent_rgba, txt_v, selected_only=False)
+            self._draw_popped_band(dl, accent_rgba)
+            self._draw_carved_text(dl, accent_rgba, txt_v, selected_only=True)
+            dl.add_circle(imgui.ImVec2(cx, cy), outer_r, ring_col, 72, 2.0)
+        for rz3, idx, label, sx, sy in (() if self.mode in ("states", "core", "theme") else projected):
             if self.mode in ("states", "core", "theme") and wedge_open_z <= 0.18:
                 continue
             if rz3 < -0.05:
