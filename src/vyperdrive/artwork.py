@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 
 from __future__ import annotations
+from vyperdrive.paths import config_dir as _vd_cfg_dir, data_dir as _vd_data_dir
 
 import re
 from pathlib import Path
@@ -92,7 +93,7 @@ class ArtworkManager:
 
     def __init__(self, cache_dir: Path | None = None) -> None:
         self.cache_dir = cache_dir or (
-            Path.home() / ".local" / "share" / "vyperdrive" / "thumbnails"
+            _vd_data_dir() / "thumbnails"
         )
         # (sys_name, category) -> {normalized_base_title: Path}
         self._local_index: dict[tuple[str, str], dict[str, Path]] = {}

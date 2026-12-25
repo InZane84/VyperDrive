@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MIT
 from __future__ import annotations
+from vyperdrive.paths import config_dir as _vd_cfg_dir, data_dir as _vd_data_dir
 
 import json
 import math
@@ -59,7 +60,7 @@ class GhostWheelOverlay:
         self._marquee_ts: float = 0.0
         self._drawer_anim_t: float = 0.0
         self._drawer_anim_target: float = 0.0
-        self._cfg_path: Path = Path.home() / ".config" / "vyperdrive" / "ghost_wheel.json"
+        self._cfg_path: Path = _vd_cfg_dir() / "ghost_wheel.json"
         self.pos_norm: list[float] | None = self._load_pos()
 
     def _load_pos(self) -> list[float] | None:

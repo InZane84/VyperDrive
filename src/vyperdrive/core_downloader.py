@@ -1,3 +1,4 @@
+from vyperdrive.paths import config_dir as _vd_cfg_dir, data_dir as _vd_data_dir
 # SPDX-License-Identifier: MIT
 
 import io
@@ -14,7 +15,7 @@ from imgui_bundle import hello_imgui, imgui
 IS_WIN = sys.platform == "win32"
 CORE_EXT = ".dll" if IS_WIN else ".so"
 BUILDBOT_URL = "https://buildbot.libretro.com/nightly/windows/x86_64/latest/" if IS_WIN else "https://buildbot.libretro.com/nightly/linux/x86_64/latest/"
-CONFIG_PATH = Path.home() / ".config" / "vyperdrive" / "core_downloader.json"
+CONFIG_PATH = _vd_cfg_dir() / "core_downloader.json"
 
 
 def _fetch_bytes(url: str, timeout: int = 30) -> bytes:
@@ -42,7 +43,7 @@ def _fetch_bytes(url: str, timeout: int = 30) -> bytes:
 class CoreDownloaderPanel:
     def __init__(self, default_core_dir: str | Path | None = None) -> None:
         self.core_dir: str = str(
-            default_core_dir or (Path.home() / ".local" / "share" / "vyperdrive" / "cores")
+            default_core_dir or (_vd_data_dir() / "cores")
         )
         self._load_config()
 

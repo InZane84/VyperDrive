@@ -2,6 +2,7 @@
 # Copyright (c) 2026 InZane84
 
 from __future__ import annotations
+from vyperdrive.paths import config_dir as _vd_cfg_dir, data_dir as _vd_data_dir
 
 import sys
 from collections import deque
@@ -111,7 +112,7 @@ class VyperNativeCore:
     is_native_vyper = True
 
     def __init__(self, core_path: str, system_dir: str | Path | None = None, save_dir: str | Path | None = None):
-        base = Path.home() / ".local" / "share" / "vyperdrive"
+        base = _vd_data_dir()
         self.core_path = str(Path(core_path).resolve())
         self.system_dir = str((Path(system_dir) if system_dir else base / "system").expanduser().resolve())
         self.save_dir = str((Path(save_dir) if save_dir else base / "saves").expanduser().resolve())
@@ -707,7 +708,7 @@ def _attach_native_input_methods() -> None:
     def _native_profile_path(self, port: int = 0) -> Path:
         slug = "".join(c.lower() if c.isalnum() else "_" for c in self.core_name).strip("_") or "native"
         suffix = "" if port == 0 else f"_p{port + 1}"
-        return Path.home() / ".config" / "vyperdrive" / f"native_controls_{slug}{suffix}.json"
+        return _vd_cfg_dir() / f"native_controls_{slug}{suffix}.json"
 
     def get_native_profile(self, port: int = 0) -> NativeControlProfile:
         if not hasattr(self, "_native_profiles"):

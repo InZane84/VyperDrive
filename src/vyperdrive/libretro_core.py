@@ -1,3 +1,4 @@
+from vyperdrive.paths import config_dir as _vd_cfg_dir, data_dir as _vd_data_dir
 # SPDX-License-Identifier: MIT
 
 import ctypes
@@ -439,7 +440,7 @@ class LibretroCore:
         # self._options_dirty = bool(self.core_options)
         # self._var_val_bufs: dict[str, bytes] = {}
 
-        base_data_dir = Path.home() / ".local" / "share" / "vyperdrive"
+        base_data_dir = _vd_data_dir()
         env_sys = os.environ.get("VYPERDRIVE_SYSTEM_DIR")
         resolved_sys = Path(env_sys) if env_sys else (Path(system_dir) if system_dir is not None else (base_data_dir / "system"))
         resolved_save = Path(save_dir) if save_dir is not None else (base_data_dir / "saves")

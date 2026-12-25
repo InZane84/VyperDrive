@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 
 from __future__ import annotations
+from vyperdrive.paths import config_dir as _vd_cfg_dir, data_dir as _vd_data_dir
 from .vxor_replay import VxorReplaySession
 
 import os
@@ -141,7 +142,7 @@ def format_key_sym(sym: int | None) -> str:
 class VideoSettings:
     """Live video presentation settings toggled via the Video menu."""
 
-    CONFIG_PATH = Path.home() / ".config" / "vyperdrive" / "video.json"
+    CONFIG_PATH = _vd_cfg_dir() / "video.json"
 
     scanlines: bool = False
     scanline_alpha: int = 96
@@ -152,8 +153,8 @@ class VideoSettings:
 
     shader_dir: Path = field(
         default_factory=lambda: (
-            Path.home() / ".local" / "share" / "vyperdrive" / "shaders"
-            if (Path.home() / ".local" / "share" / "vyperdrive" / "shaders").is_dir()
+            _vd_data_dir() / "shaders"
+            if (_vd_data_dir() / "shaders").is_dir()
             else Path.home()
         )
     )
@@ -370,7 +371,7 @@ THEME_PRESETS: dict[str, dict[str, tuple[float, float, float, float]]] = {
 class ThemeSettings:
     """Persistent ImGui theme & custom button sprite settings."""
 
-    CONFIG_PATH = Path.home() / ".config" / "vyperdrive" / "theme.json"
+    CONFIG_PATH = _vd_cfg_dir() / "theme.json"
 
     preset: str = "Vyper Cyber"
     rounding: float = 4.0
@@ -419,7 +420,7 @@ class ThemeSettings:
 class NetworkSettings:
     """Persistent Xbox System Link (UDP / Bridged) and system directory settings."""
 
-    CONFIG_PATH = Path.home() / ".config" / "vyperdrive" / "network.json"
+    CONFIG_PATH = _vd_cfg_dir() / "network.json"
 
     udp_local: str = "0.0.0.0:9999"
     udp_remote: str = "127.0.0.1:1337"
@@ -456,7 +457,7 @@ class NetworkSettings:
 class CoreSettings:
     """Live Genesis Plus GX libretro core options persisted to disk."""
 
-    CONFIG_PATH = Path.home() / ".config" / "vyperdrive" / "core_options.json"
+    CONFIG_PATH = _vd_cfg_dir() / "core_options.json"
 
     no_sprite_limit: bool = True
     overclock: str = "100%"
@@ -583,7 +584,7 @@ class ControlBindings:
 
 
 class UIFontManager:
-    CONFIG_PATH = os.path.expanduser("~/.config/vyperdrive/ui_font.json")
+    CONFIG_PATH = str(_vd_cfg_dir() / "ui_font.json")
     SKIP_KEYWORDS = (
         "emoji", "symbol", "nerd", "awesome", "dingbat", "webding",
         "wingding", "math", "braille", "lastresort", "unifont", "cjk",
@@ -1105,7 +1106,7 @@ class SDL2ImGuiRenderer:
 class VyperOverlay:
     """Esc-toggled in-game overlay for Pause/Reset, ROM loading, and Controller Remapping."""
 
-    CONFIG_PATH = Path.home() / ".config" / "vyperdrive" / "controls.json"
+    CONFIG_PATH = _vd_cfg_dir() / "controls.json"
 
     def __init__(
         self,
@@ -1139,7 +1140,7 @@ class VyperOverlay:
         self.on_toggle_fullscreen = on_toggle_fullscreen
         self.rom_dir = rom_dir
 
-        vd_cores = Path.home() / ".local" / "share" / "vyperdrive" / "cores"
+        vd_cores = _vd_data_dir() / "cores"
         vd_cores.mkdir(parents=True, exist_ok=True)
         self.core_dir = core_dir if (core_dir is not None and core_dir.is_dir()) else vd_cores
         self.on_load_core = on_load_core
@@ -1366,10 +1367,10 @@ class VyperOverlay:
     def _bindings_path_for(self, core_name: str, port: int = 0) -> Path:
         slug = "".join(c.lower() if c.isalnum() else "_" for c in core_name).strip("_") or "default"
         suffix = "" if port == 0 else f"_p{port + 1}"
-        return Path.home() / ".config" / "vyperdrive" / f"controls_{slug}{suffix}.json"
+        return _vd_cfg_dir() / f"controls_{slug}{suffix}.json"
 
     def _bios_config_path(self) -> Path:
-        return Path.home() / ".config" / "vyperdrive" / "bios_selection.json"
+        return _vd_cfg_dir() / "bios_selection.json"
 
     def _load_bios_selections(self) -> None:
         p = self._bios_config_path()
@@ -1385,7 +1386,7 @@ class VyperOverlay:
         p.write_text(json.dumps(self.selected_bios_by_core, indent=2))
 
     def get_bios_dir_for_active_core(self) -> Path:
-        sys_root = Path.home() / ".local" / "share" / "vyperdrive" / "system"
+        sys_root = _vd_data_dir() / "system"
         low = (self.core_name or "").lower()
         if any(k in low for k in ("pcsx2", "pcee", "lrps2")):
             d = sys_root / "pcsx2" / "bios"
@@ -1458,7 +1459,7 @@ class VyperOverlay:
 
     def _core_options_path_for(self, core_name: str) -> Path:
         slug = "".join(c.lower() if c.isalnum() else "_" for c in core_name).strip("_") or "default"
-        return Path.home() / ".config" / "vyperdrive" / f"core_options_{slug}.json"
+        return _vd_cfg_dir() / f"core_options_{slug}.json"
 
     def set_core_input_descriptors(
         self, core_name: str, descriptors: dict[tuple[int, int], str], port: int = 0
@@ -2187,7 +2188,7 @@ class VyperOverlay:
                                 self.refresh_core_list()
                     imgui.same_line()
                     if imgui.button("VyperDrive##CoreVD"):
-                        vd_cores = Path.home() / ".local" / "share" / "vyperdrive" / "cores"
+                        vd_cores = _vd_data_dir() / "cores"
                         vd_cores.mkdir(parents=True, exist_ok=True)
                         self.core_dir = vd_cores
                         self.refresh_core_list()
@@ -2569,7 +2570,7 @@ class VyperOverlay:
                             self.refresh_shader_list()
                     imgui.same_line()
                     if imgui.button("Default##ShaderDef"):
-                        def_dir = Path.home() / ".local" / "share" / "vyperdrive" / "shaders"
+                        def_dir = _vd_data_dir() / "shaders"
                         if def_dir.is_dir():
                             self.video.shader_dir = def_dir
                             self.video.save()
@@ -3058,7 +3059,7 @@ class VyperOverlay:
                 cur_sp = self.theme.button_sprite_path.name if self.theme.button_sprite_path else "None (Styled ImGui)"
                 imgui.text_disabled(f"Active: {cur_sp}")
 
-                sprites_dir = Path.home() / ".local" / "share" / "vyperdrive" / "themes"
+                sprites_dir = _vd_data_dir() / "themes"
                 sprites_dir.mkdir(parents=True, exist_ok=True)
                 pngs = sorted(sprites_dir.glob("*.png"))
                 if pngs:
@@ -3250,7 +3251,7 @@ class VyperOverlay:
         if rp is None:
             return None
         stem = "".join(c.lower() if c.isalnum() else "_" for c in Path(rp).stem).strip("_") or "default"
-        return Path.home() / ".config" / "vyperdrive" / "debugger" / f"{stem}.json"
+        return _vd_cfg_dir() / "debugger" / f"{stem}.json"
 
     def _dbg_save_profile(self) -> None:
         pp = self._dbg_profile_path()
@@ -4789,7 +4790,7 @@ class VyperOverlay:
                   imgui.end_child()
               imgui.end_tab_item()
              if imgui.begin_tab_item("Script Hook")[0]:
-              scripts_dir = Path.home() / ".config" / "vyperdrive" / "scripts"
+              scripts_dir = _vd_cfg_dir() / "scripts"
               if not getattr(self, "_dbg_scripts_seeded", False):
                   self._dbg_scripts_seeded = True
                   try:

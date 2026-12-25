@@ -1,3 +1,4 @@
+from vyperdrive.paths import config_dir as _vd_cfg_dir, data_dir as _vd_data_dir
 import json
 import cv2
 import numpy as np
@@ -20,7 +21,7 @@ from .vyper_native_core import VyperNativeCore
 class GhostTuneSettings:
     """Core-agnostic, persistent CV tuning parameters for Ghost Replay compositing."""
 
-    CONFIG_PATH = Path.home() / ".config" / "vyperdrive" / "ghost.json"
+    CONFIG_PATH = _vd_cfg_dir() / "ghost.json"
 
     opacity: float = 0.65
     min_match_score: float = 0.66

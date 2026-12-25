@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MIT
 from __future__ import annotations
+from vyperdrive.paths import config_dir as _vd_cfg_dir, data_dir as _vd_data_dir
 
 import math
 import time
@@ -179,7 +180,7 @@ class GuideWheelOverlay:
         n=not self._cur_doom_fire(); self._fb_doom_fire=n
         if callable(self.set_doom_fire): self.set_doom_fire(n)
     def _themes_dir(self) -> Path:
-        return Path(self.get_themes_dir()) if callable(self.get_themes_dir) else Path.home()/(".local/share/vyperdrive/themes")
+        return Path(self.get_themes_dir()) if callable(self.get_themes_dir) else (_vd_data_dir() / "themes")
     def _button_sheets_list(self) -> list[str | None]:
         out: list[str | None]=[None]
         if callable(self.get_button_sheets):

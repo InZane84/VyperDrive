@@ -1,3 +1,4 @@
+from vyperdrive.paths import config_dir as _vd_cfg_dir, data_dir as _vd_data_dir
 # SPDX-License-Identifier: MIT
 
 from importlib.metadata import PackageNotFoundError, version as _pkg_version
@@ -1793,7 +1794,7 @@ def write_xemu_net_cfg(sys_dir: Path, bind_addr: str, remote_addr: str) -> Path:
 
 
 def _ghost_dir_for(core_obj) -> Path:
-    sys_base = Path(os.environ["VYPERDRIVE_SYSTEM_DIR"]) if os.environ.get("VYPERDRIVE_SYSTEM_DIR") else (Path.home() / ".local" / "share" / "vyperdrive" / "system")
+    sys_base = Path(os.environ["VYPERDRIVE_SYSTEM_DIR"]) if os.environ.get("VYPERDRIVE_SYSTEM_DIR") else (_vd_data_dir() / "system")
     raw_name = str(getattr(core_obj, "core_name", "") or "unknown")
     clean = raw_name.split("(")[0].strip()
     low = clean.lower()
@@ -1830,7 +1831,7 @@ def _ghost_path_for(core_obj, rom_p: Path, *, unique: bool = False) -> Path:
         idx += 1
 
 def _unused_old_ghost_path_for(core_obj, rom_p: Path) -> Path:
-    sys_base = Path(os.environ["VYPERDRIVE_SYSTEM_DIR"]) if os.environ.get("VYPERDRIVE_SYSTEM_DIR") else (Path.home() / ".local" / "share" / "vyperdrive" / "system")
+    sys_base = Path(os.environ["VYPERDRIVE_SYSTEM_DIR"]) if os.environ.get("VYPERDRIVE_SYSTEM_DIR") else (_vd_data_dir() / "system")
     raw_name = str(getattr(core_obj, "core_name", "") or "unknown")
     clean = raw_name.split("(")[0].strip()
     low = clean.lower()
@@ -1866,7 +1867,7 @@ def apply_network_env(net_cfg: NetworkSettings, force: bool = False) -> str:
     remote_addr = _resolve_host_port(env_remote if (env_remote and not force) else net_cfg.udp_remote)
 
     eff_sys = Path(os.environ["VYPERDRIVE_SYSTEM_DIR"]) if os.environ.get("VYPERDRIVE_SYSTEM_DIR") else (
-        Path.home() / ".local" / "share" / "vyperdrive" / "system"
+        _vd_data_dir() / "system"
     )
     if bind_addr and remote_addr:
         write_xemu_net_cfg(eff_sys, bind_addr, remote_addr)
@@ -1878,8 +1879,8 @@ def prepare_p2_system_dir() -> Path:
     import shutil
     import subprocess
 
-    base_xemu = (Path.home() / ".local" / "share" / "vyperdrive" / "system" / "xemu").resolve()
-    p2_sys = Path.home() / ".local" / "share" / "vyperdrive" / "system_p2"
+    base_xemu = (_vd_data_dir() / "system" / "xemu").resolve()
+    p2_sys = _vd_data_dir() / "system_p2"
     p2_xemu = p2_sys / "xemu"
     p2_xemu.mkdir(parents=True, exist_ok=True)
     if base_xemu.is_dir():
@@ -1935,7 +1936,7 @@ def run_core(
     sample_rate = 44100
 
     try:
-        _vcfg_path = Path.home() / ".config" / "vyperdrive" / "video.json"
+        _vcfg_path = _vd_cfg_dir() / "video.json"
         if _vcfg_path.exists() and json.loads(_vcfg_path.read_text()).get("radv_gpl", False):
             os.environ.setdefault("RADV_PERFTEST", "gpl")
     except Exception:
@@ -2065,7 +2066,7 @@ def run_core(
         base_save = (
             Path(core.save_dir)
             if core is not None
-            else (Path.home() / ".local" / "share" / "vyperdrive" / "saves")
+            else (_vd_data_dir() / "saves")
         )
         raw_name = getattr(core, "core_name", "") if core is not None else "default"
         core_slug = (
@@ -2076,7 +2077,7 @@ def run_core(
         return save_root / f"{rom.stem}.srm"
 
     def state_path_for(rom: Path, slot: int) -> Path:
-        base_states = Path.home() / ".local" / "share" / "vyperdrive" / "states"
+        base_states = _vd_data_dir() / "states"
         raw_name = getattr(core, "core_name", "") if core is not None else "default"
         core_slug = (
             "".join(c.lower() if c.isalnum() else "_" for c in raw_name).strip("_") or "default"
@@ -2673,7 +2674,7 @@ def run_core(
     overlay.ghost_wheel = ghost_wheel
     from .overlay import THEME_PRESETS as _THEME_PRESETS
     from pathlib import Path as _GwPath
-    _gw_themes_dir = _GwPath.home() / ".local" / "share" / "vyperdrive" / "themes"
+    _gw_themes_dir = _vd_data_dir() / "themes"
     _gw_themes_dir.mkdir(parents=True, exist_ok=True)
     def _gw_set_theme(name: str) -> None:
         overlay.theme.preset = name; overlay.theme.save(); overlay.apply_theme()
