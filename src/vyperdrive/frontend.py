@@ -13,6 +13,7 @@ import time
 from collections import deque
 from pathlib import Path
 
+import cv2
 import numpy as np
 import sdl2
 
@@ -2801,9 +2802,10 @@ def run_core(
         bg_fb=theme_splash_image(splash_bg, overlay.theme.preset),
         accent_rgb=_accent_for_preset(overlay.theme.preset),
     )
+    logo_fire_mask_u8 = np.ascontiguousarray((logo_fire_mask.astype(np.uint8)) * 255)
 
     def handle_theme_changed(preset_name: str) -> None:
-        nonlocal logo_base, logo_mask, logo_fire_mask
+        nonlocal logo_base, logo_mask, logo_fire_mask, logo_fire_mask_u8
         if "fg_rgba_base" not in locals():
             return
         logo_base, logo_mask, logo_fire_mask = build_vyperdrive_boot_logo(
@@ -2812,6 +2814,7 @@ def run_core(
             bg_fb=theme_splash_image(splash_bg, preset_name),
             accent_rgb=_accent_for_preset(preset_name),
         )
+        logo_fire_mask_u8 = np.ascontiguousarray((logo_fire_mask.astype(np.uint8)) * 255)
         fg_rgba_base[:, :, :3] = logo_base
         fg_rgba_work[:, :, :3] = logo_base
         if "doom_fire" in locals():
@@ -3415,8 +3418,8 @@ def run_core(
                     # Composite logo + fire into RGB24 buffer for OpenGL shader pass
                     splash_composite_rgb[:] = active_logo_rgb
                     if fire_small is not None:
-                        fire_up = fire_small[fire_lookup]
-                        splash_composite_rgb[logo_fire_mask] = fire_up[logo_fire_mask]
+                        fire_up = cv2.resize(fire_small, (tex_w, tex_h), interpolation=cv2.INTER_NEAREST)
+                        cv2.copyTo(fire_up, logo_fire_mask_u8, splash_composite_rgb)
                     else:
                         splash_composite_rgb[logo_fire_mask] = (6, 6, 10)
                 else:
