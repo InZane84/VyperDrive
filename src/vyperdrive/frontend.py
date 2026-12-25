@@ -4,7 +4,7 @@ from importlib.metadata import PackageNotFoundError, version as _pkg_version
 try:
     _APP_VERSION = _pkg_version("vyperdrive")
 except PackageNotFoundError:
-    _APP_VERSION = "0.5.3"
+    from vyperdrive import __version__ as _APP_VERSION
 import ctypes
 import json
 import os

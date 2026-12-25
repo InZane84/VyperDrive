@@ -1,6 +1,6 @@
 [project]
 name = "vyperdrive"
-version = "0.5.3"
+version = "0.6.0"
 description = "A SEGA MegaDrive Emulator"
 readme = "README.md"
 
