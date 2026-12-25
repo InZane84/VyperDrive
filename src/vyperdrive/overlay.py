@@ -1999,7 +1999,8 @@ class VyperOverlay:
         )
         has_script_hud = bool(getattr(self.script_engine, "draw_cmds", None))
         has_ghost_wheel = bool(getattr(getattr(self, "ghost_wheel", None), "active", False))
-        if not self.visible and not rewinding and not self._has_open_windows and not active_osd and not has_script_hud and not has_ghost_wheel:
+        has_guide_wheel = bool(getattr(getattr(self, "guide_wheel", None), "active", False))
+        if not self.visible and not rewinding and not self._has_open_windows and not active_osd and not has_script_hud and not has_ghost_wheel and not has_guide_wheel:
             return
 
         self.ui.new_frame()
@@ -2099,6 +2100,10 @@ class VyperOverlay:
                 accent_rgba=self._theme_accent(),
                 menu_bar_open=bool(self.visible),
             )
+        guide_w = getattr(self, "guide_wheel", None)
+        if guide_w is not None:
+            imgui.set_current_context(self.ui.ctx)
+            guide_w.render(accent_rgba=self._theme_accent())
         bar_h = (imgui.get_frame_height() + 4.0) if self.visible else 0.0
         self.ui._update_central_viewport_rect(status_bar_h=bar_h)
         self.ui.render()

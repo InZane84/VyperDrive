@@ -2670,6 +2670,24 @@ def run_core(
         on_load_file=_ghost_load_file,
     )
     overlay.ghost_wheel = ghost_wheel
+    from .ui.input.guide_wheel_overlay import GuideWheelOverlay
+    guide_wheel = GuideWheelOverlay(
+        on_reset=handle_reset,
+        on_load_rom=handle_load_rom,
+        on_load_core=handle_load_core,
+        get_rom_dir=lambda: overlay.rom_dir,
+        set_rom_dir=lambda p: (setattr(overlay, "rom_dir", p), overlay.refresh_rom_list()),
+        get_core_dir=lambda: overlay.core_dir,
+        set_core_dir=lambda p: setattr(overlay, "core_dir", p),
+        get_valid_exts=lambda: (
+            {str(e).lower().lstrip(".") for e in (getattr(core, "valid_extensions", None) or ())}
+            if core is not None
+            else set()
+        ),
+        set_paused=lambda flag: setattr(overlay, "paused", bool(flag)),
+        get_paused=lambda: bool(overlay.paused),
+    )
+    overlay.guide_wheel = guide_wheel
     if core is not None and current_rom is not None:
         overlay.ghost_recordings_dir = _ghost_path_for(core, current_rom).parent
         overlay._ghost_files_cache = None
@@ -3001,6 +3019,8 @@ def run_core(
                     port = inst_to_port.get(int(event.cbutton.which))
                     if port is not None:
                         btn = int(event.cbutton.button)
+                        if guide_wheel.handle_button_event(btn, True, blocked=False):
+                            continue
                         if ghost_wheel.handle_button_event(
                             btn,
                             True,
@@ -3026,6 +3046,8 @@ def run_core(
                     port = inst_to_port.get(int(event.cbutton.which))
                     if port is not None:
                         btn = int(event.cbutton.button)
+                        if guide_wheel.handle_button_event(btn, False, blocked=False):
+                            continue
                         if ghost_wheel.handle_button_event(
                             btn,
                             False,
@@ -3053,6 +3075,8 @@ def run_core(
                         continue
                     axis = int(event.caxis.axis)
                     val = int(event.caxis.value)
+                    if guide_wheel.handle_axis_event(axis, val):
+                        continue
                     if ghost_wheel.handle_axis_event(
                         axis,
                         val,

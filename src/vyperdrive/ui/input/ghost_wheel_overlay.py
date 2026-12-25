@@ -631,8 +631,24 @@ class GhostWheelOverlay:
         elif self.drawer_open:
             hint = "R-Stick: Scroll | R3: Load | L2: Back"
         elif self.pinned:
-            hint = "R3: Select | Tap L2: Close"
+            hint = "R3: Select | Tap L2: Close | R2: Move"
         else:
             hint = "Release L2 | R2: Move"
         hsz = imgui.calc_text_size(hint)
-        dl.add_text(imgui.ImVec2(cx - hsz.x * 0.5, cy + outer_r + 6.0), acc_u32 if self.moving else sub_u32, hint)
+        hx = cx - hsz.x * 0.5
+        hy = cy + outer_r + 6.0
+        dl.add_rect_filled(
+            imgui.ImVec2(hx - 10.0, hy - 3.0),
+            imgui.ImVec2(hx + hsz.x + 10.0, hy + hsz.y + 3.0),
+            imgui.get_color_u32((0.0, 0.0, 0.0, 0.84)),
+            6.0,
+        )
+        dl.add_rect(
+            imgui.ImVec2(hx - 10.0, hy - 3.0),
+            imgui.ImVec2(hx + hsz.x + 10.0, hy + hsz.y + 3.0),
+            ring_col,
+            6.0,
+            1.0,
+            0,
+        )
+        dl.add_text(imgui.ImVec2(hx, hy), acc_u32 if self.moving else txt_u32, hint)
