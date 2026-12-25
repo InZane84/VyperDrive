@@ -2667,6 +2667,7 @@ def run_core(
         on_record_stop=_ghost_record_stop,
         on_play=_ghost_play,
         on_stop=_ghost_stop,
+        on_load_file=_ghost_load_file,
     )
     overlay.ghost_wheel = ghost_wheel
     if core is not None and current_rom is not None:
@@ -3584,6 +3585,9 @@ def run_core(
                 if getattr(overlay, "ghost_recordings_dir", None) != _cur_gdir:
                     overlay.ghost_recordings_dir = _cur_gdir
                     overlay._ghost_files_cache = None
+                ghost_wheel.ghost_dir = _cur_gdir
+                ghost_wheel.rom_stem = current_rom.stem if current_rom is not None else ""
+                ghost_wheel.loaded_name = getattr(overlay, "ghost_loaded_name", "")
             overlay.render(rom_label, last_fps, rewinding=is_rewinding)
             sdl2.SDL_RenderPresent(renderer)
 
