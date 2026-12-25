@@ -2670,6 +2670,20 @@ def run_core(
         on_load_file=_ghost_load_file,
     )
     overlay.ghost_wheel = ghost_wheel
+    from .overlay import THEME_PRESETS as _THEME_PRESETS
+    from pathlib import Path as _GwPath
+    _gw_themes_dir = _GwPath.home() / ".local" / "share" / "vyperdrive" / "themes"
+    _gw_themes_dir.mkdir(parents=True, exist_ok=True)
+    def _gw_set_theme(name: str) -> None:
+        overlay.theme.preset = name; overlay.theme.save(); overlay.apply_theme()
+    def _gw_set_rounding(val: int) -> None:
+        overlay.theme.rounding = float(max(0, min(10, int(val)))); overlay.theme.save(); overlay.apply_theme()
+    def _gw_set_borders(flag: bool) -> None:
+        overlay.theme.border_size = 1.0 if flag else 0.0; overlay.theme.save(); overlay.apply_theme()
+    def _gw_set_doom_fire(flag: bool) -> None:
+        overlay.theme.doom_fire = bool(flag); overlay.theme.save()
+    def _gw_set_sheet(name: str | None) -> None:
+        overlay.theme.button_sprite_path = (_gw_themes_dir / name) if name else None; overlay.theme.save()
     from .ui.input.guide_wheel_overlay import GuideWheelOverlay
     guide_wheel = GuideWheelOverlay(
         on_reset=handle_reset,
@@ -2686,6 +2700,23 @@ def run_core(
         ),
         set_paused=lambda flag: setattr(overlay, "paused", bool(flag)),
         get_paused=lambda: bool(overlay.paused),
+        on_save_state=handle_save_state,
+        on_load_state=handle_load_state,
+        get_state_slot=lambda: int(getattr(overlay, "state_slot", 0)),
+        set_state_slot=lambda s: setattr(overlay, "state_slot", int(s) % 10),
+        get_themes=lambda: list(_THEME_PRESETS),
+        get_theme=lambda: str(overlay.theme.preset),
+        on_set_theme=_gw_set_theme,
+        get_corner_rounding=lambda: float(overlay.theme.rounding),
+        set_corner_rounding=_gw_set_rounding,
+        get_widget_borders=lambda: bool(overlay.theme.border_size > 0.0),
+        set_widget_borders=_gw_set_borders,
+        get_doom_fire=lambda: bool(overlay.theme.doom_fire),
+        set_doom_fire=_gw_set_doom_fire,
+        get_button_sheets=lambda: [x.name for x in sorted(_gw_themes_dir.glob("*.png"))],
+        get_button_sheet=lambda: overlay.theme.button_sprite_path.name if overlay.theme.button_sprite_path else None,
+        set_button_sheet=_gw_set_sheet,
+        get_themes_dir=lambda: _gw_themes_dir,
     )
     overlay.guide_wheel = guide_wheel
     if core is not None and current_rom is not None:
