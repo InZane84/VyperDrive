@@ -1015,7 +1015,6 @@ class LibretroCore:
         self.shutdown_requested = False
         self.set_controller_port_device(0, RETRO_DEVICE_JOYPAD)
         self.set_controller_port_device(1, RETRO_DEVICE_JOYPAD)
-        self.set_controller_port_device(1, RETRO_DEVICE_JOYPAD)
         av_info = RetroSystemAVInfo()
         self.lib.retro_get_system_av_info(ctypes.byref(av_info))
         self.frame_width = av_info.geometry.base_width
