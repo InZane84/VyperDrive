@@ -2056,6 +2056,16 @@ class VyperOverlay:
             self._render_main_menu_bar(current_rom_name, fps)
             self._render_bottom_status_bar(current_rom_name, fps)
 
+        if getattr(self, "_show_core_downloader", False):
+            imgui.set_next_window_size(imgui.ImVec2(760, 560), imgui.Cond_.first_use_ever)
+            opened, self._show_core_downloader = imgui.begin("Libretro Core Downloader", True)
+            if opened:
+                if getattr(self, "_core_downloader_panel", None) is None:
+                    from vyperdrive.core_downloader import CoreDownloaderPanel
+                    self._core_downloader_panel = CoreDownloaderPanel()
+                self._core_downloader_panel.draw()
+            imgui.end()
+
         # 2. Floating Hardware Inspector Windows (stay open & live even when top bar closes)
         if not self._is_debug_core_supported():
             self.show_debugger_lite = False
@@ -2235,7 +2245,7 @@ class VyperOverlay:
                     self._render_core_options_contents(is_popup=True)
                 imgui.separator()
                 if imgui.button("Core Downloader...", imgui.ImVec2(-1.0, 0.0)):
-                    subprocess.Popen([sys.executable, "-m", "vyperdrive.core_downloader"])
+                    self._show_core_downloader = True
                     imgui.close_current_popup()
 
             # these need to be auto-populated from the loaded CORE!
