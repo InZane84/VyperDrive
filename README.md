@@ -6,19 +6,21 @@
 </p>
 
 <p align="center">
-  <img src="images/vypr_theme1.png", width = "25%">
-  <img src="images/vypr_theme2.png", width = "25%">
-  <img src="images/vypr_theme3.png", width = "25%">
+  <img src="images/vypr_super_cv.png", width = "25%">
+  <img src="images/vypr_cv_guide_wheel.png", width = "25%", height= "190">
+  <img src="images/vypr_super_cv_guide_wheel.png", width = "25%">
 </p>
 
+<!--
 <p align="center">
   <img src="images/core_options_menu.png" width="25%" alt="Core Options Menu">
   <img src="images/rom_selection_menu.png" width="25%" alt="ROM Selection Menu">
   <img src="images/shaders_menu.png" width="25%" alt="Shaders Menu">
 </p>
+-->
 
 <p align="center">
-  <img src="images/vypr_theme_red.png", width = "75%">
+  <img src="images/vypr_theme_red.png", width = "40%">
 </p>
 
 This project is powered by Libretro and the amazing people who work
@@ -27,32 +29,27 @@ on emulators and their associated Libretro cores!!!!
 
 **VyperDrive** is a multi-ABI Libretro and VyperHost frontend written in Python, powered by SDL2, OpenGL, Vulkan, and Dear ImGui.
 
-Currently targetting Linux systems. Some shaders are bugged. Not all cores have been thoroughly tested.
-Windows(win86_64) support is in the works.
+Some shaders are bugged. Not all cores have been thoroughly tested.
+Windows(win86_64) support is a wip.
 
 Cores which have had the most testing and run well are:
 
 Azahar - Flycast - PCEE2 - MelonDS - PyBoy - Mupen64Plus_Next -
-Genesis_Plus_GX - SNES9x - SwanStaion - PCSX_ReArmed
-
-Developed and tested on a KDE Plasma (Wayland), archlinux system.
-I haven't tested it on X11. It should work?
+Genesis_Plus_GX - SNES9x - SwanStaion - PCSX_ReArmed - Mesen2 - PCSX2
 
 ## Features
 
 * **Multi-System Libretro Support:** Run 2D and 3D Libretro cores.
 
-* **VyperHost - Core ABI(WIP):** Supports a second first-party C ABI designed for async, multi-threaded emulators so shared libraries can compile directly against upstream repositories.
+* **VyperHost - Core ABI(WIP):** Supports a second first-party C ABI designed.
  
   >Please do not direct any issues you encounter while building or running VyperHost cores to the maintainers or communities of their upstream projects (such as PCSX2, RPCS3, or PyBoy). Unless a bug can be reproduced in the official standalone emulator, please report all VyperDrive core issues here in this repository's issue tracker.
 
-* **OpenGL & Vulkan Hardware Rendering:** Supports native `RETRO_HW_CONTEXT_OPENGL` and `RETRO_HW_CONTEXT_VULKAN` cores alongside software-rendered cores.
+* **OpenGL & Vulkan Hardware Rendering:** Supports cores which use `RETRO_HW_CONTEXT_OPENGL` and `RETRO_HW_CONTEXT_VULKAN` apis. As well as VyperHost and software-rendered cores.
 
 * **Libretro Shaders & Post-Processing:** Load single-pass `.glsl` and multi-pass `.glslp` shader presets, toggle CRT scanlines, and adjust live gamma and brightness across both 3D hardware and 2D software cores.
 
-* **Modern Dear ImGui Overlay:** Press `Esc` at any time to browse ROMs, swap cores, configure per-core input mappings, manage 10 save-state slots, and tweak live core options.
-
-### Xbox System Link Multiplayer (xemu_libretro)
+### System Link Multiplayer (xemu)
 
 Play original Xbox System Link games locally, over LAN, or via external UDP hubs using the `xemu` libretro core:
 
@@ -144,6 +141,7 @@ All those who have/are contributing/maintaining:
 * ipython
 * nuitka
 * pysocks
+* and anyone else I'm forgetting :)
 ---
 * Google's Gemini assisted with the development of VyperDrive
 <br>
