@@ -1925,7 +1925,7 @@ def run_core(
             resolved_core = cand
 
     core = load_emulation_core(str(resolved_core)) if resolved_core else None
-    core_path = str(resolved_core) if resolved_core else None
+    core_path = str(resolved_core) if core is not None else None
     if core is not None:
         core.hw_proc_resolver = sdl2.SDL_GL_GetProcAddress
 
@@ -2925,22 +2925,30 @@ def run_core(
 
                 core_path = str(target_core.resolve())
                 core = load_emulation_core(core_path)
-                core.hw_proc_resolver = sdl2.SDL_GL_GetProcAddress
+                if core is None:
+                    core_path = None
+                    sync_overlay_hw()
+                    overlay.set_valid_extensions([])
+                    overlay.set_core_input_descriptors("", {}, port=0)
+                    overlay.set_core_options_schema({}, {}, {}, {}, {}, {})
+                    overlay.core_name = ""
+                else:
+                    core.hw_proc_resolver = sdl2.SDL_GL_GetProcAddress
 
-                for k, v in overlay.core_opts.to_libretro_dict().items():
-                    core.set_core_option(k, v)
+                    for k, v in overlay.core_opts.to_libretro_dict().items():
+                        core.set_core_option(k, v)
 
-                overlay.set_core_input_descriptors(core.core_name, core.input_descriptors, port=0)
-                overlay.set_core_options_schema(
-                    core.core_options, core.option_choices, core.option_labels, core.option_visible, core.option_descriptions, core.option_categories
-                )
-                overlay.set_valid_extensions(core.valid_extensions)
+                    overlay.set_core_input_descriptors(core.core_name, core.input_descriptors, port=0)
+                    overlay.set_core_options_schema(
+                        core.core_options, core.option_choices, core.option_labels, core.option_visible, core.option_descriptions, core.option_categories
+                    )
+                    overlay.set_valid_extensions(core.valid_extensions)
 
-                overlay.core_name = core.core_name
-                overlay.refresh_bios_list()
-                overlay.apply_selected_bios()
-                sync_overlay_hw()
-                print(f"[CORE] Loaded {core.core_name} ({target_core.name})")
+                    overlay.core_name = core.core_name
+                    overlay.refresh_bios_list()
+                    overlay.apply_selected_bios()
+                    sync_overlay_hw()
+                    print(f"[CORE] Loaded {core.core_name} ({target_core.name})")
 
             touch_mode = (
                 (
