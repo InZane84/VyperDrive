@@ -14,7 +14,9 @@ from imgui_bundle import hello_imgui, imgui
 
 IS_WIN = sys.platform == "win32"
 CORE_EXT = ".dll" if IS_WIN else ".so"
-BUILDBOT_URL = "https://buildbot.libretro.com/nightly/windows/x86_64/latest/" if IS_WIN else "https://buildbot.libretro.com/nightly/linux/x86_64/latest/"
+import platform as _plat
+_ARCH = "aarch64" if _plat.machine().lower() in ("aarch64", "arm64") else "x86_64"
+BUILDBOT_URL = f"https://buildbot.libretro.com/nightly/windows/{_ARCH}/latest/" if IS_WIN else f"https://buildbot.libretro.com/nightly/linux/{_ARCH}/latest/"
 CONFIG_PATH = _vd_cfg_dir() / "core_downloader.json"
 
 
