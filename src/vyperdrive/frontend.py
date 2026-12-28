@@ -3658,10 +3658,11 @@ def run_core(
             overlay.render(rom_label, last_fps, rewinding=is_rewinding)
             sdl2.SDL_RenderPresent(renderer)
 
-            is_ps2 = core is not None and any(
+            is_native_core = core is not None and type(core).__name__ == "VyperNativeCore"
+            is_ps2 = core is not None and not is_native_core and any(
                 k in core.core_name.lower() for k in ("pcee", "pcsx2", "lrps2")
             )
-            is_xbox = core is not None and "xemu" in f"{core.core_name} {core_path or ''}".lower()
+            is_xbox = core is not None and not is_native_core and "xemu" in f"{core.core_name} {core_path or ''}".lower()
 
             if audio_dev > 0:
                 vxor_s = getattr(overlay, "vxor_session", None)
@@ -3701,7 +3702,12 @@ def run_core(
                         while sdl2.SDL_GetQueuedAudioSize(audio_dev) > max_queued_bytes:
                             time.sleep(0.001)
 
-            if not fast_forward:
+            native_self_paced = (
+                is_native_core
+                and core.game_loaded
+                and not (is_paused or is_rewinding or is_vxor_scrubbing)
+            )
+            if not fast_forward and not native_self_paced:
                 target_fps = 60.0 if (is_paused or is_rewinding or is_vxor_scrubbing) else max(30.0, fps)
                 target_dt = 1.0 / target_fps
                 elapsed = time.perf_counter() - frame_start
