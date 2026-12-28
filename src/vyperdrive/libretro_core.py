@@ -926,6 +926,7 @@ class LibretroCore:
     def _on_video_refresh(self, data, width: int, height: int, pitch: int) -> None:
         if not data:
             return  # Duplicate frame (can_dupe)
+        self.video_frame_count = getattr(self, "video_frame_count", 0) + 1
         self.frame_width = width
         self.frame_height = height
         self.frame_pitch = pitch

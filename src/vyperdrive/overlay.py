@@ -1590,7 +1590,8 @@ class VyperOverlay:
 
 
             g_part = f"  |  {self.ghost_status_txt}" if self.ghost_status_txt else ""
-            right_txt = f"Slot {self.state_slot} (.ss{self.state_slot}){g_part}  |  {fps:.1f} FPS"
+            ms_str = f"{(1000.0 / fps):.1f} ms" if fps > 0.1 else "-- ms"
+            right_txt = f"Slot {self.state_slot} (.ss{self.state_slot}){g_part}  |  {fps:.1f} FPS ({ms_str})"
             text_w = imgui.calc_text_size(right_txt).x
             avail_x = imgui.get_content_region_avail().x
             if avail_x > text_w + 12.0:
@@ -3102,7 +3103,8 @@ class VyperOverlay:
                 imgui.end_menu()
 
             # --- Right-aligned ROM Name & Live FPS ---
-            status_txt = f"{current_rom_name}  |  {fps:.0f} FPS"
+            ms_top = f"{(1000.0 / fps):.1f} ms" if fps > 0.1 else "-- ms"
+            status_txt = f"{current_rom_name}  |  {fps:.0f} FPS ({ms_top})"
             text_w = imgui.calc_text_size(status_txt).x
             avail_x = imgui.get_content_region_avail().x
             if avail_x > text_w + 12.0:

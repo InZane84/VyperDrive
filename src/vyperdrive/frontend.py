@@ -2006,6 +2006,8 @@ def run_core(
     rewind_buffer: deque[bytes] = deque(maxlen=90)
     running = True
     last_fps = 60.0
+    _last_core_vframes = 0
+    _last_core_id = None
 
     def sync_overlay_hw() -> None:
         overlay.core = core
@@ -3715,12 +3717,28 @@ def run_core(
                     time.sleep(target_dt - elapsed - 0.0005)
 
             frame += 1
-            if frame % 60 == 0:
-                now = time.perf_counter()
-                last_fps = 60.0 / max(1e-6, now - window_start)
+            now = time.perf_counter()
+            if id(core) != _last_core_id:
+                _last_core_id = id(core)
+                _last_core_vframes = getattr(core, "video_frame_count", 0) if core is not None else 0
                 window_start = now
-                if current_rom is not None and core is not None and core.game_loaded and frame % 300 == 0:
-                    core.save_sram(sram_path_for(current_rom))
+            dt_win = now - window_start
+            if dt_win >= 0.5:
+                if core is not None and core.game_loaded and not is_paused:
+                    cur_vf = getattr(core, "video_frame_count", None)
+                    if cur_vf is not None:
+                        last_fps = max(0.0, (cur_vf - _last_core_vframes) / max(1e-6, dt_win))
+                        _last_core_vframes = cur_vf
+                    else:
+                        last_fps = frame / max(1e-6, dt_win)
+                        frame = 0
+                else:
+                    last_fps = frame / max(1e-6, dt_win)
+                    _last_core_vframes = getattr(core, "video_frame_count", 0) if core is not None else 0
+                window_start = now
+                frame = 0
+            if current_rom is not None and core is not None and core.game_loaded and frame == 0 and int(now) % 5 == 0:
+                core.save_sram(sram_path_for(current_rom))
 
     finally:
         # net_host.stop()

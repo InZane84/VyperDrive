@@ -259,6 +259,7 @@ class VyperNativeCore:
             raw = ctypes.string_at(data, pitch * h)
             if self.hw_bottom_left_origin and h > 1:
                 raw = b"".join(raw[row * pitch : (row + 1) * pitch] for row in range(h - 1, -1, -1))
+        self.video_frame_count = getattr(self, "video_frame_count", 0) + 1
         with self._state_lock:
             self._staged_frame = (int(w), int(h), int(pitch), int(hw_handle or 0), raw)
 
