@@ -1269,6 +1269,8 @@ class VyperOverlay:
         self.show_gb_ppu_viewer: bool = False
         self.show_debugger_lite: bool = False
         self.show_ram_tools: bool = False
+        self.show_frametime_graph: bool = False
+        self._frametime_history: list[float] = []
         self.dbg_step_frames_pending: int = 0
         self.dbg_break_in_input: int = 1
         self.dbg_follow_pc: bool = True
@@ -1630,6 +1632,82 @@ class VyperOverlay:
         if pal and "accent" in pal:
             return pal["accent"]
         return (0.45, 0.92, 1.0, 1.0)
+
+    def record_frametime(self, dt_ms: float) -> None:
+        if not getattr(self, "show_frametime_graph", False):
+            return
+        hist = self._frametime_history
+        hist.append(float(max(0.1, min(250.0, dt_ms))))
+        if len(hist) > 240:
+            del hist[:-240]
+
+    def _render_frametime_graph(self, fps: float) -> None:
+        io = imgui.get_io()
+        top_offset = (imgui.get_frame_height() + 12.0) if self.visible else 12.0
+        win_w, win_h = 460.0, 126.0
+        imgui.set_next_window_pos((max(12.0, io.display_size.x - win_w - 12.0), top_offset), imgui.Cond_.first_use_ever)
+        imgui.set_next_window_size((win_w, win_h), imgui.Cond_.always)
+        imgui.set_next_window_bg_alpha(0.76)
+        flags = (
+            imgui.WindowFlags_.no_title_bar
+            | imgui.WindowFlags_.no_resize
+            | imgui.WindowFlags_.no_saved_settings
+            | imgui.WindowFlags_.no_focus_on_appearing
+            | imgui.WindowFlags_.no_nav
+        )
+        if imgui.begin("##FrametimeGraphHUD", None, flags):
+            acc = self._theme_accent()
+            hist = self._frametime_history
+            cur_ms = hist[-1] if hist else (1000.0 / fps if fps > 0.1 else 16.67)
+            avg_ms = (sum(hist) / len(hist)) if hist else cur_ms
+            max_ms = max(hist) if hist else cur_ms
+
+            imgui.text_colored(acc, f"{fps:5.1f} FPS")
+            imgui.same_line()
+            imgui.text_disabled(f"|  avg {avg_ms:4.1f} ms  |  max {max_ms:4.1f} ms")
+
+            avail = imgui.get_content_region_avail()
+            gw = max(60.0, avail.x)
+            gh = max(44.0, avail.y - 2.0)
+            p0 = imgui.get_cursor_screen_pos()
+            p1 = (p0[0] + gw, p0[1] + gh)
+            dl = imgui.get_window_draw_list()
+
+            col_bg = imgui.get_color_u32((acc[0] * 0.10, acc[1] * 0.10, acc[2] * 0.10, 0.55))
+            col_border = imgui.get_color_u32((acc[0], acc[1], acc[2], 0.35))
+            col_ref = imgui.get_color_u32((acc[0], acc[1], acc[2], 0.24))
+            col_fill = imgui.get_color_u32((acc[0], acc[1], acc[2], 0.18))
+            col_line = imgui.get_color_u32((acc[0], acc[1], acc[2], 0.95))
+
+            dl.add_rect_filled(p0, p1, col_bg, 3.0)
+            dl.add_rect(p0, p1, col_border, 3.0)
+
+            scale_max = max(40.0, min(100.0, max_ms * 1.15))
+            y_16 = p1[1] - (16.67 / scale_max) * gh
+            y_33 = p1[1] - (33.33 / scale_max) * gh
+            if p0[1] < y_16 < p1[1]:
+                dl.add_line((p0[0] + 1.0, y_16), (p1[0] - 1.0, y_16), col_ref, 1.0)
+            if p0[1] < y_33 < p1[1]:
+                dl.add_line((p0[0] + 1.0, y_33), (p1[0] - 1.0, y_33), col_ref, 1.0)
+
+            n = len(hist)
+            if n > 1:
+                step_x = (gw - 4.0) / 239.0
+                start_x = p1[0] - 2.0 - (n - 1) * step_x
+                pts = []
+                for idx, val in enumerate(hist):
+                    px = start_x + idx * step_x
+                    norm = min(1.0, val / scale_max)
+                    py = p1[1] - 2.0 - norm * (gh - 4.0)
+                    pts.append((px, py))
+                for idx in range(len(pts) - 1):
+                    x0, y0 = pts[idx]
+                    x1, y1 = pts[idx + 1]
+                    dl.add_quad_filled((x0, y0), (x1, y1), (x1, p1[1] - 1.0), (x0, p1[1] - 1.0), col_fill)
+                dl.add_polyline(pts, col_line, 1.6, 0)
+
+            imgui.dummy((gw, gh))
+        imgui.end()
 
     def apply_theme(self) -> None:
         imgui.set_current_context(self.ui.ctx)
@@ -2002,12 +2080,15 @@ class VyperOverlay:
         has_script_hud = bool(getattr(self.script_engine, "draw_cmds", None))
         has_ghost_wheel = bool(getattr(getattr(self, "ghost_wheel", None), "active", False))
         has_guide_wheel = bool(getattr(getattr(self, "guide_wheel", None), "active", False))
-        if not self.visible and not rewinding and not self._has_open_windows and not active_osd and not has_script_hud and not has_ghost_wheel and not has_guide_wheel:
+        has_ft_graph = bool(getattr(self, "show_frametime_graph", False))
+        if not self.visible and not rewinding and not self._has_open_windows and not active_osd and not has_script_hud and not has_ghost_wheel and not has_guide_wheel and not has_ft_graph:
             return
 
         self.ui.new_frame()
         if has_script_hud:
             self._render_script_hud()
+        if has_ft_graph:
+            self._render_frametime_graph(fps)
 
         if active_osd:
             y_off = (imgui.get_frame_height() + 14.0) if self.visible else 12.0
@@ -2926,6 +3007,9 @@ class VyperOverlay:
                     imgui.set_tooltip(dis_tip)
                 _, self.show_code_editor = imgui.menu_item(
                     "Code / Shader Editor", "", self.show_code_editor, True
+                )
+                _, self.show_frametime_graph = imgui.menu_item(
+                    "Frametime Graph", "", self.show_frametime_graph, True
                 )
                 imgui.separator()
                 if imgui.begin_menu("Ghost Replay (Shadow Core)"):

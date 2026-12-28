@@ -2008,6 +2008,7 @@ def run_core(
     last_fps = 60.0
     _last_core_vframes = 0
     _last_core_id = None
+    _prev_frame_ts = None
 
     def sync_overlay_hw() -> None:
         overlay.core = core
@@ -3657,6 +3658,9 @@ def run_core(
                 ghost_wheel.ghost_dir = _cur_gdir
                 ghost_wheel.rom_stem = current_rom.stem if current_rom is not None else ""
                 ghost_wheel.loaded_name = getattr(overlay, "ghost_loaded_name", "")
+            if _prev_frame_ts is not None:
+                overlay.record_frametime((frame_start - _prev_frame_ts) * 1000.0)
+            _prev_frame_ts = frame_start
             overlay.render(rom_label, last_fps, rewinding=is_rewinding)
             sdl2.SDL_RenderPresent(renderer)
 
