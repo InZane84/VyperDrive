@@ -2179,6 +2179,8 @@ def run_core(
         if next_core is not None:
             cmd.extend(["--core", str(next_core)])
         if is_xemu:
+            if core is not None and core.game_loaded:
+                core.unload_rom()
             print(f"[POWER OFF] Replacing xemu process (PID {os.getpid()}) via execv to release qcow2 lock...", flush=True)
             sdl2.SDL_DestroyWindow(window)
         sys.stdout.flush()
@@ -3772,6 +3774,8 @@ def run_core(
         sdl2.SDL_DestroyRenderer(renderer)
         used_vulkan = core is not None and core.hw_context_type == RETRO_HW_CONTEXT_VULKAN
         if is_xemu:
+            if core is not None and core.game_loaded:
+                core.unload_rom()
             sdl2.SDL_DestroyWindow(window)
             sys.stdout.flush()
             sys.stderr.flush()
