@@ -315,22 +315,44 @@ std::optional<WindowInfo> AcquireRenderWindow(bool) {
     wi.surface_height = 448;
     return wi;
 }
+static std::unique_ptr<GSDownloadTexture> s_dl_tex;
+static GSDevice* s_dl_dev = nullptr;
+static u32 s_dl_w = 0;
+static u32 s_dl_h = 0;
+static GSTexture::Format s_dl_fmt = GSTexture::Format::Invalid;
+
+static void ResetCachedDownloadTexture() {
+    s_dl_tex.reset();
+    s_dl_dev = nullptr;
+    s_dl_w = 0;
+    s_dl_h = 0;
+    s_dl_fmt = GSTexture::Format::Invalid;
+}
+
 void BeginPresentFrame() {
     if (!g_cbs.on_video_frame || !g_gs_device) return;
     GSTexture* tex = g_gs_device->GetCurrent();
     if (!tex) return;
     const u32 w = static_cast<u32>(tex->GetWidth());
     const u32 h = static_cast<u32>(tex->GetHeight());
+    const GSTexture::Format fmt = tex->GetFormat();
     if (w == 0 || h == 0) return;
 
-    auto dl_tex = g_gs_device->CreateDownloadTexture(w, h, tex->GetFormat());
-    if (!dl_tex) return;
+    if (!s_dl_tex || s_dl_dev != g_gs_device.get() || s_dl_w != w || s_dl_h != h || s_dl_fmt != fmt) {
+        ResetCachedDownloadTexture();
+        s_dl_tex = g_gs_device->CreateDownloadTexture(w, h, fmt);
+        if (!s_dl_tex) return;
+        s_dl_dev = g_gs_device.get();
+        s_dl_w = w;
+        s_dl_h = h;
+        s_dl_fmt = fmt;
+    }
     const GSVector4i rc(0, 0, static_cast<int>(w), static_cast<int>(h));
-    dl_tex->CopyFromTexture(rc, tex, rc, 0, true);
-    dl_tex->Flush();
-    if (dl_tex->Map(rc)) {
-        const u8* src_ptr = dl_tex->GetMapPointer();
-        const u32 src_pitch = dl_tex->GetMapPitch();
+    s_dl_tex->CopyFromTexture(rc, tex, rc, 0, true);
+    s_dl_tex->Flush();
+    if (s_dl_tex->Map(rc)) {
+        const u8* src_ptr = s_dl_tex->GetMapPointer();
+        const u32 src_pitch = s_dl_tex->GetMapPitch();
         g_frame_staging.resize(static_cast<size_t>(w) * h);
         for (u32 y = 0; y < h; y++) {
             const u32* row_in = reinterpret_cast<const u32*>(src_ptr + static_cast<size_t>(y) * src_pitch);
@@ -340,7 +362,7 @@ void BeginPresentFrame() {
                 row_out[x] = (rgba & 0xFF00FF00u) | ((rgba & 0x000000FFu) << 16) | ((rgba & 0x00FF0000u) >> 16);
             }
         }
-        dl_tex->Unmap();
+        s_dl_tex->Unmap();
         static uint64_t s_dbg_frames = 0;
         if ((++s_dbg_frames % 60) == 1) fprintf(stderr, "[VYPER-PCSX2] Frame #%llu (%ux%u)\n", (unsigned long long)s_dbg_frames, w, h);
         size_t non_black = 0;
@@ -352,7 +374,7 @@ void BeginPresentFrame() {
         g_frame_cv.notify_one();
     }
 }
-void ReleaseRenderWindow() {}
+void ReleaseRenderWindow() { ResetCachedDownloadTexture(); }
 bool IsFullscreen() { return false; }
 void SetFullscreen(bool) {}
 void OnCaptureStarted(const std::string&) {}
@@ -708,6 +730,15 @@ static int g_cpu_init_state = 0; // 0=pending, 1=ok, -1=fail
 static int g_vm_boot_result = 0; // 0=pending, 1=ok, -1=fail
 static bool g_vm_active = false;
 
+static void FlushDownloadTextureOnGSThread() {
+    if (MTGS::IsOpen()) {
+        MTGS::RunOnGSThread([]() { Host::ResetCachedDownloadTexture(); });
+        MTGS::WaitGS();
+    } else {
+        Host::ResetCachedDownloadTexture();
+    }
+}
+
 static bool StartPersistentCPUThread() {
     if (g_cpu_thread.joinable()) return true;
     {
@@ -779,6 +810,7 @@ static bool StartPersistentCPUThread() {
                 VMManager::GetDiscSerial().c_str(),
                 g_base_settings.GetStringValue("Filenames", "BIOS", "<auto>").c_str());
             g_base_settings.SetBoolValue("EmuCore/GS", "OsdShowMessages", true);
+            FlushDownloadTextureOnGSThread();
             VMManager::ApplySettings();
             VMManager::SetState(VMState::Running);
             {
@@ -803,6 +835,7 @@ static bool StartPersistentCPUThread() {
                 }
             }
             Host::PumpMessagesOnCPUThread();
+            FlushDownloadTextureOnGSThread();
             VMManager::Shutdown(false);
             {
                 std::lock_guard<std::mutex> lk(g_vm_req_mtx);
@@ -1100,7 +1133,7 @@ VYPER_API bool vyper_set_option(const char *key, const char *value) {
     }
     if (VMManager::HasValidVM()) {
         Host::RunOnCPUThread([]() {
-            if (VMManager::HasValidVM()) VMManager::ApplySettings();
+            if (VMManager::HasValidVM()) { FlushDownloadTextureOnGSThread(); VMManager::ApplySettings(); }
         }, false);
     }
     return true;
