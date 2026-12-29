@@ -2609,7 +2609,7 @@ def run_core(
         on_load_state=handle_load_state,
         get_state_thumb_path=get_active_state_thumb,
         on_core_option_changed=lambda k, v: (
-            core.set_core_option(k, v) if core is not None else None
+            (core.set_core_option(k, v), overlay.dynamic_option_visible.update(core.option_visible)) if core is not None else None
         ),
         on_shader_changed=handle_shader_changed,
         get_shader_parameters=gl_fbo.get_shader_parameters,
@@ -3290,6 +3290,14 @@ def run_core(
 
                     overlay.script_engine.step_frame()
                     core.step_frame()
+                    if getattr(core, "_update_display_pending", False):
+                        core._update_display_pending = False
+                        cb = getattr(core, "_update_display_cb", None)
+                        if cb is not None and core.game_loaded:
+                            cb()
+                    if getattr(core, "_option_vis_dirty", False):
+                        core._option_vis_dirty = False
+                        overlay.dynamic_option_visible.update(core.option_visible)
                     if getattr(overlay, "dbg_step_frames_pending", 0) > 0:
                         overlay.dbg_step_frames_pending -= 1
                         if overlay.dbg_step_frames_pending <= 0:

@@ -42,6 +42,7 @@ RETRO_ENVIRONMENT_GET_PREFERRED_HW_RENDER = 56
 RETRO_ENVIRONMENT_SET_AUDIO_BUFFER_STATUS_CALLBACK = 62
 RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2 = 67
 RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2_INTL = 68
+RETRO_ENVIRONMENT_SET_CORE_OPTIONS_UPDATE_DISPLAY_CALLBACK = 69
 
 
 RETRO_HW_CONTEXT_VULKAN = 6
@@ -258,6 +259,9 @@ class RetroCoreOptionsV2Intl(ctypes.Structure):
     _fields_ = [("us", ctypes.POINTER(RetroCoreOptionsV2)), ("local", ctypes.POINTER(RetroCoreOptionsV2))]
 class RetroCoreOptionDisplay(ctypes.Structure):
     _fields_ = [("key", ctypes.c_char_p), ("visible", ctypes.c_bool)]
+CB_CORE_OPTIONS_UPDATE_DISPLAY = ctypes.CFUNCTYPE(ctypes.c_bool)
+class RetroCoreOptionsUpdateDisplayCallback(ctypes.Structure):
+    _fields_ = [("callback", CB_CORE_OPTIONS_UPDATE_DISPLAY)]
 class RetroMessage(ctypes.Structure):
     _fields_ = [
         ("msg", ctypes.c_char_p),
@@ -548,6 +552,8 @@ class LibretroCore:
         if self.core_options.get(key) != value:
             self.core_options[key] = value
             self._options_dirty = True
+            if getattr(self, "_update_display_cb", None) is not None and getattr(self, "game_loaded", False):
+                self._update_display_pending = True
 
     def _parse_core_options_v1(self, defs_ptr) -> None:
         if not defs_ptr:
@@ -817,6 +823,11 @@ class LibretroCore:
             disp = RetroCoreOptionDisplay.from_address(data)
             if disp.key:
                 self.option_visible[disp.key.decode("utf-8")] = bool(disp.visible)
+                self._option_vis_dirty = True
+            return True
+        elif cmd == RETRO_ENVIRONMENT_SET_CORE_OPTIONS_UPDATE_DISPLAY_CALLBACK:
+            fn_addr = ctypes.c_void_p.from_address(data).value if data else None
+            self._update_display_cb = CB_CORE_OPTIONS_UPDATE_DISPLAY(fn_addr) if fn_addr else None
             return True
         elif cmd == RETRO_ENVIRONMENT_SET_VARIABLES:
             vars_ptr = ctypes.cast(data, ctypes.POINTER(RetroVariable))

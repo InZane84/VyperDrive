@@ -1390,7 +1390,7 @@ class VyperOverlay:
     def get_bios_dir_for_active_core(self) -> Path:
         sys_root = _vd_data_dir() / "system"
         low = (self.core_name or "").lower()
-        if any(k in low for k in ("pcsx2", "pcee", "lrps2")):
+        if any(k in low for k in ("pcsx2", "pcee", "lrps2", "parallel ps2", "ps2")):
             d = sys_root / "pcsx2" / "bios"
             d.mkdir(parents=True, exist_ok=True)
             return d
@@ -1421,7 +1421,8 @@ class VyperOverlay:
         self.on_core_option_changed("vyper_bios_file", sel)
 
     def _render_bios_selector_section(self) -> None:
-        if not self.core_name or self.core_name == "default":
+        low = (self.core_name or "").lower()
+        if not low or low == "default" or not any(k in low for k in ("pcsx2", "pcee", "lrps2", "parallel ps2", "ps2")):
             return
         files = self._bios_files if self._bios_files else self.refresh_bios_list()
         cur_bios = self.get_selected_bios()
@@ -6501,6 +6502,9 @@ class VyperOverlay:
         cur_val = self.dynamic_core_options.get(key, choices[0])
         desc_txt = self.dynamic_option_descriptions.get(key, "")
         is_bool = set(choices) == {"false", "true"} and len(choices) == 2
+        is_hidden = not self.dynamic_option_visible.get(key, True)
+        if is_hidden:
+            imgui.push_style_color(imgui.Col_.text, imgui.get_style_color_vec4(imgui.Col_.text_disabled))
 
         if is_bool:
             checked = (cur_val == "true")
@@ -6511,6 +6515,8 @@ class VyperOverlay:
                     self._show_core_opt_tooltip(desc_txt, key)
             if ch_b:
                 self._save_core_option_change(key, "true" if new_b else "false")
+            if is_hidden:
+                imgui.pop_style_color()
             return
 
         if inline_form:
@@ -6543,6 +6549,8 @@ class VyperOverlay:
             self._core_opt_hovered = (label, desc_txt, key)
             if show_tooltip:
                 self._show_core_opt_tooltip(desc_txt, key)
+        if is_hidden:
+            imgui.pop_style_color()
 
     def _render_section_items(self, suf: str, items: list[tuple[str, list[str], str]], show_tooltip: bool = False) -> None:
         combos = [(k, ch, lbl) for k, ch, lbl in items if not (set(ch) == {"false", "true"} and len(ch) == 2)]
@@ -6574,13 +6582,22 @@ class VyperOverlay:
         suf = "Menu" if is_popup else "Win"
         if is_popup:
             imgui.text_colored(self._theme_accent(), f"{self._display_core_name()} Options:")
-        filter_w = 340.0 if is_popup else max(160.0, imgui.get_content_region_avail().x)
+        show_hidden = getattr(self, "_core_opt_show_hidden", False)
+        hidden_cnt = sum(1 for k in self.dynamic_option_choices if not self.dynamic_option_visible.get(k, True))
+        extra_w = (165.0 if hidden_cnt > 0 or show_hidden else 0.0) + (55.0 if is_popup else 0.0)
+        filter_w = (340.0 if is_popup else max(160.0, imgui.get_content_region_avail().x - extra_w))
         imgui.set_next_item_width(filter_w)
         _, self._core_opt_filter = imgui.input_text_with_hint(
             f"##CoreOptFilter{suf}",
             "Filter options (e.g. resolution, vsync, audio)...",
             self._core_opt_filter,
         )
+        if hidden_cnt > 0 or show_hidden:
+            imgui.same_line()
+            _, self._core_opt_show_hidden = imgui.checkbox(f"Show Hidden ({hidden_cnt})##CoreOptShowHid{suf}", show_hidden)
+            if imgui.is_item_hovered():
+                imgui.set_tooltip("Override core option visibility (RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY).")
+            show_hidden = self._core_opt_show_hidden
         if is_popup:
             imgui.same_line()
             if imgui.button("Float"):
@@ -6592,7 +6609,7 @@ class VyperOverlay:
         tree: dict[str, dict[str, dict[str, list[tuple[str, list[str], str]]]]] = {}
         flat_grouped: dict[str, list[tuple[str, list[str], str]]] = {}
         for key, choices in self.dynamic_option_choices.items():
-            if not self.dynamic_option_visible.get(key, True):
+            if not show_hidden and not self.dynamic_option_visible.get(key, True):
                 continue
             label = self.dynamic_option_labels.get(key, key)
             raw_cat = self.dynamic_option_categories.get(key, "General")
