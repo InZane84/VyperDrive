@@ -1024,6 +1024,12 @@ class LibretroCore:
 
     def _on_input_state(self, port: int, device: int, index: int, button_id: int) -> int:
         if device == RETRO_DEVICE_JOYPAD:
+            if button_id == 256:
+                mask = 0
+                for bid in range(16):
+                    if self.buttons.get((port, bid), 0):
+                        mask |= 1 << bid
+                return mask
             return self.buttons.get((port, button_id), 0)
         if device == RETRO_DEVICE_ANALOG:
             if index == RETRO_DEVICE_INDEX_ANALOG_BUTTON:
