@@ -1110,7 +1110,9 @@ class VulkanHWContext:
 
     def _cb_wait_sync_index(self, handle):
         fence = ctypes.c_uint64(self._fences[self._sync_index])
-        self._vkWaitForFences(self.device, 1, ctypes.byref(fence), 1, 0xFFFFFFFFFFFFFFFF)
+        res = self._vkWaitForFences(self.device, 1, ctypes.byref(fence), 1, 2000000000)
+        if res != VK_SUCCESS:
+            print(f"[VK] wait_sync_index timeout/err: {res}", flush=True)
         self._vkResetFences(self.device, 1, ctypes.byref(fence))
 
     def _cb_lock_queue(self, handle):
@@ -1324,7 +1326,7 @@ class VulkanHWContext:
         if self._cmd_pool:
             self._vkDestroyCommandPool(self.device, self._cmd_pool, None)
             self._cmd_pool = ctypes.c_void_p()
-        if self.negotiation and self.negotiation.destroy_device:
+        if self.core_created_device and self.negotiation and self.negotiation.destroy_device:
             self.negotiation.destroy_device()
         elif self.device:
             vkDestroyDevice = self._dev_fn(

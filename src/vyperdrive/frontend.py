@@ -2348,15 +2348,19 @@ def run_core(
             core.save_sram(sram_path_for(current_rom))
 
         # 1. Destroy HW GL resources on core_gl_ctx BEFORE unloading the ROM
+        vk_to_close = None
         if core.hw_render_enabled:
             sdl2.SDL_GL_MakeCurrent(window, core_gl_ctx)
             gl_fbo.destroy()
             core.trigger_hw_context_destroy()
-            if core.vk_context is not None:
-                core.vk_context.destroy()
-                core.vk_context = None
+            vk_to_close = core.vk_context
+            core.vk_context = None
 
         core.unload_rom()
+
+        if vk_to_close is not None:
+            sdl2.SDL_GL_MakeCurrent(window, core_gl_ctx)
+            vk_to_close.destroy()
 
         # 2. Switch back to SDL2's gl_ctx and reset any leftover GL state
         sdl2.SDL_GL_MakeCurrent(window, gl_ctx)
@@ -3788,17 +3792,22 @@ def run_core(
             sys.stderr.flush()
             os._exit(0)
         ghost_player.stop()
+        if core is not None and core.game_loaded:
+            if core_gl_ctx:
+                sdl2.SDL_GL_MakeCurrent(window, core_gl_ctx)
+            core.unload_rom()
+        if vk_ctx_to_destroy is not None:
+            if core is not None:
+                core.vk_context = None
+            if core_gl_ctx:
+                sdl2.SDL_GL_MakeCurrent(window, core_gl_ctx)
+            vk_ctx_to_destroy.destroy()
         if core is not None:
             if core_gl_ctx:
                 sdl2.SDL_GL_MakeCurrent(window, core_gl_ctx)
             core.close()
-            if core_gl_ctx:
-                sdl2.SDL_GL_MakeCurrent(window, gl_ctx)
-        if vk_ctx_to_destroy is not None:
-            if core_gl_ctx:
-                sdl2.SDL_GL_MakeCurrent(window, core_gl_ctx)
-            vk_ctx_to_destroy.destroy()
         if core_gl_ctx:
+            sdl2.SDL_GL_MakeCurrent(window, None)
             sdl2.SDL_GL_DeleteContext(core_gl_ctx)
         sdl2.SDL_DestroyWindow(window)
         if not used_vulkan:

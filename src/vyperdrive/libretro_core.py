@@ -732,8 +732,10 @@ class LibretroCore:
             self._hw_context_reset_cb()
 
     def trigger_hw_context_destroy(self) -> None:
-        if self._hw_context_destroy_cb:
-            self._hw_context_destroy_cb()
+        cb = self._hw_context_destroy_cb
+        self._hw_context_destroy_cb = None
+        if cb:
+            cb()
 
     # ==============================================================================
 
@@ -1237,7 +1239,7 @@ class LibretroCore:
             handle = self.lib._handle
             core_lower = self.core_name.lower()
             self.lib = None
-            if not any(k in core_lower for k in ("pcee", "pcsx2", "azahar", "citra")):
+            if not any(k in core_lower for k in ("pcee", "pcsx2", "lrps2", "parallel", "azahar", "citra")):
                 try:
                     if sys.platform == "win32":
                         k32 = ctypes.windll.kernel32
