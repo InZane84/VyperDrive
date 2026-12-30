@@ -1,5 +1,5 @@
-from vyperdrive.paths import config_dir as _vd_cfg_dir, data_dir as _vd_data_dir
 # SPDX-License-Identifier: MIT
+''' "This, is the overlord tank!" '''
 
 import io
 import json
@@ -10,11 +10,13 @@ import threading
 import zipfile
 from pathlib import Path
 
+from vyperdrive.paths import config_dir as _vd_cfg_dir, data_dir as _vd_data_dir
+
 from imgui_bundle import hello_imgui, imgui
 
+import platform as _plat
 IS_WIN = sys.platform == "win32"
 CORE_EXT = ".dll" if IS_WIN else ".so"
-import platform as _plat
 _ARCH = "aarch64" if _plat.machine().lower() in ("aarch64", "arm64") else "x86_64"
 BUILDBOT_URL = f"https://buildbot.libretro.com/nightly/windows/{_ARCH}/latest/" if IS_WIN else f"https://buildbot.libretro.com/nightly/linux/{_ARCH}/latest/"
 CONFIG_PATH = _vd_cfg_dir() / "core_downloader.json"

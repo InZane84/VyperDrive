@@ -37,8 +37,11 @@ CORE_TO_LIBRETRO_SYSTEM: dict[str, str] = {
     "picodrive": "Sega - Mega Drive - Genesis",
     "mupen64plus": "Nintendo - Nintendo 64",
     "parallel_n64": "Nintendo - Nintendo 64",
+    "parallel ps2": "Sony - PlayStation 2",
     "pcsx2": "Sony - PlayStation 2",
     "lrps2": "Sony - PlayStation 2",
+    "pcee2": "Sony - PlayStation 2",
+    "playstation 2": "Sony - PlayStation 2",
     "swanstation": "Sony - PlayStation",
     "duckstation": "Sony - PlayStation",
     "pcsx": "Sony - PlayStation",
@@ -173,13 +176,15 @@ def resolve_system_candidates(
             if d not in ordered:
                 ordered.append(d)
         return ordered
+    hints = _EXT_TO_SYSTEM_HINTS.get(ext)
+    if hints:
+        return list(hints)
     low = re.sub(r"[^a-z0-9]+", " ", core_name.lower()).strip()
     for key, sys_name in CORE_TO_LIBRETRO_SYSTEM.items():
         norm_key = re.sub(r"[^a-z0-9]+", " ", key.lower()).strip()
         if norm_key in low:
             return [sys_name]
-    hints = _EXT_TO_SYSTEM_HINTS.get(ext)
-    return list(hints) if hints else []
+    return []
 
 
 def resolve_system_name(
