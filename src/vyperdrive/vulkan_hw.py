@@ -21,6 +21,8 @@ from vyperdrive.libretro_core import (
     CB_VK_WAIT_SYNC_INDEX,
     RETRO_HW_RENDER_INTERFACE_VULKAN,
     RETRO_HW_RENDER_INTERFACE_VULKAN_VERSION,
+    CB_VK_CREATE_INSTANCE_WRAPPER,
+    CB_VK_CREATE_DEVICE_WRAPPER,
     RetroHWRenderContextNegotiationInterfaceVulkan,
     RetroHWRenderInterfaceVulkan,
 )
@@ -357,6 +359,24 @@ def _gl_proc(name: bytes, restype, *argtypes):
     return ctypes.CFUNCTYPE(restype, *argtypes)(addr)
 
 
+def _merge_cstr_array(existing_ptr, existing_count: int, required: tuple[bytes, ...]):
+    items: list[bytes] = []
+    seen: set[bytes] = set()
+    if existing_ptr and existing_count > 0:
+        for i in range(existing_count):
+            raw = existing_ptr[i]
+            if raw and raw not in seen:
+                items.append(raw)
+                seen.add(raw)
+    for req in required:
+        if req not in seen:
+            items.append(req)
+            seen.add(req)
+    if not items:
+        return None, 0, []
+    return (ctypes.c_char_p * len(items))(*items), len(items), items
+
+
 class VulkanHWContext:
     """Zero-copy Vulkan-to-OpenGL interop host for libretro Vulkan cores."""
 
@@ -458,27 +478,59 @@ class VulkanHWContext:
         if not app_info_ptr:
             app_info_ptr = ctypes.addressof(default_app)
 
-        if IS_WIN:
-            inst_ci = VkInstanceCreateInfo(
-                sType=VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
-                pApplicationInfo=app_info_ptr,
-                enabledExtensionCount=0,
-                ppEnabledExtensionNames=None,
-            )
-        else:
-            inst_exts = (ctypes.c_char_p * 2)(
-                b"VK_KHR_external_memory_capabilities",
-                b"VK_KHR_external_semaphore_capabilities",
-            )
-            inst_ci = VkInstanceCreateInfo(
-                sType=VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
-                pApplicationInfo=app_info_ptr,
-                enabledExtensionCount=2,
-                ppEnabledExtensionNames=inst_exts,
-            )
-        res = vkCreateInstance(ctypes.byref(inst_ci), None, ctypes.byref(self.instance))
-        if res != VK_SUCCESS:
-            raise RuntimeError(f"vkCreateInstance failed: {res}")
+        req_inst_exts_tuple = () if IS_WIN else (b"VK_KHR_external_memory_capabilities", b"VK_KHR_external_semaphore_capabilities")
+        if self.negotiation and self.negotiation.interface_version >= 2 and self.negotiation.create_instance:
+            def _inst_wrapper(_opaque, ci_ptr):
+                if not ci_ptr:
+                    return None
+                src = VkInstanceCreateInfo.from_address(ci_ptr)
+                ext_arr, ext_cnt, _keep = _merge_cstr_array(src.ppEnabledExtensionNames, src.enabledExtensionCount, req_inst_exts_tuple)
+                new_ci = VkInstanceCreateInfo(
+                    sType=src.sType,
+                    pNext=src.pNext,
+                    flags=src.flags,
+                    pApplicationInfo=src.pApplicationInfo,
+                    enabledLayerCount=src.enabledLayerCount,
+                    ppEnabledLayerNames=src.ppEnabledLayerNames,
+                    enabledExtensionCount=ext_cnt,
+                    ppEnabledExtensionNames=ext_arr,
+                )
+                out_inst = ctypes.c_void_p(0)
+                r = vkCreateInstance(ctypes.byref(new_ci), None, ctypes.byref(out_inst))
+                if r != VK_SUCCESS:
+                    print(f"[VK] create_instance wrapper failed: {r}", flush=True)
+                    return None
+                return out_inst.value
+
+            cb_inst_wrapper = CB_VK_CREATE_INSTANCE_WRAPPER(_inst_wrapper)
+            inst_val = self.negotiation.create_instance(self._raw_vkGetInstanceProcAddr, app_info_ptr, cb_inst_wrapper, None)
+            if inst_val:
+                self.instance = ctypes.c_void_p(inst_val)
+            else:
+                print("[VK] create_instance returned NULL, falling back to v1", flush=True)
+
+        if not self.instance:
+            if IS_WIN:
+                inst_ci = VkInstanceCreateInfo(
+                    sType=VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
+                    pApplicationInfo=app_info_ptr,
+                    enabledExtensionCount=0,
+                    ppEnabledExtensionNames=None,
+                )
+            else:
+                inst_exts = (ctypes.c_char_p * 2)(
+                    b"VK_KHR_external_memory_capabilities",
+                    b"VK_KHR_external_semaphore_capabilities",
+                )
+                inst_ci = VkInstanceCreateInfo(
+                    sType=VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
+                    pApplicationInfo=app_info_ptr,
+                    enabledExtensionCount=2,
+                    ppEnabledExtensionNames=inst_exts,
+                )
+            res = vkCreateInstance(ctypes.byref(inst_ci), None, ctypes.byref(self.instance))
+            if res != VK_SUCCESS:
+                raise RuntimeError(f"vkCreateInstance failed: {res}")
 
         vkEnumeratePhysicalDevices = self._inst_fn(
             b"vkEnumeratePhysicalDevices",
@@ -505,7 +557,61 @@ class VulkanHWContext:
         )
         req_dev_ext_count = 0 if IS_WIN else 2
 
-        if self.negotiation and self.negotiation.create_device:
+        req_dev_exts_tuple = () if IS_WIN else (b"VK_KHR_external_memory", b"VK_KHR_external_memory_fd")
+        if self.negotiation and self.negotiation.interface_version >= 2 and self.negotiation.create_device2:
+            ctx_out = RetroVulkanContext()
+            def _dev_wrapper(gpu_arg, _opaque, ci_ptr):
+                if not ci_ptr:
+                    return None
+                src = VkDeviceCreateInfo.from_address(ci_ptr)
+                ext_arr, ext_cnt, _keep = _merge_cstr_array(src.ppEnabledExtensionNames, src.enabledExtensionCount, req_dev_exts_tuple)
+                new_ci = VkDeviceCreateInfo(
+                    sType=src.sType,
+                    pNext=src.pNext,
+                    flags=src.flags,
+                    queueCreateInfoCount=src.queueCreateInfoCount,
+                    pQueueCreateInfos=src.pQueueCreateInfos,
+                    enabledLayerCount=src.enabledLayerCount,
+                    ppEnabledLayerNames=src.ppEnabledLayerNames,
+                    enabledExtensionCount=ext_cnt,
+                    ppEnabledExtensionNames=ext_arr,
+                    pEnabledFeatures=src.pEnabledFeatures,
+                )
+                out_dev = ctypes.c_void_p(0)
+                vk_cd = self._inst_fn(
+                    b"vkCreateDevice",
+                    ctypes.c_int,
+                    ctypes.c_void_p,
+                    ctypes.POINTER(VkDeviceCreateInfo),
+                    ctypes.c_void_p,
+                    ctypes.POINTER(ctypes.c_void_p),
+                )
+                r = vk_cd(ctypes.c_void_p(gpu_arg), ctypes.byref(new_ci), None, ctypes.byref(out_dev))
+                if r != VK_SUCCESS:
+                    print(f"[VK] create_device2 wrapper failed: {r}", flush=True)
+                    return None
+                return out_dev.value
+
+            cb_dev_wrapper = CB_VK_CREATE_DEVICE_WRAPPER(_dev_wrapper)
+            ok = self.negotiation.create_device2(
+                ctypes.byref(ctx_out),
+                self.instance,
+                self.gpu,
+                None,
+                self._raw_vkGetInstanceProcAddr,
+                cb_dev_wrapper,
+                None,
+            )
+            if ok and ctx_out.device:
+                self.gpu = ctypes.c_void_p(ctx_out.gpu) if ctx_out.gpu else self.gpu
+                self.device = ctypes.c_void_p(ctx_out.device)
+                self.queue = ctypes.c_void_p(ctx_out.queue)
+                self.queue_index = int(ctx_out.queue_family_index)
+                self.core_created_device = True
+            else:
+                print("[VK] create_device2 failed, falling back to v1", flush=True)
+
+        if not self.device and self.negotiation and self.negotiation.create_device:
             ctx_out = RetroVulkanContext()
             ok = self.negotiation.create_device(
                 ctypes.byref(ctx_out),

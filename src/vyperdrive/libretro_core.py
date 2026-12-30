@@ -34,6 +34,7 @@ RETRO_ENVIRONMENT_SET_GEOMETRY = 37
 RETRO_ENVIRONMENT_EXPERIMENTAL = 0x10000
 RETRO_ENVIRONMENT_GET_HW_RENDER_INTERFACE = 41 | RETRO_ENVIRONMENT_EXPERIMENTAL
 RETRO_ENVIRONMENT_SET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE = 43 | RETRO_ENVIRONMENT_EXPERIMENTAL
+RETRO_ENVIRONMENT_GET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_SUPPORT = 73 | RETRO_ENVIRONMENT_EXPERIMENTAL
 RETRO_ENVIRONMENT_GET_CORE_OPTIONS_VERSION = 52
 RETRO_ENVIRONMENT_SET_CORE_OPTIONS = 53
 RETRO_ENVIRONMENT_SET_CORE_OPTIONS_INTL = 54
@@ -47,9 +48,9 @@ RETRO_ENVIRONMENT_SET_CORE_OPTIONS_UPDATE_DISPLAY_CALLBACK = 69
 
 RETRO_HW_CONTEXT_VULKAN = 6
 RETRO_HW_RENDER_INTERFACE_VULKAN = 0
-RETRO_HW_RENDER_INTERFACE_VULKAN_VERSION = 1
+RETRO_HW_RENDER_INTERFACE_VULKAN_VERSION = 5
 RETRO_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_VULKAN = 0
-RETRO_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_VULKAN_VERSION = 1
+RETRO_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_VULKAN_VERSION = 2
 
 # Pixel formats
 RETRO_PIXEL_FORMAT_0RGB1555 = 0
@@ -412,6 +413,44 @@ CB_VK_CREATE_DEVICE = ctypes.CFUNCTYPE(
     ctypes.c_void_p,  # const VkPhysicalDeviceFeatures *required_features
 )
 CB_VK_DESTROY_DEVICE = ctypes.CFUNCTYPE(None)
+CB_VK_CREATE_INSTANCE_WRAPPER = ctypes.CFUNCTYPE(
+    ctypes.c_void_p,
+    ctypes.c_void_p,
+    ctypes.c_void_p,
+)
+CB_VK_CREATE_INSTANCE = ctypes.CFUNCTYPE(
+    ctypes.c_void_p,
+    ctypes.c_void_p,
+    ctypes.c_void_p,
+    CB_VK_CREATE_INSTANCE_WRAPPER,
+    ctypes.c_void_p,
+)
+CB_VK_CREATE_DEVICE_WRAPPER = ctypes.CFUNCTYPE(
+    ctypes.c_void_p,
+    ctypes.c_void_p,
+    ctypes.c_void_p,
+    ctypes.c_void_p,
+)
+CB_VK_CREATE_DEVICE2 = ctypes.CFUNCTYPE(
+    ctypes.c_bool,
+    ctypes.c_void_p,
+    ctypes.c_void_p,
+    ctypes.c_void_p,
+    ctypes.c_void_p,
+    ctypes.c_void_p,
+    CB_VK_CREATE_DEVICE_WRAPPER,
+    ctypes.c_void_p,
+)
+
+
+class RetroHWRenderContextNegotiationInterfaceVulkanV1(ctypes.Structure):
+    _fields_ = [
+        ("interface_type", ctypes.c_int),
+        ("interface_version", ctypes.c_uint),
+        ("get_application_info", CB_VK_GET_APPLICATION_INFO),
+        ("create_device", CB_VK_CREATE_DEVICE),
+        ("destroy_device", CB_VK_DESTROY_DEVICE),
+    ]
 
 
 class RetroHWRenderContextNegotiationInterfaceVulkan(ctypes.Structure):
@@ -421,6 +460,8 @@ class RetroHWRenderContextNegotiationInterfaceVulkan(ctypes.Structure):
         ("get_application_info", CB_VK_GET_APPLICATION_INFO),
         ("create_device", CB_VK_CREATE_DEVICE),
         ("destroy_device", CB_VK_DESTROY_DEVICE),
+        ("create_instance", CB_VK_CREATE_INSTANCE),
+        ("create_device2", CB_VK_CREATE_DEVICE2),
     ]
 
 
@@ -902,17 +943,38 @@ class LibretroCore:
             hw.get_proc_address = self._cb_hw_get_proc_ptr.value
             return True
 
+        elif cmd == RETRO_ENVIRONMENT_GET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_SUPPORT:
+            neg = RetroHWRenderContextNegotiationInterface.from_address(data)
+            if neg.interface_type == RETRO_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_VULKAN:
+                neg.interface_version = RETRO_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_VULKAN_VERSION
+                return True
+            return False
+
         elif cmd == RETRO_ENVIRONMENT_SET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE:
             neg = RetroHWRenderContextNegotiationInterface.from_address(data)
             if neg.interface_type == RETRO_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_VULKAN:
-                vneg = RetroHWRenderContextNegotiationInterfaceVulkan.from_address(data)
-                self.vk_negotiation = RetroHWRenderContextNegotiationInterfaceVulkan(
-                    interface_type=vneg.interface_type,
-                    interface_version=vneg.interface_version,
-                    get_application_info=vneg.get_application_info,
-                    create_device=vneg.create_device,
-                    destroy_device=vneg.destroy_device,
-                )
+                if neg.interface_version >= 2:
+                    vneg = RetroHWRenderContextNegotiationInterfaceVulkan.from_address(data)
+                    self.vk_negotiation = RetroHWRenderContextNegotiationInterfaceVulkan(
+                        interface_type=vneg.interface_type,
+                        interface_version=vneg.interface_version,
+                        get_application_info=vneg.get_application_info,
+                        create_device=vneg.create_device,
+                        destroy_device=vneg.destroy_device,
+                        create_instance=vneg.create_instance,
+                        create_device2=vneg.create_device2,
+                    )
+                else:
+                    vneg = RetroHWRenderContextNegotiationInterfaceVulkanV1.from_address(data)
+                    self.vk_negotiation = RetroHWRenderContextNegotiationInterfaceVulkan(
+                        interface_type=vneg.interface_type,
+                        interface_version=vneg.interface_version,
+                        get_application_info=vneg.get_application_info,
+                        create_device=vneg.create_device,
+                        destroy_device=vneg.destroy_device,
+                        create_instance=CB_VK_CREATE_INSTANCE(),
+                        create_device2=CB_VK_CREATE_DEVICE2(),
+                    )
                 return True
             return False
 
