@@ -3497,8 +3497,7 @@ def run_core(
                     hw_aspect = core.frame_width / max(1.0, float(core.frame_height))
                 (sdx, sdy, sdw, sdh), hw_gl_rect = _calc_dock_rects(win_w.value, win_h.value, hw_aspect)
                 sdl_dst = sdl2.SDL_Rect(sdx, sdy, sdw, sdh)
-                is_xemu = any(k in f"{core.core_name} {core_path or ''}".lower() for k in ("xemu", "xbox"))
-                eff_bottom_left = False if (is_xemu and core.vk_context is not None) else core.hw_bottom_left_origin
+                eff_bottom_left = False if core.vk_context is not None else core.hw_bottom_left_origin
                 if core.vk_context is not None:
                     ext_tex = core.vk_context.submit_and_blit_to_gl_tex(
                         core.frame_width, core.frame_height
