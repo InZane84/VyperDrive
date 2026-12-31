@@ -3309,7 +3309,7 @@ def run_core(
                             idle_frames = 0
                             title_scout_tried = True
                             if scout_engine.active:
-                                scout_engine.stop()
+                                scout_engine.stop(close_pano=False)
                         else:
                             idle_frames += 1
                             boot_frames += 1

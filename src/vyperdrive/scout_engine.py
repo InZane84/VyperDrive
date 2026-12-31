@@ -130,7 +130,90 @@ def _scout_worker(idx: int, core_so: str, rom_path: str, core_opts: dict, state_
         shutil.rmtree(saves, ignore_errors=True)
 
 def _pano_subprocess_worker(core_so: str, rom_path: str, core_opts: dict, in_q, out_q, stop_evt) -> None:
-    return
+    tmp_dir = Path(tempfile.gettempdir()) / f'vyperdrive_pano_{os.getpid()}'
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    sh = None
+    try:
+        w_so = tmp_dir / f'pano_1_{Path(core_so).name}'
+        shutil.copyfile(core_so, w_so)
+        saves = tmp_dir / 'saves_1'
+        saves.mkdir(parents=True, exist_ok=True)
+        sh = load_emulation_core(str(w_so), save_dir=saves)
+        for k, v in (core_opts or {}).items():
+            try:
+                sh.set_core_option(k, v)
+            except Exception:
+                pass
+        fg_opts = (
+            ('mesen_snes_hide_bg_layer_1', 'disabled'),
+            ('mesen_snes_hide_bg_layer_2', 'enabled'),
+            ('mesen_snes_hide_bg_layer_3', 'disabled'),
+            ('mesen_snes_hide_bg_layer_4', 'enabled'),
+            ('mesen_snes_hide_sprites', 'enabled'),
+        )
+        obj_opts = (
+            ('mesen_snes_hide_bg_layer_1', 'enabled'),
+            ('mesen_snes_hide_bg_layer_2', 'enabled'),
+            ('mesen_snes_hide_bg_layer_3', 'enabled'),
+            ('mesen_snes_hide_bg_layer_4', 'enabled'),
+            ('mesen_snes_hide_sprites', 'disabled'),
+        )
+        for opt_k, opt_v in fg_opts:
+            sh.set_core_option(opt_k, opt_v)
+        sh.load_rom(Path(rom_path))
+        for opt_k, opt_v in fg_opts:
+            sh.set_core_option(opt_k, opt_v)
+        sh.step_frame()
+        cur_mode = 'fg'
+        while not stop_evt.is_set():
+            try:
+                msg = in_q.get(timeout=0.03)
+            except Exception:
+                continue
+            if msg is None:
+                break
+            kind, snap, mx, my = msg
+            if not sh.deserialize_state(snap):
+                continue
+            mode_changed = kind != cur_mode
+            if mode_changed:
+                opts = fg_opts if kind == 'fg' else obj_opts
+                for opt_k, opt_v in opts:
+                    sh.set_core_option(opt_k, opt_v)
+                cur_mode = kind
+            for b in range(16):
+                sh.set_button(0, b, False)
+            sh.step_frame()
+            if mode_changed:
+                sh.step_frame()
+            getattr(sh, 'audio_buffer', []).clear()
+            pb = _grab_playfield_bgr(sh)
+            if pb is None or pb.size == 0:
+                continue
+            if kind == 'fg':
+                if float(np.mean(pb)) < 4.0:
+                    continue
+                rgba = cv2.cvtColor(pb, cv2.COLOR_BGR2RGBA)
+                rgba[:, :, 3] = 255
+            else:
+                bg_c = np.median(pb[::8, ::8].reshape(-1, 3), axis=0).astype(np.int16)
+                diff = np.max(np.abs(pb.astype(np.int16) - bg_c), axis=2)
+                rgba = cv2.cvtColor(pb, cv2.COLOR_BGR2RGBA)
+                rgba[:, :, 3] = np.where(diff > 10, 255, 0).astype(np.uint8)
+            try:
+                out_q.put_nowait((kind, mx, my, rgba))
+            except Exception:
+                pass
+    except Exception:
+        import traceback
+        traceback.print_exc()
+    finally:
+        if sh is not None:
+            try:
+                sh.close()
+            except Exception:
+                pass
+        shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
 class ScoutEngine:
@@ -180,7 +263,6 @@ class ScoutEngine:
         self.canvas_dirty = True
 
     def start(self, core_path: Path, rom_path: Path, root_state: bytes, core_options: Optional[dict] = None, mode_label: str = "LIVE MAP", graph_path: Optional[Path] = None) -> bool:
-        self.stop()
         self.graph_path = graph_path
         k_start = self._quantize(self._live_x, self._live_y)
         self.nodes.setdefault(k_start, {"stage": 1, "gx": k_start[1], "gy": k_start[2], "kind": "path", "live": True})
@@ -218,8 +300,9 @@ class ScoutEngine:
         self._in_flight = False
         return True
 
-    def stop(self) -> None:
-        self._close_pano_shadows()
+    def stop(self, close_pano: bool = True) -> None:
+        if close_pano:
+            self._close_pano_shadows()
         if self.active and self.graph_path:
             self._save_graph(self.graph_path)
         self.active = False
@@ -308,6 +391,8 @@ class ScoutEngine:
                     pass
         proc = getattr(self, "_pano_proc", None)
         if proc is not None:
+            import traceback as _tb
+            print(f'[PANO] closing pid={proc.pid} host={os.getpid()} self={id(self)} from={_tb.format_stack(limit=4)[:-1]}', flush=True)
             if proc.is_alive():
                 proc.join(timeout=0.25)
                 if proc.is_alive():
@@ -326,32 +411,149 @@ class ScoutEngine:
         patches.clear()
         return res
 
-    def _ensure_live_map_canvas(self) -> None:
+    def _ensure_live_map_canvas(self, rom_path: Optional[Path] = None) -> None:
         if getattr(self, '_map_rgba', None) is not None:
             return
         self.MAP_W, self.MAP_H = 4096, 768
-        self._map_rgba = np.zeros((self.MAP_H, self.MAP_W, 4), dtype=np.uint8)
         self._map_bg_rgba = np.zeros((self.MAP_H, self.MAP_W, 4), dtype=np.uint8)
-        self._map_prev_box = None
+        self._map_rgba = np.zeros((self.MAP_H, self.MAP_W, 4), dtype=np.uint8)
         self._map_prev_pb = None
+        self._map_prev_obj_box = None
         self._map_mx, self._map_my = 320, 280
         self._map_max_x = 320
         self._map_base_cx = None
         self._map_base_cy = None
+        self._map_last_fg_xy = None
+        self._map_full_dirty = False
+        self._map_save_path = None
+        if rom_path is not None:
+            d = Path.home() / '.local' / 'share' / 'vyperdrive' / 'maps'
+            d.mkdir(parents=True, exist_ok=True)
+            self._map_save_path = d / f'{Path(rom_path).stem}_fg.npz'
+            if self._map_save_path.exists():
+                try:
+                    data = np.load(self._map_save_path)
+                    bg = data['bg_rgba']
+                    if bg.shape == (self.MAP_H, self.MAP_W, 4):
+                        self._map_bg_rgba[:] = bg
+                        self._map_rgba[:] = bg
+                        self._map_full_dirty = True
+                except Exception:
+                    pass
+        import atexit as _atexit
+        _atexit.register(self.save_live_map)
+
+    def save_live_map(self, async_save: bool = False) -> None:
+        sp = getattr(self, '_map_save_path', None)
+        bg = getattr(self, '_map_bg_rgba', None)
+        if sp is None or bg is None:
+            return
+        snap = bg.copy()
+        def _write() -> None:
+            try:
+                np.savez_compressed(sp, bg_rgba=snap)
+            except Exception:
+                pass
+        if async_save:
+            import threading as _th
+            if not getattr(self, '_map_saving', False):
+                self._map_saving = True
+                def _run() -> None:
+                    try:
+                        _write()
+                    finally:
+                        self._map_saving = False
+                _th.Thread(target=_run, daemon=True).start()
+        else:
+            _write()
 
     def get_live_map_canvas(self) -> Optional[np.ndarray]:
         return getattr(self, '_map_rgba', None)
 
-    def update_live_panorama(self, core, core_path: Optional[Path], rom_path: Optional[Path], enabled: bool) -> None:
-        if getattr(self, '_pano_proc', None) is not None:
+    def _ensure_pano_shadows(self, core, core_path: Optional[Path], rom_path: Optional[Path]) -> bool:
+        proc = getattr(self, '_pano_proc', None)
+        if proc is not None and proc.is_alive():
+            return True
+        if proc is not None:
+            self._pano_fails = getattr(self, '_pano_fails', 0) + 1
+            print(f'[PANO] worker exited (code={proc.exitcode}, fails={self._pano_fails})', flush=True)
             self._close_pano_shadows()
-        if not enabled:
+        if getattr(self, '_pano_fails', 0) >= 2:
+            return False
+        cp = core_path or getattr(core, 'core_path', None)
+        if not cp or not rom_path or not Path(cp).exists():
+            return False
+        import multiprocessing as _mp
+        ctx = _mp.get_context('spawn')
+        self._pano_stop_evt = ctx.Event()
+        self._pano_in_q = ctx.Queue(maxsize=2)
+        self._pano_out_q = ctx.Queue(maxsize=6)
+        core_opts = dict(getattr(core, 'core_options', None) or {})
+        self._pano_proc = ctx.Process(
+            target=_pano_subprocess_worker,
+            args=(str(cp), str(rom_path), core_opts, self._pano_in_q, self._pano_out_q, self._pano_stop_evt),
+            daemon=True,
+        )
+        self._pano_rom = str(rom_path)
+        self._pano_proc.start()
+        print(f'[PANO] started 1 worker pid={self._pano_proc.pid} host={os.getpid()} self={id(self)}', flush=True)
+        return True
+
+    def update_live_panorama(self, core, core_path: Optional[Path], rom_path: Optional[Path], enabled: bool) -> None:
+        if not enabled or rom_path is None:
             return
-        self._ensure_live_map_canvas()
+        if getattr(self, '_pano_proc', None) is not None and getattr(self, '_pano_rom', None) not in (None, str(rom_path)):
+            self._close_pano_shadows()
+        self._ensure_live_map_canvas(rom_path)
         patches = getattr(self, '_s1_patches', None)
         if patches is None:
             patches = []
             self._s1_patches = patches
+        if getattr(self, '_map_full_dirty', False):
+            patches.append((0, 0, self._map_rgba.copy()))
+            self._map_full_dirty = False
+        out_q = getattr(self, '_pano_out_q', None)
+        if out_q is not None:
+            latest_obj = None
+            for _ in range(12):
+                try:
+                    kind, mx_c, my_c, rgba = out_q.get_nowait()
+                except Exception:
+                    break
+                fh, fw = rgba.shape[:2]
+                x0, y0 = max(0, mx_c), max(0, my_c)
+                x1, y1 = min(self.MAP_W, mx_c + fw), min(self.MAP_H, my_c + fh)
+                if x1 <= x0 or y1 <= y0:
+                    continue
+                sub = rgba[(y0 - my_c):(y1 - my_c), (x0 - mx_c):(x1 - mx_c)]
+                if kind == 'fg':
+                    self._map_bg_rgba[y0:y1, x0:x1] = sub
+                    pob = getattr(self, '_map_prev_obj_box', None)
+                    if pob is None or x1 <= pob[0] or x0 >= pob[2] or y1 <= pob[1] or y0 >= pob[3]:
+                        self._map_rgba[y0:y1, x0:x1] = sub
+                        patches.append((x0, y0, sub.copy()))
+                else:
+                    latest_obj = (x0, y0, x1, y1, sub)
+            if latest_obj is not None:
+                x0, y0, x1, y1, obj_sub = latest_obj
+                pob = getattr(self, '_map_prev_obj_box', None)
+                if pob is not None and pob != (x0, y0, x1, y1):
+                    px0, py0, px1, py1 = pob
+                    rest = self._map_bg_rgba[py0:py1, px0:px1].copy()
+                    self._map_rgba[py0:py1, px0:px1] = rest
+                    patches.append((px0, py0, rest))
+                comp = self._map_bg_rgba[y0:y1, x0:x1].copy()
+                mask = obj_sub[:, :, 3] > 0
+                comp[mask] = obj_sub[mask]
+                self._map_rgba[y0:y1, x0:x1] = comp
+                self._map_prev_obj_box = (x0, y0, x1, y1)
+                patches.append((x0, y0, comp))
+            if len(patches) > 12:
+                patches[:] = [(0, 0, self._map_rgba.copy())]
+        tick = getattr(self, '_pano_tick', 0) + 1
+        self._pano_tick = tick
+        if (tick % 2) != 0:
+            return
         pb = _grab_playfield_bgr(core)
         if pb is None:
             return
@@ -393,32 +595,29 @@ class ScoutEngine:
         sy_p = max(0, min(sh_h - 1, sy_s - int(int(getattr(core, 'frame_height', 224) or 224) * 0.22)))
         self._live_x = max(0, min(self.MAP_W - 1, mx + sx_s))
         self._live_y = max(0, min(self.MAP_H - 1, my + sy_p))
-        x0, y0 = max(0, mx), max(0, my)
-        x1, y1 = min(self.MAP_W, mx + sh_w), min(self.MAP_H, my + sh_h)
-        if x1 > x0 and y1 > y0:
-            l_rgba = cv2.cvtColor(pb[(y0 - my):(y1 - my), (x0 - mx):(x1 - mx)], cv2.COLOR_BGR2RGBA)
-            l_rgba[:, :, 3] = 255
-            bg_sub = self._map_bg_rgba[y0:y1, x0:x1]
-            unexp = bg_sub[:, :, 3] == 0
-            bg_sub[unexp] = l_rgba[unexp]
-            bmask = np.ones((y1 - y0, x1 - x0), dtype=bool)
-            rsx, rsy = (mx + sx_s) - x0, (my + sy_p) - y0
-            sx0, sx1 = max(0, rsx - 24), min(x1 - x0, rsx + 24)
-            sy0, sy1 = max(0, rsy - 44), min(y1 - y0, rsy + 16)
-            if sx1 > sx0 and sy1 > sy0:
-                bmask[sy0:sy1, sx0:sx1] = False
-            bg_sub[bmask] = l_rgba[bmask]
-            pbx = getattr(self, '_map_prev_box', None)
-            if pbx is not None and pbx != (x0, y0, x1, y1):
-                px0, py0, px1, py1 = pbx
-                rest = self._map_bg_rgba[py0:py1, px0:px1].copy()
-                self._map_rgba[py0:py1, px0:px1] = rest
-                patches.append((px0, py0, rest))
-            self._map_prev_box = (x0, y0, x1, y1)
-            self._map_rgba[y0:y1, x0:x1] = l_rgba
-            patches.append((x0, y0, l_rgba))
-            if len(patches) > 12:
-                patches[:] = [(0, 0, self._map_rgba.copy())]
+        if self._ensure_pano_shadows(core, core_path, rom_path):
+            in_q = getattr(self, '_pano_in_q', None)
+            if in_q is not None:
+                last_fg = getattr(self, '_map_last_fg_xy', None)
+                need_fg = last_fg is None or abs(mx - last_fg[0]) >= 48 or abs(my - last_fg[1]) >= 24
+                if need_fg or in_q.empty():
+                    try:
+                        snap = core.serialize_state()
+                        if snap:
+                            if need_fg:
+                                while in_q.full():
+                                    try:
+                                        in_q.get_nowait()
+                                    except Exception:
+                                        break
+                                in_q.put_nowait(('fg', snap, mx, my))
+                                self._map_last_fg_xy = (mx, my)
+                            else:
+                                in_q.put_nowait(('obj', snap, mx, my))
+                    except Exception:
+                        pass
+        if (tick % 300) == 0:
+            self.save_live_map(async_save=True)
 
 
     def update_live_player(self, core) -> None:
