@@ -130,116 +130,8 @@ def _scout_worker(idx: int, core_so: str, rom_path: str, core_opts: dict, state_
         shutil.rmtree(saves, ignore_errors=True)
 
 def _pano_subprocess_worker(core_so: str, rom_path: str, core_opts: dict, in_q, out_q, stop_evt) -> None:
-    from .maps.snes.cv4.stage_1 import STAGE_1_HEIGHT, STAGE_1_WIDTH, get_stage_1_rgba
+    return
 
-    tmp_dir = Path(tempfile.gettempdir()) / f"vyperdrive_pano_{os.getpid()}"
-    tmp_dir.mkdir(parents=True, exist_ok=True)
-    shadows = []
-    try:
-        w_so = tmp_dir / f"pano_0_{Path(core_so).name}"
-        shutil.copyfile(core_so, w_so)
-        saves = tmp_dir / "saves_0"
-        saves.mkdir(parents=True, exist_ok=True)
-        sh = load_emulation_core(str(w_so), save_dir=saves)
-        for k, v in (core_opts or {}).items():
-            sh.set_core_option(k, v)
-        # Disable SNES OBJ/sprite layer in shadow core so no player/enemy sprites pollute the map
-        for opt_k, opt_v in (
-            ("snes9x_layer_5", "disabled"),
-            ("snes9x_layer_obj", "disabled"),
-            ("mesen_snes_hide_sprites", "true"),
-            ("mesen_snes_disable_sprites", "true"),
-        ):
-            sh.set_core_option(opt_k, opt_v)
-        sh.load_rom(Path(rom_path))
-        shadows.append(sh)
-
-        base_rgba = get_stage_1_rgba()
-        ref_rgb = base_rgba[:, :, :3]
-        ref_small = cv2.resize(
-            cv2.cvtColor(ref_rgb, cv2.COLOR_RGB2GRAY),
-            (STAGE_1_WIDTH // 2, STAGE_1_HEIGHT // 2),
-            interpolation=cv2.INTER_AREA,
-        )
-        prev_rects: list[tuple[int, int, int, int]] = []
-
-        while not stop_evt.is_set():
-            try:
-                job = in_q.get(timeout=0.05)
-            except Exception:
-                continue
-            if job is None:
-                break
-            snap, _live_x, _live_pb = job
-            if not sh.deserialize_state(snap):
-                continue
-            for b in range(16):
-                sh.set_button(0, b, False)
-            sh.step_frame()
-            getattr(sh, "audio_buffer", []).clear()
-            pb = _grab_playfield_bgr(sh)
-
-            work_rgba = base_rgba.copy()
-            dirty_boxes: list[tuple[int, int, int, int]] = list(prev_rects)
-            prev_rects.clear()
-
-            if pb is not None:
-                mean_luma = float(np.mean(pb))
-                if 18.0 <= mean_luma <= 235.0:
-                    sh_h, sh_w = pb.shape[:2]
-                    crop = pb[16 : sh_h - 16, 24 : sh_w - 24]
-                    patch_sm = cv2.resize(
-                        cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY),
-                        (crop.shape[1] // 2, crop.shape[0] // 2),
-                        interpolation=cv2.INTER_AREA,
-                    )
-                    ph, pw = patch_sm.shape[:2]
-                    if ph < ref_small.shape[0] and pw < ref_small.shape[1]:
-                        res = cv2.matchTemplate(ref_small, patch_sm, cv2.TM_CCOEFF_NORMED)
-                        _, max_val, _, max_loc = cv2.minMaxLoc(res)
-                        if max_val >= 0.52:
-                            mx = max_loc[0] * 2 - 24
-                            my = max_loc[1] * 2 - 16
-                            x0, y0 = max(0, mx), max(0, my)
-                            x1, y1 = min(STAGE_1_WIDTH, mx + sh_w), min(STAGE_1_HEIGHT, my + sh_h)
-                            if x1 > x0 and y1 > y0:
-                                live_rgb = cv2.cvtColor(pb[(y0 - my) : (y1 - my), (x0 - mx) : (x1 - mx)], cv2.COLOR_BGR2RGB)
-                                ref_sub = base_rgba[y0:y1, x0:x1, :3]
-                                diff = np.max(np.abs(live_rgb.astype(np.int16) - ref_sub.astype(np.int16)), axis=2)
-                                fg_mask = (diff > 28) & (base_rgba[y0:y1, x0:x1, 3] > 0)
-                                if np.any(fg_mask):
-                                    dst = work_rgba[y0:y1, x0:x1]
-                                    dst[fg_mask, :3] = live_rgb[fg_mask]
-                                    dst[fg_mask, 3] = 255
-                                    prev_rects.append((x0, y0, x1, y1))
-                                    dirty_boxes.append((x0, y0, x1, y1))
-
-            new_patches: list[tuple[int, int, np.ndarray]] = []
-            if dirty_boxes:
-                ux0 = min(b[0] for b in dirty_boxes)
-                uy0 = min(b[1] for b in dirty_boxes)
-                ux1 = max(b[2] for b in dirty_boxes)
-                uy1 = max(b[3] for b in dirty_boxes)
-                if ux1 > ux0 and uy1 > uy0:
-                    new_patches.append((ux0, uy0, work_rgba[uy0:uy1, ux0:ux1].copy()))
-
-            if new_patches:
-                while out_q.full():
-                    try:
-                        out_q.get_nowait()
-                    except Exception:
-                        break
-                try:
-                    out_q.put_nowait(new_patches)
-                except Exception:
-                    pass
-    finally:
-        for sh in shadows:
-            try:
-                sh.close()
-            except Exception:
-                pass
-        shutil.rmtree(tmp_dir, ignore_errors=True)
 
 class ScoutEngine:
     def __init__(self, workers: int = 4, max_state_bytes: int = 4194304) -> None:
@@ -434,106 +326,100 @@ class ScoutEngine:
         patches.clear()
         return res
 
+    def _ensure_live_map_canvas(self) -> None:
+        if getattr(self, '_map_rgba', None) is not None:
+            return
+        self.MAP_W, self.MAP_H = 4096, 768
+        self._map_rgba = np.zeros((self.MAP_H, self.MAP_W, 4), dtype=np.uint8)
+        self._map_bg_rgba = np.zeros((self.MAP_H, self.MAP_W, 4), dtype=np.uint8)
+        self._map_prev_box = None
+        self._map_prev_pb = None
+        self._map_mx, self._map_my = 320, 280
+        self._map_max_x = 320
+        self._map_base_cx = None
+        self._map_base_cy = None
+
+    def get_live_map_canvas(self) -> Optional[np.ndarray]:
+        return getattr(self, '_map_rgba', None)
+
     def update_live_panorama(self, core, core_path: Optional[Path], rom_path: Optional[Path], enabled: bool) -> None:
-        if getattr(self, "_pano_proc", None) is not None:
+        if getattr(self, '_pano_proc', None) is not None:
             self._close_pano_shadows()
         if not enabled:
             return
-        tick = getattr(self, "_pano_tick", 0) + 1
-        self._pano_tick = tick
-        if (tick % 2) != 0:
-            return
-
-        pb = _grab_playfield_bgr(core)
-        if pb is None:
-            return
-        mean_luma = float(np.mean(pb))
-        if mean_luma < 18.0 or mean_luma > 235.0:
-            return
-
-        from .maps.snes.cv4.stage_1 import STAGE_1_HEIGHT, STAGE_1_WIDTH, get_stage_1_rgba
-
-        base_rgba = getattr(self, "_s1_base_rgba", None)
-        ref_small = getattr(self, "_s1_ref_small", None)
-        if base_rgba is None or ref_small is None:
-            base_rgba = get_stage_1_rgba()
-            ref_small = cv2.resize(
-                cv2.cvtColor(base_rgba[:, :, :3], cv2.COLOR_RGB2GRAY),
-                (STAGE_1_WIDTH // 2, STAGE_1_HEIGHT // 2),
-                interpolation=cv2.INTER_AREA,
-            )
-            self._s1_base_rgba = base_rgba
-            self._s1_ref_small = ref_small
-
-        sh_h, sh_w = pb.shape[:2]
-        crop = pb[16 : sh_h - 16, 24 : sh_w - 24]
-        patch_sm = cv2.resize(
-            cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY),
-            (crop.shape[1] // 2, crop.shape[0] // 2),
-            interpolation=cv2.INTER_AREA,
-        )
-        ph, pw = patch_sm.shape[:2]
-        if ph >= ref_small.shape[0] or pw >= ref_small.shape[1]:
-            return
-
-        last_mx = getattr(self, "_s1_last_mx", None)
-        if last_mx is not None:
-            x_min = max(0, (last_mx // 2) - 160)
-            x_max = min(STAGE_1_WIDTH // 2, (last_mx // 2) + pw + 160)
-        else:
-            x_min, x_max = 0, STAGE_1_WIDTH // 2
-
-        if (x_max - x_min) <= pw:
-            x_min, x_max = 0, STAGE_1_WIDTH // 2
-
-        res = cv2.matchTemplate(ref_small[:, x_min:x_max], patch_sm, cv2.TM_CCOEFF_NORMED)
-        _, max_val, _, max_loc = cv2.minMaxLoc(res)
-        if max_val < 0.55 and (x_min > 0 or x_max < STAGE_1_WIDTH // 2):
-            res = cv2.matchTemplate(ref_small, patch_sm, cv2.TM_CCOEFF_NORMED)
-            _, max_val, _, max_loc = cv2.minMaxLoc(res)
-            x_min = 0
-        if max_val < 0.55:
-            return
-
-        mx = (x_min + max_loc[0]) * 2 - 24
-        my = max_loc[1] * 2 - 16
-        self._s1_last_mx = mx
-
-        # Exact screen-to-map Simon position so the player marker matches the live frame 1:1
-        sx_scr = int(getattr(self, "_last_simon_x", 128) or 128) & 0xFF
-        sy_scr = int(getattr(self, "_last_simon_y", 160) or 160) & 0xFF
-        top_crop = int(int(getattr(core, "frame_height", 224) or 224) * 0.22)
-        sy_pb = max(0, min(sh_h - 1, sy_scr - top_crop))
-        self._live_x = max(0, min(STAGE_1_WIDTH - 1, mx + sx_scr))
-        self._live_y = max(0, min(STAGE_1_HEIGHT - 1, my + sy_pb))
-
-        x0, y0 = max(0, mx), max(0, my)
-        x1, y1 = min(STAGE_1_WIDTH, mx + sh_w), min(STAGE_1_HEIGHT, my + sh_h)
-        if x1 <= x0 or y1 <= y0:
-            return
-
-        live_rgb = cv2.cvtColor(pb[(y0 - my) : (y1 - my), (x0 - mx) : (x1 - mx)], cv2.COLOR_BGR2RGB)
-        ref_sub = base_rgba[y0:y1, x0:x1, :3]
-        gain = float(np.mean(ref_sub) + 1.0) / float(np.mean(live_rgb) + 1.0)
-        norm_rgb = np.clip(live_rgb.astype(np.float32) * gain, 0, 255).astype(np.uint8)
-
-        # Direct 1:1 live screen composite over valid stage pixels (no Simon cutout, no parallax ghosting)
-        work_sub = base_rgba[y0:y1, x0:x1].copy()
-        valid = work_sub[:, :, 3] > 0
-        work_sub[valid, :3] = norm_rgb[valid]
-        work_sub[valid, 3] = 255
-
-        prev_box = getattr(self, "_s1_prev_box", None)
-        self._s1_prev_box = (x0, y0, x1, y1)
-        patches = getattr(self, "_s1_patches", None)
+        self._ensure_live_map_canvas()
+        patches = getattr(self, '_s1_patches', None)
         if patches is None:
             patches = []
             self._s1_patches = patches
-        patches.clear()
-        if prev_box is not None and prev_box != (x0, y0, x1, y1):
-            px0, py0, px1, py1 = prev_box
-            patches.append((px0, py0, base_rgba[py0:py1, px0:px1].copy()))
-        patches.append((x0, y0, work_sub))
+        pb = _grab_playfield_bgr(core)
+        if pb is None:
+            return
+        ml = float(np.mean(pb))
+        if ml < 18.0 or ml > 235.0:
+            self._map_prev_pb = None
+            return
+        sh_h, sh_w = pb.shape[:2]
+        cam_ok = False
+        try:
+            view = core.get_memory_view(2) if hasattr(core, 'get_memory_view') else None
+            if view is not None and len(view) >= 0x0020:
+                cx = int.from_bytes(view[0x001C:0x001E], 'little')
+                cy = int.from_bytes(view[0x001E:0x0020], 'little')
+                if 0 <= cx < 3600 and 0 <= cy < 512:
+                    if self._map_base_cx is None or abs((cx - self._map_base_cx) - (self._map_mx - 320)) > 256:
+                        origin_x = self._map_max_x if self._map_base_cx is None else min(self.MAP_W - sh_w - 64, self._map_max_x + 32)
+                        self._map_base_cx = cx - (origin_x - 320)
+                        self._map_base_cy = cy
+                        self._map_mx = origin_x
+                        self._map_my = 280
+                    self._map_mx = max(0, min(self.MAP_W - sh_w, 320 + (cx - self._map_base_cx)))
+                    self._map_my = max(0, min(self.MAP_H - sh_h, 280 + (cy - self._map_base_cy)))
+                    self._map_max_x = max(self._map_max_x, self._map_mx + sh_w)
+                    cam_ok = True
+        except Exception:
+            cam_ok = False
+        if not cam_ok and self._map_prev_pb is not None and self._map_prev_pb.shape == pb.shape:
+            cut = int(sh_h * 0.40)
+            dx, dy, resp = _measure_scroll(self._map_prev_pb[cut:, :], pb[cut:, :])
+            if resp >= 0.12:
+                self._map_mx = max(0, min(self.MAP_W - sh_w, self._map_mx + dx))
+                if abs(dy) <= 4:
+                    self._map_my = max(0, min(self.MAP_H - sh_h, self._map_my + dy))
+        self._map_prev_pb = pb.copy()
+        mx, my = int(self._map_mx), int(self._map_my)
+        sx_s = int(getattr(self, '_last_simon_x', 128) or 128) & 0xFF
+        sy_s = int(getattr(self, '_last_simon_y', 160) or 160) & 0xFF
+        sy_p = max(0, min(sh_h - 1, sy_s - int(int(getattr(core, 'frame_height', 224) or 224) * 0.22)))
+        self._live_x = max(0, min(self.MAP_W - 1, mx + sx_s))
+        self._live_y = max(0, min(self.MAP_H - 1, my + sy_p))
+        x0, y0 = max(0, mx), max(0, my)
+        x1, y1 = min(self.MAP_W, mx + sh_w), min(self.MAP_H, my + sh_h)
+        if x1 > x0 and y1 > y0:
+            l_rgba = cv2.cvtColor(pb[(y0 - my):(y1 - my), (x0 - mx):(x1 - mx)], cv2.COLOR_BGR2RGBA)
+            l_rgba[:, :, 3] = 255
+            bg_sub = self._map_bg_rgba[y0:y1, x0:x1]
+            unexp = bg_sub[:, :, 3] == 0
+            bg_sub[unexp] = l_rgba[unexp]
+            bmask = np.ones((y1 - y0, x1 - x0), dtype=bool)
+            rsx, rsy = (mx + sx_s) - x0, (my + sy_p) - y0
+            sx0, sx1 = max(0, rsx - 24), min(x1 - x0, rsx + 24)
+            sy0, sy1 = max(0, rsy - 44), min(y1 - y0, rsy + 16)
+            if sx1 > sx0 and sy1 > sy0:
+                bmask[sy0:sy1, sx0:sx1] = False
+            bg_sub[bmask] = l_rgba[bmask]
+            pbx = getattr(self, '_map_prev_box', None)
+            if pbx is not None and pbx != (x0, y0, x1, y1):
+                px0, py0, px1, py1 = pbx
+                rest = self._map_bg_rgba[py0:py1, px0:px1].copy()
+                self._map_rgba[py0:py1, px0:px1] = rest
+                patches.append((px0, py0, rest))
+            self._map_prev_box = (x0, y0, x1, y1)
+            self._map_rgba[y0:y1, x0:x1] = l_rgba
+            patches.append((x0, y0, l_rgba))
+            if len(patches) > 12:
+                patches[:] = [(0, 0, self._map_rgba.copy())]
+
 
     def update_live_player(self, core) -> None:
         wram_ok = False
