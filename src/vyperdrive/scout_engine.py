@@ -391,8 +391,6 @@ class ScoutEngine:
                     pass
         proc = getattr(self, "_pano_proc", None)
         if proc is not None:
-            import traceback as _tb
-            print(f'[PANO] closing pid={proc.pid} host={os.getpid()} self={id(self)} from={_tb.format_stack(limit=4)[:-1]}', flush=True)
             if proc.is_alive():
                 proc.join(timeout=0.25)
                 if proc.is_alive():
@@ -411,52 +409,65 @@ class ScoutEngine:
         patches.clear()
         return res
 
-    def _ensure_live_map_canvas(self, rom_path: Optional[Path] = None) -> None:
+    def _stage_save_path(self, rom_path: Optional[Path], stage_id: int) -> Optional[Path]:
+        if rom_path is None:
+            return None
+        d = Path.home() / '.local' / 'share' / 'vyperdrive' / 'maps'
+        d.mkdir(parents=True, exist_ok=True)
+        return d / f'{Path(rom_path).stem}_s{int(stage_id):02d}_fg.npz'
+
+    def _load_stage_canvas(self, rom_path: Optional[Path], stage_id: int) -> None:
+        self._map_stage_id = int(stage_id)
+        self._map_save_path = self._stage_save_path(rom_path, stage_id)
+        self._map_bg_rgba[:] = 0
+        self._map_rgba[:] = 0
+        self._map_prev_obj_box = None
+        self._map_last_fg_xy = None
+        self._map_full_dirty = True
+        if self._map_save_path is not None and self._map_save_path.exists():
+            try:
+                data = np.load(self._map_save_path)
+                bg = data['bg_rgba']
+                if bg.shape == (self.MAP_H, self.MAP_W, 4):
+                    self._map_bg_rgba[:] = bg
+                    self._map_rgba[:] = bg
+            except Exception:
+                pass
+
+    def _ensure_live_map_canvas(self, rom_path: Optional[Path] = None, stage_id: int = 0) -> None:
         if getattr(self, '_map_rgba', None) is not None:
+            if getattr(self, '_map_stage_id', None) == int(stage_id):
+                return
+            self.save_live_map(async_save=True, force=True)
+            old_sid = getattr(self, '_map_stage_id', None)
+            print(f'[MAP] stage {old_sid} -> {int(stage_id)}', flush=True)
+            self._load_stage_canvas(rom_path, stage_id)
             return
         self.MAP_W, self.MAP_H = 4096, 768
         self._map_bg_rgba = np.zeros((self.MAP_H, self.MAP_W, 4), dtype=np.uint8)
         self._map_rgba = np.zeros((self.MAP_H, self.MAP_W, 4), dtype=np.uint8)
         self._map_prev_pb = None
-        self._map_prev_obj_box = None
-        self._map_mx, self._map_my = 320, 280
-        self._map_max_x = 320
-        self._map_base_cx = None
-        self._map_base_cy = None
-        self._map_last_fg_xy = None
-        self._map_full_dirty = False
-        self._map_save_path = None
-        if rom_path is not None:
-            d = Path.home() / '.local' / 'share' / 'vyperdrive' / 'maps'
-            d.mkdir(parents=True, exist_ok=True)
-            self._map_save_path = d / f'{Path(rom_path).stem}_fg.npz'
-            if self._map_save_path.exists():
-                try:
-                    data = np.load(self._map_save_path)
-                    bg = data['bg_rgba']
-                    if bg.shape == (self.MAP_H, self.MAP_W, 4):
-                        self._map_bg_rgba[:] = bg
-                        self._map_rgba[:] = bg
-                        self._map_full_dirty = True
-                except Exception:
-                    pass
+        self._map_mx, self._map_my = 0, 256
+        self._map_rom_path = rom_path
+        self._load_stage_canvas(rom_path, stage_id)
         import atexit as _atexit
         _atexit.register(self.save_live_map)
 
-    def save_live_map(self, async_save: bool = False) -> None:
+    def save_live_map(self, async_save: bool = False, force: bool = False) -> None:
         sp = getattr(self, '_map_save_path', None)
         bg = getattr(self, '_map_bg_rgba', None)
-        if sp is None or bg is None:
+        if sp is None or bg is None or int(bg[:, :, 3].max()) == 0:
             return
         snap = bg.copy()
+        dst = sp
         def _write() -> None:
             try:
-                np.savez_compressed(sp, bg_rgba=snap)
+                np.savez_compressed(dst, bg_rgba=snap)
             except Exception:
                 pass
         if async_save:
             import threading as _th
-            if not getattr(self, '_map_saving', False):
+            if force or not getattr(self, '_map_saving', False):
                 self._map_saving = True
                 def _run() -> None:
                     try:
@@ -499,21 +510,61 @@ class ScoutEngine:
         print(f'[PANO] started 1 worker pid={self._pano_proc.pid} host={os.getpid()} self={id(self)}', flush=True)
         return True
 
+    def _wram_from_raw(self, raw: Optional[bytes]) -> Optional[bytes]:
+        if not raw:
+            return None
+        try:
+            raw = bytes(raw)
+            import zlib as _zl
+            if len(raw) >= 2 and raw[0] == 0x78 and raw[1] in (0x01, 0x9C, 0xDA):
+                raw = _zl.decompress(raw)
+            if len(raw) >= 11 and raw[0] == 1 and raw[9] == 0x78:
+                csz = int.from_bytes(raw[5:9], 'little')
+                if csz > 0 and 9 + csz <= len(raw):
+                    raw = _zl.decompress(raw[9 : 9 + csz])
+            off = getattr(self, '_mesen_wram_off', None)
+            if off is not None and off + 0x20000 <= len(raw):
+                return raw[off : off + 0x20000]
+            pos = raw.find(b'workRam' + bytes(1))
+            if pos >= 0:
+                for k in range(pos + 8, min(len(raw) - 4, pos + 20)):
+                    if int.from_bytes(raw[k : k + 4], 'little') == 0x20000:
+                        self._mesen_wram_off = k + 4
+                        print(f'[WRAM] locked Mesen2 workRam off={hex(k+4)} ({k+4})', flush=True)
+                        return raw[k + 4 : k + 4 + 0x20000]
+        except Exception:
+            pass
+        return None
+
+    def _extract_wram(self, core) -> Optional[bytes]:
+        try:
+            view = core.get_memory_view(2) if hasattr(core, 'get_memory_view') else None
+            if view is not None and len(view) >= 0x2000:
+                return bytes(view)
+        except Exception:
+            pass
+        try:
+            try:
+                raw = core.serialize_state(compress_level=0)
+            except TypeError:
+                raw = core.serialize_state()
+            return self._wram_from_raw(raw)
+        except Exception:
+            return None
+
     def update_live_panorama(self, core, core_path: Optional[Path], rom_path: Optional[Path], enabled: bool) -> None:
         if not enabled or rom_path is None:
             return
         if getattr(self, '_pano_proc', None) is not None and getattr(self, '_pano_rom', None) not in (None, str(rom_path)):
             self._close_pano_shadows()
-        self._ensure_live_map_canvas(rom_path)
+        tick = getattr(self, '_pano_tick', 0) + 1
+        self._pano_tick = tick
         patches = getattr(self, '_s1_patches', None)
         if patches is None:
             patches = []
             self._s1_patches = patches
-        if getattr(self, '_map_full_dirty', False):
-            patches.append((0, 0, self._map_rgba.copy()))
-            self._map_full_dirty = False
         out_q = getattr(self, '_pano_out_q', None)
-        if out_q is not None:
+        if out_q is not None and getattr(self, '_map_rgba', None) is not None:
             latest_obj = None
             for _ in range(12):
                 try:
@@ -537,7 +588,7 @@ class ScoutEngine:
             if latest_obj is not None:
                 x0, y0, x1, y1, obj_sub = latest_obj
                 pob = getattr(self, '_map_prev_obj_box', None)
-                if pob is not None and pob != (x0, y0, x1, y1):
+                if pob is not None and (not pob == (x0, y0, x1, y1)):
                     px0, py0, px1, py1 = pob
                     rest = self._map_bg_rgba[py0:py1, px0:px1].copy()
                     self._map_rgba[py0:py1, px0:px1] = rest
@@ -550,75 +601,77 @@ class ScoutEngine:
                 patches.append((x0, y0, comp))
             if len(patches) > 12:
                 patches[:] = [(0, 0, self._map_rgba.copy())]
-        tick = getattr(self, '_pano_tick', 0) + 1
-        self._pano_tick = tick
-        if (tick % 2) != 0:
-            return
-        pb = _grab_playfield_bgr(core)
-        if pb is None:
-            return
-        ml = float(np.mean(pb))
-        if ml < 18.0 or ml > 235.0:
-            self._map_prev_pb = None
-            return
-        sh_h, sh_w = pb.shape[:2]
-        cam_ok = False
-        try:
-            view = core.get_memory_view(2) if hasattr(core, 'get_memory_view') else None
-            if view is not None and len(view) >= 0x0020:
-                cx = int.from_bytes(view[0x001C:0x001E], 'little')
-                cy = int.from_bytes(view[0x001E:0x0020], 'little')
-                if 0 <= cx < 3600 and 0 <= cy < 512:
-                    if self._map_base_cx is None or abs((cx - self._map_base_cx) - (self._map_mx - 320)) > 256:
-                        origin_x = self._map_max_x if self._map_base_cx is None else min(self.MAP_W - sh_w - 64, self._map_max_x + 32)
-                        self._map_base_cx = cx - (origin_x - 320)
-                        self._map_base_cy = cy
-                        self._map_mx = origin_x
-                        self._map_my = 280
-                    self._map_mx = max(0, min(self.MAP_W - sh_w, 320 + (cx - self._map_base_cx)))
-                    self._map_my = max(0, min(self.MAP_H - sh_h, 280 + (cy - self._map_base_cy)))
-                    self._map_max_x = max(self._map_max_x, self._map_mx + sh_w)
-                    cam_ok = True
-        except Exception:
-            cam_ok = False
-        if not cam_ok and self._map_prev_pb is not None and self._map_prev_pb.shape == pb.shape:
-            cut = int(sh_h * 0.40)
-            dx, dy, resp = _measure_scroll(self._map_prev_pb[cut:, :], pb[cut:, :])
-            if resp >= 0.12:
-                self._map_mx = max(0, min(self.MAP_W - sh_w, self._map_mx + dx))
-                if abs(dy) <= 4:
-                    self._map_my = max(0, min(self.MAP_H - sh_h, self._map_my + dy))
-        self._map_prev_pb = pb.copy()
-        mx, my = int(self._map_mx), int(self._map_my)
-        sx_s = int(getattr(self, '_last_simon_x', 128) or 128) & 0xFF
-        sy_s = int(getattr(self, '_last_simon_y', 160) or 160) & 0xFF
-        sy_p = max(0, min(sh_h - 1, sy_s - int(int(getattr(core, 'frame_height', 224) or 224) * 0.22)))
-        self._live_x = max(0, min(self.MAP_W - 1, mx + sx_s))
-        self._live_y = max(0, min(self.MAP_H - 1, my + sy_p))
-        if self._ensure_pano_shadows(core, core_path, rom_path):
-            in_q = getattr(self, '_pano_in_q', None)
-            if in_q is not None:
-                last_fg = getattr(self, '_map_last_fg_xy', None)
-                need_fg = last_fg is None or abs(mx - last_fg[0]) >= 48 or abs(my - last_fg[1]) >= 24
-                if need_fg or in_q.empty():
-                    try:
-                        snap = core.serialize_state()
+        if (tick % 2) == 0:
+            pb = _grab_playfield_bgr(core)
+            if pb is None:
+                return
+            ml = float(np.mean(pb))
+            if ml < 18.0 or ml > 235.0:
+                self._map_prev_pb = None
+                return
+            sh_h, sh_w = pb.shape[:2]
+            snap = None
+            wram = None
+            try:
+                view = core.get_memory_view(2) if hasattr(core, 'get_memory_view') else None
+                if view is not None and len(view) >= 0x2000:
+                    wram = bytes(view)
+            except Exception:
+                pass
+            if wram is None:
+                try:
+                    snap = core.serialize_state(compress_level=0)
+                except TypeError:
+                    snap = core.serialize_state()
+                wram = self._wram_from_raw(snap)
+            if wram is None:
+                self._ensure_live_map_canvas(rom_path, 0)
+            else:
+                if not (wram[0x30] == 1 and wram[0x74] == 1):
+                    return
+                sid = int(wram[0x86])
+                self._ensure_live_map_canvas(rom_path, sid)
+                cx = int.from_bytes(wram[0x1C:0x1E], 'little')
+                cy = int.from_bytes(wram[0x1E:0x20], 'little')
+                sx = int.from_bytes(wram[0x54A:0x54C], 'little')
+                sy = int.from_bytes(wram[0x54E:0x550], 'little')
+                if 0 <= cx < 3840 and 0 <= cy < 512:
+                    self._map_mx = max(0, min(self.MAP_W - sh_w, cx))
+                    self._map_my = max(0, min(self.MAP_H - sh_h, 256 + cy))
+                    top_crop = int(int(getattr(core, 'frame_height', 224) or 224) * 0.22)
+                    self._live_x = max(0, min(self.MAP_W - 1, sx))
+                    self._live_y = max(0, min(self.MAP_H - 1, 256 + sy - top_crop))
+            if getattr(self, '_map_full_dirty', False):
+                patches.append((0, 0, self._map_rgba.copy()))
+                self._map_full_dirty = False
+            mx, my = int(self._map_mx), int(self._map_my)
+            if self._ensure_pano_shadows(core, core_path, rom_path):
+                in_q = getattr(self, '_pano_in_q', None)
+                if in_q is not None:
+                    last_fg = getattr(self, '_map_last_fg_xy', None)
+                    need_fg = last_fg is None or abs(mx - last_fg[0]) >= 48 or abs(my - last_fg[1]) >= 24
+                    if need_fg or in_q.empty():
+                        if not snap:
+                            try:
+                                snap = core.serialize_state()
+                            except Exception:
+                                snap = None
                         if snap:
-                            if need_fg:
-                                while in_q.full():
-                                    try:
-                                        in_q.get_nowait()
-                                    except Exception:
-                                        break
-                                in_q.put_nowait(('fg', snap, mx, my))
-                                self._map_last_fg_xy = (mx, my)
-                            else:
-                                in_q.put_nowait(('obj', snap, mx, my))
-                    except Exception:
-                        pass
+                            try:
+                                if need_fg:
+                                    while in_q.full():
+                                        try:
+                                            in_q.get_nowait()
+                                        except Exception:
+                                            break
+                                    in_q.put_nowait(('fg', snap, mx, my))
+                                    self._map_last_fg_xy = (mx, my)
+                                else:
+                                    in_q.put_nowait(('obj', snap, mx, my))
+                            except Exception:
+                                pass
         if (tick % 300) == 0:
             self.save_live_map(async_save=True)
-
 
     def update_live_player(self, core) -> None:
         wram_ok = False
