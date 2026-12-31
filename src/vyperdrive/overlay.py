@@ -1213,6 +1213,9 @@ class VyperOverlay:
         self.ghost_tune = GhostTuneSettings.load()
         self.ghost_opacity: float = self.ghost_tune.opacity
         self.ghost_status_txt: str = ""
+        self.scout_engine = None
+        self.scout_hud_enabled: bool = True
+        self.scout_idle_sec: float = 15.0
 
         self.visible = True
         self.paused = False
@@ -2082,7 +2085,9 @@ class VyperOverlay:
         has_ghost_wheel = bool(getattr(getattr(self, "ghost_wheel", None), "active", False))
         has_guide_wheel = bool(getattr(getattr(self, "guide_wheel", None), "active", False))
         has_ft_graph = bool(getattr(self, "show_frametime_graph", False))
-        if not self.visible and not rewinding and not self._has_open_windows and not active_osd and not has_script_hud and not has_ghost_wheel and not has_guide_wheel and not has_ft_graph:
+        sc = getattr(self, "scout_engine", None)
+        has_scout_hud = bool(getattr(self, "scout_hud_enabled", True) and sc is not None and (sc.active or len(sc.nodes) > 0))
+        if not self.visible and not rewinding and not self._has_open_windows and not active_osd and not has_script_hud and not has_ghost_wheel and not has_guide_wheel and not has_ft_graph and not has_scout_hud:
             return
 
         self.ui.new_frame()
@@ -2090,6 +2095,8 @@ class VyperOverlay:
             self._render_script_hud()
         if has_ft_graph:
             self._render_frametime_graph(fps)
+        if has_scout_hud:
+            self._render_scout_graph(sc)
 
         if active_osd:
             y_off = (imgui.get_frame_height() + 14.0) if self.visible else 12.0
@@ -3013,6 +3020,18 @@ class VyperOverlay:
                     "Frametime Graph", "", self.show_frametime_graph, True
                 )
                 imgui.separator()
+                if imgui.begin_menu("Living Attract / Scout (SNES)"):
+                    _, self.scout_hud_enabled = imgui.checkbox("Show Wireframe Room Graph", self.scout_hud_enabled)
+                    _, self.scout_idle_sec = imgui.slider_float("Idle Trigger (sec)", self.scout_idle_sec, 3.0, 45.0, "%.0fs")
+                    sc = getattr(self, "scout_engine", None)
+                    if sc is not None:
+                        imgui.text_disabled(f"State: {sc.mode_label or 'STANDBY'} | Nodes: {len(sc.nodes)} | Edges: {len(sc.edges)}")
+                        imgui.text_disabled(f"Diag: {getattr(sc, '_dbg', 'no-tick')}")
+                        if imgui.menu_item("Clear Explored Graph", "", False, True)[0]:
+                            sc.nodes.clear()
+                            sc.edges.clear()
+                            sc.frontier.clear()
+                    imgui.end_menu()
                 if imgui.begin_menu("Ghost Replay (Shadow Core)"):
                     is_rec = self.ghost_status_txt == "REC GHOST"
                     is_play = self.ghost_status_txt.startswith("GHOST ")
@@ -7224,4 +7243,74 @@ class VyperOverlay:
                 self.core.save_native_profile(self.active_port)
 
         imgui.end_child()
+        imgui.end()
+
+    def _render_scout_graph(self, sc) -> None:
+        io = imgui.get_io()
+        w, h = 260.0, 185.0
+        y_top = (imgui.get_frame_height() + 14.0) if self.visible else 12.0
+        imgui.set_next_window_pos((io.display_size.x - w - 12.0, y_top), imgui.Cond_.always)
+        imgui.set_next_window_size((w, h), imgui.Cond_.always)
+        imgui.set_next_window_bg_alpha(0.78)
+        flags = (
+            imgui.WindowFlags_.no_decoration
+            | imgui.WindowFlags_.no_saved_settings
+            | imgui.WindowFlags_.no_focus_on_appearing
+            | imgui.WindowFlags_.no_nav
+            | imgui.WindowFlags_.no_inputs
+            | imgui.WindowFlags_.no_scrollbar
+        )
+        if imgui.begin("##ScoutRoomGraph", None, flags):
+            st_lbl = sc.mode_label if sc.active else "MINIMAP"
+            imgui.text_colored(self._theme_accent(), f"{st_lbl} | {len(sc.nodes)} nodes")
+            p0 = imgui.get_cursor_screen_pos()
+            avail = imgui.get_content_region_avail()
+            map_h = max(40.0, avail.y - 16.0)
+            p1 = (p0.x + avail.x, p0.y + map_h)
+            dl = imgui.get_window_draw_list()
+            dl.add_rect_filled(p0, p1, imgui.IM_COL32(12, 18, 26, 190), 4.0)
+            dl.add_rect(p0, p1, imgui.IM_COL32(90, 160, 210, 120), 4.0)
+            dl.push_clip_rect((p0.x + 2.0, p0.y + 2.0), (p1[0] - 2.0, p1[1] - 2.0), True)
+            pnode = sc.player_node or (next(iter(sc.nodes.keys())) if sc.nodes else None)
+            if pnode is not None:
+                stage_nodes = list(sc.nodes.keys())
+                if pnode not in stage_nodes:
+                    stage_nodes.append(pnode)
+                xs = [k[1] for k in stage_nodes]
+                ys = [k[2] for k in stage_nodes]
+                min_x, max_x = min(xs), max(xs)
+                min_y, max_y = min(ys), max(ys)
+                span_x = max(10.0, float(max_x - min_x))
+                span_y = max(8.0, float(max_y - min_y))
+                pad = 14.0
+                scale = min((avail.x - pad * 2) / span_x, (map_h - pad * 2) / span_y)
+                scale = max(2.0, min(12.0, scale))
+                mid_gx, mid_gy = (min_x + max_x) * 0.5, (min_y + max_y) * 0.5
+                cx, cy = p0.x + avail.x * 0.5, p0.y + map_h * 0.5
+
+                def to_scr(gx: int, gy: int) -> tuple[float, float]:
+                    return (cx + (gx - mid_gx) * scale, cy + (gy - mid_gy) * scale)
+
+                for a, b in list(sc.edges):
+                    ax, ay = to_scr(a[1], a[2])
+                    bx, by = to_scr(b[1], b[2])
+                    dl.add_line((ax, ay), (bx, by), imgui.IM_COL32(70, 200, 255, 180), 2.5)
+
+                for k, nd in list(sc.nodes.items()):
+                    nx, ny = to_scr(k[1], k[2])
+                    kind = nd.get("kind", "path")
+                    if kind == "door":
+                        dl.add_circle_filled((nx, ny), 4.0, imgui.IM_COL32(0, 255, 210, 245))
+                    elif kind == "wall":
+                        dl.add_rect_filled((nx - 2.0, ny - 2.0), (nx + 2.0, ny + 2.0), imgui.IM_COL32(235, 85, 85, 200))
+                    else:
+                        dl.add_circle_filled((nx, ny), 2.5, imgui.IM_COL32(130, 220, 255, 210))
+
+                px_s, py_s = to_scr(pnode[1], pnode[2])
+                dl.add_circle((px_s, py_s), 5.5, imgui.IM_COL32(255, 255, 255, 210), 12, 1.5)
+                dl.add_circle_filled((px_s, py_s), 3.2, imgui.IM_COL32(255, 255, 255, 255))
+
+            dl.pop_clip_rect()
+            imgui.set_cursor_screen_pos((p0.x + 2.0, p1[1] + 2.0))
+            imgui.text_disabled("You:White  Exit:Cyan  Wall:Red")
         imgui.end()
