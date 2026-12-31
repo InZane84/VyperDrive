@@ -2484,7 +2484,7 @@ def run_core(
 
     ghost_recorder = GhostRecorder()
     ghost_player = GhostPlayer()
-    scout_engine = ScoutEngine(workers=4)
+    scout_engine = ScoutEngine(workers=2)
     idle_frames = 0
     boot_frames = 0
     title_scout_tried = False
@@ -3314,6 +3314,7 @@ def run_core(
                             idle_frames += 1
                             boot_frames += 1
                         scout_engine.update_live_player(core)
+                        scout_engine.update_live_panorama(core, Path(_sc_cpath) if _sc_cpath else None, current_rom, bool(overlay.scout_hud_enabled))
                         g_path = state_path_for(current_rom, 0).with_name(f"{current_rom.stem}.scout.json")
                         idle_limit = int(max(3.0, getattr(overlay, "scout_idle_sec", 15.0)) * 60)
                         if not scout_engine.active:

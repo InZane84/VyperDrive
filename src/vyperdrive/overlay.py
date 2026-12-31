@@ -671,6 +671,7 @@ class UIFontManager:
         io = imgui.get_io()
         if hasattr(imgui, "ConfigFlags_") and hasattr(imgui.ConfigFlags_, "docking_enable"):
             io.config_flags |= imgui.ConfigFlags_.docking_enable
+
         if name == "Default (ProggyClean)":
             fnt = io.fonts.add_font_default()
             self.fonts[name] = fnt
@@ -1078,6 +1079,20 @@ class SDL2ImGuiRenderer:
         sdl2.SDL_UpdateTexture(sdl_tex, None, arr_c.ctypes.data_as(ctypes.c_void_p), w * 4)
         return tid
 
+    def update_rgba_subrect(self, key: str, full_w: int, full_h: int, x: int, y: int, patch_rgba: np.ndarray) -> int | None:
+        cache_key = f"dyn_rgba|{key}|{full_w}x{full_h}"
+        tid = self._img_textures.get(cache_key)
+        sdl_tex = self._textures.get(tid) if tid is not None else None
+        if sdl_tex is None:
+            return None
+        ph, pw = int(patch_rgba.shape[0]), int(patch_rgba.shape[1])
+        if pw <= 0 or ph <= 0:
+            return tid
+        patch_c = np.ascontiguousarray(patch_rgba, dtype=np.uint8)
+        rect = sdl2.SDL_Rect(int(x), int(y), pw, ph)
+        sdl2.SDL_UpdateTexture(sdl_tex, ctypes.byref(rect), patch_c.ctypes.data_as(ctypes.c_void_p), pw * 4)
+        return tid
+
     def clear_image_cache(self) -> None:
         for tid in self._img_textures.values():
             tex = self._textures.pop(tid, None)
@@ -1215,6 +1230,14 @@ class VyperOverlay:
         self.ghost_status_txt: str = ""
         self.scout_engine = None
         self.scout_hud_enabled: bool = True
+        self.scout_active_room_only: bool = False
+        self.scout_zoom: float = 1.0
+        self.scout_pan_x: float = 0.0
+        self.scout_pan_y: float = 0.0
+        self.scout_follow_player: bool = True
+        self._scout_win_placed: bool = False
+        self.scout_visual_tiles: bool = True
+        self.scout_sotn_blocks: bool = True
         self.scout_idle_sec: float = 15.0
 
         self.visible = True
@@ -3020,17 +3043,19 @@ class VyperOverlay:
                     "Frametime Graph", "", self.show_frametime_graph, True
                 )
                 imgui.separator()
-                if imgui.begin_menu("Living Attract / Scout (SNES)"):
+                if imgui.begin_menu("Living Attract / Scout"):
                     _, self.scout_hud_enabled = imgui.checkbox("Show Wireframe Room Graph", self.scout_hud_enabled)
+                    if self.scout_hud_enabled:
+                        _, self.scout_visual_tiles = imgui.checkbox("Stitched Stage Sprites & BG", self.scout_visual_tiles)
+                        _, self.scout_sotn_blocks = imgui.checkbox("SotN-Style Grid Blocks", self.scout_sotn_blocks)
+                        _, self.scout_active_room_only = imgui.checkbox("Active-Room Focus Only", self.scout_active_room_only)
                     _, self.scout_idle_sec = imgui.slider_float("Idle Trigger (sec)", self.scout_idle_sec, 3.0, 45.0, "%.0fs")
                     sc = getattr(self, "scout_engine", None)
                     if sc is not None:
                         imgui.text_disabled(f"State: {sc.mode_label or 'STANDBY'} | Nodes: {len(sc.nodes)} | Edges: {len(sc.edges)}")
                         imgui.text_disabled(f"Diag: {getattr(sc, '_dbg', 'no-tick')}")
                         if imgui.menu_item("Clear Explored Graph", "", False, True)[0]:
-                            sc.nodes.clear()
-                            sc.edges.clear()
-                            sc.frontier.clear()
+                            sc.clear_all()
                     imgui.end_menu()
                 if imgui.begin_menu("Ghost Replay (Shadow Core)"):
                     is_rec = self.ghost_status_txt == "REC GHOST"
@@ -7246,71 +7271,95 @@ class VyperOverlay:
         imgui.end()
 
     def _render_scout_graph(self, sc) -> None:
+        from .maps.snes.cv4.stage_1 import STAGE_1_HEIGHT, STAGE_1_WIDTH, get_stage_1_rgba, live_xy_to_uv
+
         io = imgui.get_io()
-        w, h = 260.0, 185.0
-        y_top = (imgui.get_frame_height() + 14.0) if self.visible else 12.0
-        imgui.set_next_window_pos((io.display_size.x - w - 12.0, y_top), imgui.Cond_.always)
-        imgui.set_next_window_size((w, h), imgui.Cond_.always)
-        imgui.set_next_window_bg_alpha(0.78)
-        flags = (
-            imgui.WindowFlags_.no_decoration
-            | imgui.WindowFlags_.no_saved_settings
-            | imgui.WindowFlags_.no_focus_on_appearing
-            | imgui.WindowFlags_.no_nav
-            | imgui.WindowFlags_.no_inputs
-            | imgui.WindowFlags_.no_scrollbar
-        )
-        if imgui.begin("##ScoutRoomGraph", None, flags):
-            st_lbl = sc.mode_label if sc.active else "MINIMAP"
-            imgui.text_colored(self._theme_accent(), f"{st_lbl} | {len(sc.nodes)} nodes")
+        if not getattr(self, "_scout_win_placed", False):
+            vp = imgui.get_main_viewport()
+            win_w = min(960.0, max(480.0, vp.size.x * 0.72))
+            win_h = max(145.0, win_w * (float(STAGE_1_HEIGHT) / max(1.0, float(STAGE_1_WIDTH))) + 58.0)
+            pos_x = vp.pos.x + max(16.0, (vp.size.x - win_w) * 0.5)
+            pos_y = vp.pos.y + 32.0
+            imgui.set_next_window_pos((pos_x, pos_y), imgui.Cond_.appearing)
+            imgui.set_next_window_size((win_w, win_h), imgui.Cond_.appearing)
+            self.scout_zoom = 3.5
+            self.scout_pan_x = 0.0
+            self.scout_pan_y = 0.0
+            self.scout_follow_player = True
+            self._cv4_s1_tex_id = None
+            self._scout_win_placed = True
+
+        opened, self.scout_hud_enabled = imgui.begin("Stage 1 Mini-Map###ScoutMapWin", self.scout_hud_enabled)
+        if opened:
+            live_x = int(getattr(sc, "_live_x", 0))
+            live_y = int(getattr(sc, "_live_y", 0))
+            imgui.text_colored(self._theme_accent(), f"CV4 Stage 1 | Pos: ({live_x}, {live_y}) | Zoom: {self.scout_zoom:.2f}x")
+            imgui.same_line()
+            if imgui.small_button("Center"):
+                self.scout_pan_x = 0.0
+                self.scout_pan_y = 0.0
+                self.scout_follow_player = True
+            imgui.same_line()
+            if imgui.small_button("Fit"):
+                self.scout_zoom = 1.0
+                self.scout_pan_x = 0.0
+                self.scout_pan_y = 0.0
+                self.scout_follow_player = False
+            imgui.same_line()
+            _, self.scout_follow_player = imgui.checkbox("Follow", self.scout_follow_player)
+
             p0 = imgui.get_cursor_screen_pos()
             avail = imgui.get_content_region_avail()
-            map_h = max(40.0, avail.y - 16.0)
+            map_h = max(72.0, avail.y - 20.0)
             p1 = (p0.x + avail.x, p0.y + map_h)
             dl = imgui.get_window_draw_list()
-            dl.add_rect_filled(p0, p1, imgui.IM_COL32(12, 18, 26, 190), 4.0)
-            dl.add_rect(p0, p1, imgui.IM_COL32(90, 160, 210, 120), 4.0)
+            dl.add_rect_filled(p0, p1, imgui.IM_COL32(7, 10, 16, 245), 4.0)
+            dl.add_rect(p0, p1, imgui.IM_COL32(95, 165, 225, 150), 4.0, 1.0, 0)
+
+            imgui.invisible_button("##ScoutMapCanvas", (max(16.0, avail.x), map_h))
+            hovered = imgui.is_item_hovered()
+            if hovered and abs(io.mouse_wheel) > 0.0:
+                self.scout_zoom = max(0.5, min(6.0, self.scout_zoom * (1.2 if io.mouse_wheel > 0 else 0.83)))
+            if imgui.is_item_active() and (imgui.is_mouse_dragging(0) or imgui.is_mouse_dragging(2)):
+                delta = io.mouse_delta
+                self.scout_pan_x += delta.x
+                self.scout_pan_y += delta.y
+                self.scout_follow_player = False
+
             dl.push_clip_rect((p0.x + 2.0, p0.y + 2.0), (p1[0] - 2.0, p1[1] - 2.0), True)
-            pnode = sc.player_node or (next(iter(sc.nodes.keys())) if sc.nodes else None)
-            if pnode is not None:
-                stage_nodes = list(sc.nodes.keys())
-                if pnode not in stage_nodes:
-                    stage_nodes.append(pnode)
-                xs = [k[1] for k in stage_nodes]
-                ys = [k[2] for k in stage_nodes]
-                min_x, max_x = min(xs), max(xs)
-                min_y, max_y = min(ys), max(ys)
-                span_x = max(10.0, float(max_x - min_x))
-                span_y = max(8.0, float(max_y - min_y))
-                pad = 14.0
-                scale = min((avail.x - pad * 2) / span_x, (map_h - pad * 2) / span_y)
-                scale = max(2.0, min(12.0, scale))
-                mid_gx, mid_gy = (min_x + max_x) * 0.5, (min_y + max_y) * 0.5
-                cx, cy = p0.x + avail.x * 0.5, p0.y + map_h * 0.5
 
-                def to_scr(gx: int, gy: int) -> tuple[float, float]:
-                    return (cx + (gx - mid_gx) * scale, cy + (gy - mid_gy) * scale)
+            tex_id = getattr(self, "_cv4_s1_tex_id", None)
+            if hasattr(self, "ui") and hasattr(self.ui, "update_rgba_texture"):
+                if tex_id is None:
+                    tex_id = self.ui.update_rgba_texture("cv4_stage_1_map", get_stage_1_rgba())
+                    self._cv4_s1_tex_id = tex_id
+                patches = sc.pop_pano_patches() if hasattr(sc, "pop_pano_patches") else []
+                for (px0, py0, sub_rgba) in patches:
+                    self.ui.update_rgba_subrect("cv4_stage_1_map", STAGE_1_WIDTH, STAGE_1_HEIGHT, px0, py0, sub_rgba)
+            u, v = float(live_x) / float(STAGE_1_WIDTH), float(live_y) / float(STAGE_1_HEIGHT)
 
-                for a, b in list(sc.edges):
-                    ax, ay = to_scr(a[1], a[2])
-                    bx, by = to_scr(b[1], b[2])
-                    dl.add_line((ax, ay), (bx, by), imgui.IM_COL32(70, 200, 255, 180), 2.5)
+            fit_scale = min(max(16.0, avail.x) / max(1.0, float(STAGE_1_WIDTH)), map_h / max(1.0, float(STAGE_1_HEIGHT)))
+            draw_w = float(STAGE_1_WIDTH) * fit_scale * self.scout_zoom
+            draw_h = float(STAGE_1_HEIGHT) * fit_scale * self.scout_zoom
 
-                for k, nd in list(sc.nodes.items()):
-                    nx, ny = to_scr(k[1], k[2])
-                    kind = nd.get("kind", "path")
-                    if kind == "door":
-                        dl.add_circle_filled((nx, ny), 4.0, imgui.IM_COL32(0, 255, 210, 245))
-                    elif kind == "wall":
-                        dl.add_rect_filled((nx - 2.0, ny - 2.0), (nx + 2.0, ny + 2.0), imgui.IM_COL32(235, 85, 85, 200))
-                    else:
-                        dl.add_circle_filled((nx, ny), 2.5, imgui.IM_COL32(130, 220, 255, 210))
+            if self.scout_follow_player:
+                cx = p0.x + avail.x * 0.5 + self.scout_pan_x
+                cy = p0.y + map_h * 0.5 + self.scout_pan_y
+                img_x0 = cx - u * draw_w
+                img_y0 = cy - v * draw_h
+            else:
+                img_x0 = p0.x + (avail.x - draw_w) * 0.5 + self.scout_pan_x
+                img_y0 = p0.y + (map_h - draw_h) * 0.5 + self.scout_pan_y
 
-                px_s, py_s = to_scr(pnode[1], pnode[2])
-                dl.add_circle((px_s, py_s), 5.5, imgui.IM_COL32(255, 255, 255, 210), 12, 1.5)
-                dl.add_circle_filled((px_s, py_s), 3.2, imgui.IM_COL32(255, 255, 255, 255))
+            img_x1 = img_x0 + draw_w
+            img_y1 = img_y0 + draw_h
+
+            if tex_id:
+                dl.add_image(imgui.ImTextureRef(tex_id), (img_x0, img_y0), (img_x1, img_y1))
+
+
 
             dl.pop_clip_rect()
-            imgui.set_cursor_screen_pos((p0.x + 2.0, p1[1] + 2.0))
-            imgui.text_disabled("You:White  Exit:Cyan  Wall:Red")
+            imgui.set_cursor_screen_pos((p0.x + 2.0, p1[1] + 3.0))
+            imgui.text_disabled("Scroll:Zoom  Drag:Pan  Fit:Full Stage  Center:Follow Player")
         imgui.end()
