@@ -46,7 +46,7 @@ Windows(win86_64) support is a wip.
 
   <br>
   
-  VyperDrive supports declarative per-game JSON memory profiles (`profiles/<system>/<game>.json`) that read live WRAM state without modifying ROMs. **Currently, only *Super Castlevania IV* (SNES) is supported out of the box (`profiles/snes/super_castlevania_iv.json`)—additional per-game JSON profiles are required to enable these features in other games.**
+  VyperDrive supports declarative per-game JSON memory profiles (`profiles/<system>/<game>.json`) that define addresses. **Currently, only *Super Castlevania IV* (SNES) is supported out of the box (`profiles/snes/super_castlevania_iv.json`)—additional per-game JSON profiles are required to enable these features in other games.**
 
   - **Controller Rumble on Damage:** Automatically triggers dual-motor controller rumble whenever `hp` / `health` / `life` drops (works with any shader or with shaders disabled).
   - **Reactive Shader Effects (`state_aware_crt.glsl`):** Pipes live game telemetry into GLSL shader uniforms (`u_vd_paused`, `u_vd_hit_pulse`, `u_vd_low_hp`, `u_vd_audio`) for pause dimming, red damage vignettes with chromatic aberration, low-HP heartbeat pulses, and audio-reactive bloom.
