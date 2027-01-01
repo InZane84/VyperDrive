@@ -129,7 +129,7 @@ def _scout_worker(idx: int, core_so: str, rom_path: str, core_opts: dict, state_
         w_so.unlink(missing_ok=True)
         shutil.rmtree(saves, ignore_errors=True)
 
-def _pano_subprocess_worker(core_so: str, rom_path: str, core_opts: dict, in_q, out_q, stop_evt) -> None:
+def _pano_subprocess_worker(core_so: str, rom_path: str, core_opts: dict, shm_name: str, max_state: int, in_q, out_q, stop_evt) -> None:
     tmp_dir = Path(tempfile.gettempdir()) / f'vyperdrive_pano_{os.getpid()}'
     tmp_dir.mkdir(parents=True, exist_ok=True)
     sh = None
@@ -138,6 +138,7 @@ def _pano_subprocess_worker(core_so: str, rom_path: str, core_opts: dict, in_q, 
         shutil.copyfile(core_so, w_so)
         saves = tmp_dir / 'saves_1'
         saves.mkdir(parents=True, exist_ok=True)
+        pano_shm = shared_memory.SharedMemory(name=shm_name)
         sh = load_emulation_core(str(w_so), save_dir=saves)
         for k, v in (core_opts or {}).items():
             try:
@@ -172,8 +173,8 @@ def _pano_subprocess_worker(core_so: str, rom_path: str, core_opts: dict, in_q, 
                 continue
             if msg is None:
                 break
-            kind, snap, mx, my = msg
-            if not sh.deserialize_state(snap):
+            kind, sz, mx, my = msg
+            if sz <= 0 or sz > max_state or not sh.deserialize_state(bytes(pano_shm.buf[:sz])):
                 continue
             mode_changed = kind != cur_mode
             if mode_changed:
@@ -194,7 +195,7 @@ def _pano_subprocess_worker(core_so: str, rom_path: str, core_opts: dict, in_q, 
                 if float(np.mean(pb)) < 4.0:
                     continue
                 rgba = cv2.cvtColor(pb, cv2.COLOR_BGR2RGBA)
-                rgba[:, :, 3] = 255
+                rgba[:, :, 3] = np.where(np.max(pb, axis=2) > 8, 255, 0).astype(np.uint8)
             else:
                 bg_c = np.median(pb[::8, ::8].reshape(-1, 3), axis=0).astype(np.int16)
                 diff = np.max(np.abs(pb.astype(np.int16) - bg_c), axis=2)
@@ -208,6 +209,10 @@ def _pano_subprocess_worker(core_so: str, rom_path: str, core_opts: dict, in_q, 
         import traceback
         traceback.print_exc()
     finally:
+        try:
+            pano_shm.close()
+        except Exception:
+            pass
         if sh is not None:
             try:
                 sh.close()
@@ -396,6 +401,14 @@ class ScoutEngine:
                 if proc.is_alive():
                     proc.terminate()
                     proc.join(timeout=0.2)
+        pshm = getattr(self, "_pano_shm", None)
+        if pshm is not None:
+            try:
+                pshm.close()
+                pshm.unlink()
+            except Exception:
+                pass
+        self._pano_shm = None
         self._pano_proc = None
         self._pano_stop_evt = None
         self._pano_in_q = None
@@ -419,27 +432,31 @@ class ScoutEngine:
             return None
         d = Path.home() / '.local' / 'share' / 'vyperdrive' / 'maps'
         d.mkdir(parents=True, exist_ok=True)
-        return d / f'{Path(rom_path).stem}_s{int(stage_id):02d}_fg.npz'
+        return d / f'{Path(rom_path).stem}_atlas.npz'
 
     def _load_stage_canvas(self, rom_path: Optional[Path], stage_id: int) -> None:
-        self._map_stage_id = int(stage_id)
-        self._map_save_path = self._stage_save_path(rom_path, stage_id)
+        if rom_path is not None:
+            self._map_rom_path = rom_path
+        sid = int(stage_id)
+        self._map_stage_id = sid
+        self._map_save_path = self._stage_save_path(rom_path or getattr(self, '_map_rom_path', None), sid)
         self._map_bg_rgba[:] = 0
         self._map_rgba[:] = 0
         self._map_prev_obj_box = None
         self._map_last_fg_xy = None
         self._map_full_dirty = True
-        if self._map_save_path is not None and self._map_save_path.exists():
-            try:
-                data = np.load(self._map_save_path)
-                bg = data['bg_rgba']
-                if bg.shape == (self.MAP_H, self.MAP_W, 4):
-                    self._map_bg_rgba[:] = bg
-                    self._map_rgba[:] = bg
-            except Exception:
-                pass
-        self._load_all_stage_bgs(rom_path)
-        self._atlas_stages[int(stage_id)] = self._map_bg_rgba
+        self._load_all_stage_bgs(rom_path or getattr(self, '_map_rom_path', None))
+        entry = self._atlas_stages.get(sid)
+        if isinstance(entry, tuple) and len(entry) in (2, 3):
+            c0, r0, sub_arr = (entry[0], 0, entry[1]) if len(entry) == 2 else entry
+            if sub_arr is not None and sub_arr.ndim == 3 and sub_arr.shape[2] == 4:
+                c0, r0 = max(0, int(c0)), max(0, int(r0))
+                w = min(sub_arr.shape[1], self.MAP_W - c0)
+                h = min(sub_arr.shape[0], self.MAP_H - r0)
+                if w > 0 and h > 0:
+                    self._map_bg_rgba[r0 : r0 + h, c0 : c0 + w] = sub_arr[:h, :w]
+                    self._map_rgba[r0 : r0 + h, c0 : c0 + w] = sub_arr[:h, :w]
+        self._atlas_stages.setdefault(sid, None)
         self._rebuild_atlas()
 
     def _ensure_live_map_canvas(self, rom_path: Optional[Path] = None, stage_id: int = 0) -> None:
@@ -447,13 +464,21 @@ class ScoutEngine:
             if getattr(self, '_map_stage_id', None) == int(stage_id):
                 return
             if getattr(self, '_atlas_stages', None) is not None and getattr(self, '_map_stage_id', None) is not None:
-                self._atlas_stages[int(self._map_stage_id)] = self._map_bg_rgba.copy()
+                m = self._map_bg_rgba[:, :, 3] > 0
+                cols = np.where(m.any(axis=0))[0]
+                rows = np.where(m.any(axis=1))[0]
+                if len(cols) > 0 and len(rows) > 0:
+                    c0, c1 = max(0, int(cols[0]) - 16), min(self.MAP_W, int(cols[-1]) + 64)
+                    r0, r1 = max(0, int(rows[0]) - 16), min(self.MAP_H, int(rows[-1]) + 32)
+                    self._atlas_stages[int(self._map_stage_id)] = (c0, r0, self._map_bg_rgba[r0:r1, c0:c1].copy())
+                else:
+                    self._atlas_stages.pop(int(self._map_stage_id), None)
             self.save_live_map(async_save=True, force=True)
             old_sid = getattr(self, '_map_stage_id', None)
             print(f'[MAP] stage {old_sid} -> {int(stage_id)}', flush=True)
             self._load_stage_canvas(rom_path, stage_id)
             return
-        self.MAP_W, self.MAP_H = 4096, 768
+        self.MAP_W, self.MAP_H = 4096, 2048
         self._map_bg_rgba = np.zeros((self.MAP_H, self.MAP_W, 4), dtype=np.uint8)
         self._map_rgba = np.zeros((self.MAP_H, self.MAP_W, 4), dtype=np.uint8)
         self._map_prev_pb = None
@@ -464,17 +489,53 @@ class ScoutEngine:
         _atexit.register(self.save_live_map)
 
     def save_live_map(self, async_save: bool = False, force: bool = False) -> None:
-        sp = getattr(self, '_map_save_path', None)
-        bg = getattr(self, '_map_bg_rgba', None)
-        if sp is None or bg is None or int(bg[:, :, 3].max()) == 0:
+        dst = getattr(self, '_map_save_path', None)
+        if dst is None:
             return
-        snap = bg.copy()
-        dst = sp
+        stages = getattr(self, '_atlas_stages', None) or {}
+        cur_sid = getattr(self, '_map_stage_id', None)
+        bg = getattr(self, '_map_bg_rgba', None)
+        sids_out: list[int] = []
+        c0s_out: list[int] = []
+        r0s_out: list[int] = []
+        payload: dict[str, Any] = {}
+        for sid, entry in sorted(list(stages.items())):
+            if cur_sid is not None and sid == int(cur_sid) and bg is not None:
+                m = bg[:, :, 3] > 0
+                cols = np.where(m.any(axis=0))[0]
+                rows = np.where(m.any(axis=1))[0]
+                if len(cols) > 0 and len(rows) > 0:
+                    c0, c1 = max(0, int(cols[0]) - 16), min(self.MAP_W, int(cols[-1]) + 16)
+                    r0, r1 = max(0, int(rows[0]) - 16), min(self.MAP_H, int(rows[-1]) + 16)
+                    sids_out.append(int(sid))
+                    c0s_out.append(int(c0))
+                    r0s_out.append(int(r0))
+                    payload[f'bg_{int(sid)}'] = bg[r0:r1, c0:c1].copy()
+            elif isinstance(entry, tuple) and len(entry) in (2, 3):
+                c0, r0, sub_arr = (entry[0], 0, entry[1]) if len(entry) == 2 else entry
+                if sub_arr is not None and sub_arr.shape[0] > 0 and sub_arr.shape[1] > 0:
+                    sids_out.append(int(sid))
+                    c0s_out.append(int(c0))
+                    r0s_out.append(int(r0))
+                    payload[f'bg_{int(sid)}'] = sub_arr
+        if not payload:
+            return
+        payload['sids'] = np.array(sids_out, dtype=np.int32)
+        payload['c0s'] = np.array(c0s_out, dtype=np.int32)
+        payload['r0s'] = np.array(r0s_out, dtype=np.int32)
+        tmp = dst.with_name(dst.stem + '.tmp.npz')
         def _write() -> None:
+            import os as _os
             try:
-                np.savez_compressed(dst, bg_rgba=snap)
+                with open(tmp, 'wb') as f:
+                    np.savez_compressed(f, **payload)
+                _os.replace(tmp, dst)
             except Exception:
-                pass
+                try:
+                    if tmp.exists():
+                        tmp.unlink()
+                except Exception:
+                    pass
         if async_save:
             import threading as _th
             if force or not getattr(self, '_map_saving', False):
@@ -496,14 +557,14 @@ class ScoutEngine:
         atl = getattr(self, '_atlas_rgba', None)
         if atl is not None:
             return (int(atl.shape[1]), int(atl.shape[0]))
-        return (int(getattr(self, 'MAP_W', 4096)), int(getattr(self, 'MAP_H', 768)))
+        return (int(getattr(self, 'MAP_W', 4096)), int(getattr(self, 'MAP_H', 2048)))
 
     def get_atlas_version(self) -> int:
         return int(getattr(self, '_atlas_ver', 0))
 
-    def get_stage_dividers(self) -> list[tuple[int, int]]:
+    def get_stage_dividers(self) -> list[tuple[int, int, int, int]]:
         lay = getattr(self, '_atlas_layout', None) or {}
-        return [(sid, info[0]) for sid, info in sorted(lay.items())]
+        return [(sid, info[0], info[1], info[5]) for sid, info in sorted(lay.items())]
 
     def stage_to_atlas_xy(self, stage_id: str | int, x: float, y: float) -> tuple[float, float]:
         try:
@@ -512,8 +573,8 @@ class ScoutEngine:
             sid = 0
         lay = getattr(self, '_atlas_layout', None) or {}
         if sid in lay:
-            ax0, sx0, _ = lay[sid]
-            return (float(ax0) + (float(x) - float(sx0)), float(y))
+            ax0, ay0, sx0, sy0, _, _ = lay[sid]
+            return (float(ax0) + (float(x) - float(sx0)), float(ay0) + (float(y) - float(sy0)))
         return (float(x), float(y))
 
     def get_live_atlas_xy(self) -> tuple[float, float]:
@@ -530,15 +591,43 @@ class ScoutEngine:
         d = Path.home() / '.local' / 'share' / 'vyperdrive' / 'maps'
         if not d.exists():
             return
+        ap = self._stage_save_path(rom_path, 0)
+        if ap is not None and ap.exists():
+            try:
+                with np.load(ap) as data:
+                    sids = data['sids'] if 'sids' in data else []
+                    c0s = data['c0s'] if 'c0s' in data else []
+                    r0s = data['r0s'] if 'r0s' in data else [0] * len(sids)
+                    for sid_v, c0_v, r0_v in zip(sids, c0s, r0s):
+                        sid = int(sid_v)
+                        k = f'bg_{sid}'
+                        if sid not in self._atlas_stages and k in data:
+                            bg = data[k]
+                            if bg.ndim == 3 and bg.shape[2] == 4 and bg.shape[0] > 0 and bg.shape[1] > 0:
+                                m = bg[:, :, 3] > 0
+                                rows = np.where(m.any(axis=1))[0]
+                                if len(rows) > 0:
+                                    yr0, yr1 = int(rows[0]), int(rows[-1]) + 1
+                                    self._atlas_stages[sid] = (max(0, int(c0_v)), max(0, int(r0_v) + yr0), bg[yr0:yr1].copy())
+            except Exception:
+                pass
         pref = f'{Path(rom_path).stem}_s'
         for f in sorted(d.glob(f'{pref}*_fg.npz')):
             try:
                 mid = f.stem[len(pref):]
                 sid = int(mid.split('_', 1)[0])
                 if sid not in self._atlas_stages:
-                    bg = np.load(f)['bg_rgba']
-                    if bg.shape == (self.MAP_H, self.MAP_W, 4):
-                        self._atlas_stages[sid] = bg.copy()
+                    with np.load(f) as data:
+                        bg = data['bg_rgba']
+                        c0_base = max(0, int(data['c0'])) if 'c0' in data else 0
+                        if bg.ndim == 3 and bg.shape[2] == 4 and bg.shape[0] > 0 and bg.shape[1] > 0:
+                            m = bg[:, :, 3] > 0
+                            cols = np.where(m.any(axis=0))[0]
+                            rows = np.where(m.any(axis=1))[0]
+                            if len(cols) > 0 and len(rows) > 0:
+                                c0, c1 = max(0, int(cols[0]) - 16), min(bg.shape[1], int(cols[-1]) + 32)
+                                r0, r1 = max(0, int(rows[0]) - 16), min(bg.shape[0], int(rows[-1]) + 32)
+                                self._atlas_stages[sid] = (c0_base + c0, r0, bg[r0:r1, c0:c1].copy())
             except Exception:
                 pass
 
@@ -548,50 +637,84 @@ class ScoutEngine:
             stages = {}
             self._atlas_stages = stages
         cur_sid = int(getattr(self, '_map_stage_id', 0) or 0)
-        if getattr(self, '_map_rgba', None) is not None:
-            stages[cur_sid] = self._map_rgba if cur_sid not in stages else stages[cur_sid]
+        if getattr(self, '_map_rgba', None) is not None and cur_sid not in stages:
+            stages[cur_sid] = None
         dag = getattr(self, 'save_dag', None)
-        dag_xs: dict[int, list[int]] = {}
+        dag_pts: dict[int, list[tuple[int, int]]] = {}
         if dag is not None:
             for n in dag.nodes.values():
                 try:
                     ns = int(n.stage_id)
-                    dag_xs.setdefault(ns, []).append(int(n.world_pos[0]))
+                    dag_pts.setdefault(ns, []).append((int(n.world_pos[0]), int(n.world_pos[1])))
                 except Exception:
                     pass
-        sids = sorted(set(stages.keys()) | set(dag_xs.keys()))
+        sids = sorted(set(stages.keys()) | set(dag_pts.keys()))
         if not sids:
             sids = [cur_sid]
-        gap = 24
-        layout: dict[int, tuple[int, int, int]] = {}
-        slices: list[tuple[int, int, int, Optional[np.ndarray]]] = []
-        cur_x = 0
+        gap_x, gap_y = 24, 16
+        max_row_w = 8192
+        layout: dict[int, tuple[int, int, int, int, int, int]] = {}
+        slices: list[tuple[int, int, int, int, int, int, bool, Any]] = []
+        cur_x, cur_y, cur_row_h, max_used_x = 0, 0, 0, 0
         for sid in sids:
-            arr = self._map_rgba if (sid == cur_sid and getattr(self, '_map_rgba', None) is not None) else stages.get(sid)
-            min_x, max_x = None, None
-            if arr is not None:
-                cols = np.where(arr[:, :, 3].max(axis=0) > 0)[0]
-                if len(cols) > 0:
+            is_cur = (sid == cur_sid and getattr(self, '_map_rgba', None) is not None)
+            entry = self._map_rgba if is_cur else stages.get(sid)
+            min_x = max_x = min_y = max_y = None
+            if is_cur:
+                m = entry[:, :, 3] > 0
+                cols = np.where(m.any(axis=0))[0]
+                rows = np.where(m.any(axis=1))[0]
+                if len(cols) > 0 and len(rows) > 0:
                     min_x, max_x = int(cols[0]), int(cols[-1]) + 1
-            for dx in dag_xs.get(sid, []):
-                lo, hi = max(0, dx - 32), min(self.MAP_W, dx + 32)
-                min_x = lo if min_x is None else min(min_x, lo)
-                max_x = hi if max_x is None else max(max_x, hi)
+                    min_y, max_y = int(rows[0]), int(rows[-1]) + 1
+            elif isinstance(entry, tuple) and len(entry) in (2, 3):
+                c0, r0, sub_arr = (entry[0], 0, entry[1]) if len(entry) == 2 else entry
+                if sub_arr is not None and sub_arr.shape[0] > 0 and sub_arr.shape[1] > 0:
+                    min_x, max_x = int(c0), int(c0) + int(sub_arr.shape[1])
+                    min_y, max_y = int(r0), int(r0) + int(sub_arr.shape[0])
+            for dx, dy in dag_pts.get(sid, []):
+                lx0, lx1 = max(0, dx - 32), min(self.MAP_W, dx + 32)
+                ly0, ly1 = max(0, dy - 32), min(self.MAP_H, dy + 32)
+                min_x = lx0 if min_x is None else min(min_x, lx0)
+                max_x = lx1 if max_x is None else max(max_x, lx1)
+                min_y = ly0 if min_y is None else min(min_y, ly0)
+                max_y = ly1 if max_y is None else max(max_y, ly1)
             if min_x is None or max_x is None or max_x <= min_x:
                 min_x, max_x = 0, 320
-            pad_lo = max(0, min_x - 16)
-            pad_hi = min(self.MAP_W, max_x + 64)
-            w = max(64, pad_hi - pad_lo)
-            if cur_x + w > 16384:
-                break
-            layout[sid] = (cur_x, pad_lo, w)
-            slices.append((cur_x, pad_lo, w, arr))
-            cur_x += w + gap
-        atlas_w = max(1024, min(16384, cur_x))
-        atl = np.zeros((self.MAP_H, atlas_w, 4), dtype=np.uint8)
-        for ax0, sx0, w, arr in slices:
-            if arr is not None:
-                atl[:, ax0 : ax0 + w] = arr[:, sx0 : sx0 + w]
+            if min_y is None or max_y is None or max_y <= min_y:
+                min_y, max_y = 200, 512
+            pad_x0 = max(0, min_x - (128 if is_cur else 16))
+            pad_x1 = min(self.MAP_W, max_x + (512 if is_cur else 64))
+            pad_y0 = max(0, min_y - (256 if is_cur else 16))
+            pad_y1 = min(self.MAP_H, max_y + (256 if is_cur else 32))
+            w = max(64, pad_x1 - pad_x0)
+            h = max(64, pad_y1 - pad_y0)
+            if cur_x > 0 and cur_x + w > max_row_w:
+                cur_y += cur_row_h + gap_y
+                cur_x = 0
+                cur_row_h = 0
+            layout[sid] = (cur_x, cur_y, pad_x0, pad_y0, w, h)
+            slices.append((cur_x, cur_y, pad_x0, pad_y0, w, h, is_cur, entry))
+            cur_row_h = max(cur_row_h, h)
+            max_used_x = max(max_used_x, cur_x + w)
+            cur_x += w + gap_x
+        atlas_w = max(1024, max_used_x)
+        atlas_h = max(256, cur_y + cur_row_h)
+        atl = np.zeros((atlas_h, atlas_w, 4), dtype=np.uint8)
+        for ax0, ay0, sx0, sy0, w, h, is_cur, entry in slices:
+            if entry is None:
+                continue
+            if is_cur or not isinstance(entry, tuple):
+                atl[ay0 : ay0 + h, ax0 : ax0 + w] = entry[sy0 : sy0 + h, sx0 : sx0 + w]
+            else:
+                c0, r0, sub_arr = (entry[0], 0, entry[1]) if len(entry) == 2 else entry
+                if sub_arr is not None and sub_arr.shape[0] > 0 and sub_arr.shape[1] > 0:
+                    ox0 = max(sx0, int(c0))
+                    ox1 = min(sx0 + w, int(c0) + int(sub_arr.shape[1]))
+                    oy0 = max(sy0, int(r0))
+                    oy1 = min(sy0 + h, int(r0) + int(sub_arr.shape[0]))
+                    if ox1 > ox0 and oy1 > oy0:
+                        atl[ay0 + (oy0 - sy0) : ay0 + (oy1 - sy0), ax0 + (ox0 - sx0) : ax0 + (ox1 - sx0)] = sub_arr[(oy0 - int(r0)) : (oy1 - int(r0)), (ox0 - int(c0)) : (ox1 - int(c0))]
         self._atlas_layout = layout
         self._atlas_rgba = atl
         self._atlas_patches = []
@@ -604,20 +727,23 @@ class ScoutEngine:
         if atl is None or lay is None or sid not in lay:
             self._rebuild_atlas()
             return
-        ax0, sx0, w = lay[sid]
-        if x0 < sx0 or x1 > sx0 + w:
+        ax0, ay0, sx0, sy0, w, h = lay[sid]
+        if x0 < sx0 or x1 > sx0 + w or y0 < sy0 or y1 > sy0 + h:
             self._rebuild_atlas()
             return
         sub = self._map_rgba[y0:y1, x0:x1]
         dx0, dx1 = ax0 + (x0 - sx0), ax0 + (x1 - sx0)
-        atl[y0:y1, dx0:dx1] = sub
+        dy0, dy1 = ay0 + (y0 - sy0), ay0 + (y1 - sy0)
+        atl[dy0:dy1, dx0:dx1] = sub
         ap = getattr(self, '_atlas_patches', None)
         if ap is None:
             ap = []
             self._atlas_patches = ap
-        ap.append((dx0, y0, sub.copy()))
-        if len(ap) > 12:
-            ap[:] = [(0, 0, atl.copy())]
+        if len(ap) >= 32:
+            ap.clear()
+            self._atlas_ver = int(getattr(self, '_atlas_ver', 0)) + 1
+        else:
+            ap.append((dx0, dy0, sub.copy()))
 
     def _ensure_pano_shadows(self, core, core_path: Optional[Path], rom_path: Optional[Path]) -> bool:
         proc = getattr(self, '_pano_proc', None)
@@ -636,11 +762,12 @@ class ScoutEngine:
         ctx = _mp.get_context('spawn')
         self._pano_stop_evt = ctx.Event()
         self._pano_in_q = ctx.Queue(maxsize=2)
-        self._pano_out_q = ctx.Queue(maxsize=6)
+        self._pano_out_q = ctx.Queue(maxsize=3)
+        self._pano_shm = shared_memory.SharedMemory(create=True, size=self.max_state)
         core_opts = dict(getattr(core, 'core_options', None) or {})
         self._pano_proc = ctx.Process(
             target=_pano_subprocess_worker,
-            args=(str(cp), str(rom_path), core_opts, self._pano_in_q, self._pano_out_q, self._pano_stop_evt),
+            args=(str(cp), str(rom_path), core_opts, self._pano_shm.name, self.max_state, self._pano_in_q, self._pano_out_q, self._pano_stop_evt),
             daemon=True,
         )
         self._pano_rom = str(rom_path)
@@ -816,10 +943,6 @@ class ScoutEngine:
             self._close_pano_shadows()
         tick = getattr(self, '_pano_tick', 0) + 1
         self._pano_tick = tick
-        patches = getattr(self, '_s1_patches', None)
-        if patches is None:
-            patches = []
-            self._s1_patches = patches
         out_q = getattr(self, '_pano_out_q', None)
         if out_q is not None and getattr(self, '_map_rgba', None) is not None:
             latest_obj = None
@@ -835,11 +958,15 @@ class ScoutEngine:
                     continue
                 sub = rgba[(y0 - my_c):(y1 - my_c), (x0 - mx_c):(x1 - mx_c)]
                 if kind == 'fg':
-                    self._map_bg_rgba[y0:y1, x0:x1] = sub
-                    pob = getattr(self, '_map_prev_obj_box', None)
-                    if pob is None or x1 <= pob[0] or x0 >= pob[2] or y1 <= pob[1] or y0 >= pob[3]:
-                        self._map_rgba[y0:y1, x0:x1] = sub
-                        self._sync_atlas_box(x0, y0, x1, y1)
+                    m_fg = sub[:, :, 3] > 0
+                    if np.any(m_fg):
+                        dst_bg = self._map_bg_rgba[y0:y1, x0:x1]
+                        dst_bg[m_fg] = sub[m_fg]
+                        pob = getattr(self, '_map_prev_obj_box', None)
+                        if pob is None or x1 <= pob[0] or x0 >= pob[2] or y1 <= pob[1] or y0 >= pob[3]:
+                            dst_live = self._map_rgba[y0:y1, x0:x1]
+                            dst_live[m_fg] = sub[m_fg]
+                            self._sync_atlas_box(x0, y0, x1, y1)
                 else:
                     latest_obj = (x0, y0, x1, y1, sub)
             if latest_obj is not None:
@@ -856,8 +983,6 @@ class ScoutEngine:
                 self._map_rgba[y0:y1, x0:x1] = comp
                 self._map_prev_obj_box = (x0, y0, x1, y1)
                 self._sync_atlas_box(x0, y0, x1, y1)
-            if len(patches) > 12:
-                patches[:] = [(0, 0, self._map_rgba.copy())]
         if (tick % 2) == 0:
             pb = _grab_playfield_bgr(core)
             if pb is None:
@@ -872,7 +997,7 @@ class ScoutEngine:
             try:
                 view = core.get_memory_view(2) if hasattr(core, 'get_memory_view') else None
                 if view is not None and len(view) >= 0x2000:
-                    wram = bytes(view)
+                    wram = view
             except Exception:
                 pass
             if wram is None:
@@ -888,10 +1013,11 @@ class ScoutEngine:
                 sid = int(pdata["stage_id"])
                 self._ensure_live_map_canvas(rom_path, sid)
                 cx, cy, sx, sy = int(pdata["cx"]), int(pdata["cy"]), int(pdata["x"]), int(pdata["y"])
+                top_crop = int(int(getattr(core, 'frame_height', 224) or 224) * 0.22)
                 self._map_mx = max(0, min(self.MAP_W - sh_w, cx))
                 self._map_my = max(0, min(self.MAP_H - sh_h, 256 + cy))
                 self._live_x = max(0, min(self.MAP_W - 1, sx))
-                self._live_y = max(0, min(self.MAP_H - 1, 256 + sy))
+                self._live_y = max(0, min(self.MAP_H - 1, 256 + sy - top_crop))
             elif wram is None:
                 self._ensure_live_map_canvas(rom_path, 0)
             else:
@@ -917,25 +1043,33 @@ class ScoutEngine:
                 in_q = getattr(self, '_pano_in_q', None)
                 if in_q is not None:
                     last_fg = getattr(self, '_map_last_fg_xy', None)
-                    need_fg = last_fg is None or abs(mx - last_fg[0]) >= 48 or abs(my - last_fg[1]) >= 24
-                    if need_fg or in_q.empty():
+                    need_fg = (last_fg is None or abs(mx - last_fg[0]) >= 48 or abs(my - last_fg[1]) >= 24) and (tick % 6) == 0
+                    cur_obj_xy = (mx, my, int(self._live_x), int(self._live_y))
+                    need_obj = (tick % 12) == 0 and in_q.empty() and cur_obj_xy != getattr(self, "_map_last_obj_xy", None)
+                    pshm = getattr(self, "_pano_shm", None)
+                    if (need_fg or need_obj) and pshm is not None and (need_fg or in_q.empty()):
                         if not snap:
                             try:
+                                snap = core.serialize_state(compress_level=0)
+                            except TypeError:
                                 snap = core.serialize_state()
                             except Exception:
                                 snap = None
-                        if snap:
+                        sz = len(snap) if snap else 0
+                        if 0 < sz <= self.max_state:
                             try:
+                                pshm.buf[:sz] = snap
                                 if need_fg:
                                     while in_q.full():
                                         try:
                                             in_q.get_nowait()
                                         except Exception:
                                             break
-                                    in_q.put_nowait(('fg', snap, mx, my))
+                                    in_q.put_nowait(('fg', sz, mx, my))
                                     self._map_last_fg_xy = (mx, my)
                                 else:
-                                    in_q.put_nowait(('obj', snap, mx, my))
+                                    in_q.put_nowait(('obj', sz, mx, my))
+                                    self._map_last_obj_xy = cur_obj_xy
                             except Exception:
                                 pass
         if (tick % 300) == 0:
@@ -948,7 +1082,11 @@ class ScoutEngine:
             if pdata is not None:
                 self._last_profile_state = pdata
                 self._live_x = int(pdata["x"])
-                self._live_y = int(pdata["y"])
+                if getattr(self, "_map_rgba", None) is not None:
+                    top_crop = int(int(getattr(core, "frame_height", 224) or 224) * 0.22)
+                    self._live_y = max(0, min(int(getattr(self, "MAP_H", 2048)) - 1, 256 + int(pdata["y"]) - top_crop))
+                else:
+                    self._live_y = int(pdata["y"])
                 wram_ok = True
         except Exception:
             pass

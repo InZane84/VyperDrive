@@ -7362,6 +7362,8 @@ class VyperOverlay:
                 aver = sc.get_atlas_version() if hasattr(sc, 'get_atlas_version') else 0
                 if tex_id is None or getattr(self, '_scout_atlas_ver', -1) != aver:
                     tex_id = self.ui.update_rgba_texture('live_stage_map', canvas_arr)
+                    import gc as _gc
+                    _gc.collect()
                     self._scout_map_tex_id = tex_id
                     self._scout_atlas_ver = aver
                     if hasattr(sc, 'pop_pano_patches'):
@@ -7391,11 +7393,20 @@ class VyperOverlay:
                 st_nodes = list(dag.nodes.values())
                 lineage = dag.active_lineage_ids()
                 if hasattr(sc, 'get_stage_dividers'):
-                    for _sid, _ax0 in sc.get_stage_dividers():
+                    for _div in sc.get_stage_dividers():
+                        if len(_div) == 4:
+                            _sid, _ax0, _ay0, _rh = _div
+                        else:
+                            _sid, _ax0 = _div
+                            _ay0, _rh = 0, map_h_px
                         _dx = img_x0 + (float(_ax0) / float(max(1, map_w))) * draw_w
+                        _dy0 = img_y0 + (float(_ay0) / float(max(1, map_h_px))) * draw_h
+                        _dy1 = img_y0 + (float(_ay0 + _rh) / float(max(1, map_h_px))) * draw_h
                         if _ax0 > 0:
-                            dl.add_line((_dx - 12.0 * fit_scale * self.scout_zoom, img_y0), (_dx - 12.0 * fit_scale * self.scout_zoom, img_y0 + draw_h), 0x44FFFFFF, 1.0)
-                        dl.add_text((_dx + 3.0, img_y0 + 3.0), 0x99FFFFFF, f'S{_sid}')
+                            dl.add_line((_dx - 12.0 * fit_scale * self.scout_zoom, _dy0), (_dx - 12.0 * fit_scale * self.scout_zoom, _dy1), 0x44FFFFFF, 1.0)
+                        if _ay0 > 0 and _ax0 == 0:
+                            dl.add_line((img_x0, _dy0 - 8.0 * fit_scale * self.scout_zoom), (img_x0 + draw_w, _dy0 - 8.0 * fit_scale * self.scout_zoom), 0x33FFFFFF, 1.0)
+                        dl.add_text((_dx + 3.0, _dy0 + 3.0), 0x99FFFFFF, f'S{_sid}')
                 npos = {}
                 for n in st_nodes:
                     if hasattr(sc, 'stage_to_atlas_xy'):
