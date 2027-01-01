@@ -21,7 +21,7 @@ class Voxel3DSettings:
     extrude_depth: float = 0.16
     sprite_pop_z: float = 0.08
     height_contrast: float = 1.65
-    cube_gap: float = 0.06
+    cube_gap: float = 0.0
     sun_intensity: float = 0.85
     ambient_light: float = 0.42
     hud_top_pct: float = 0.16
@@ -183,7 +183,8 @@ void main() {
 
     float cellW = (2.0 * uAspect) / float(uGridSize.x);
     float cellH = 2.0 / float(uGridSize.y);
-    float scaleFactor = clamp(1.0 - uCubeGap, 0.35, 1.0);
+    float effectiveGap = uCubeGap * smoothstep(0.06, 0.25, h + spriteLayer);
+    float scaleFactor = clamp(1.0 - effectiveGap, 0.35, 1.0);
 
     vec3 worldPos;
     worldPos.x = ((normUV.x * 2.0 - 1.0) * uAspect) + aPos.x * cellW * scaleFactor;
@@ -522,12 +523,31 @@ class Voxel3DRenderer:
         self.glDisable(self.GL_DEPTH_TEST)
         self.glUseProgram(0)
 
+    def _left_slider(self, label: str, val: float, vmin: float, vmax: float, fmt: str) -> float:
+        imgui.align_text_to_frame_padding()
+        imgui.text(label)
+        imgui.same_line(165.0)
+        imgui.set_next_item_width(-1.0)
+        _, out = imgui.slider_float(f"##{label}", val, vmin, vmax, fmt)
+        return out
+
     def render_imgui_window(self, open_flag: bool) -> bool:
         if not open_flag:
             return False
         s = self.settings
-        imgui.set_next_window_size((340, 430), imgui.Cond_.first_use_ever)
-        opened, keep_open = imgui.begin("3D Voxel Diorama###Voxel3DDioramaWin", open_flag)
+
+        # Mouse-drag camera orbit & scroll zoom on the game viewport (ignored when hovering/dragging ImGui UI)
+        io = imgui.get_io()
+        if not io.want_capture_mouse:
+            if imgui.is_mouse_dragging(0, 2.0):
+                dx, dy = io.mouse_delta.x, io.mouse_delta.y
+                s.yaw_deg = max(-85.0, min(85.0, s.yaw_deg + dx * 0.25))
+                s.pitch_deg = max(-85.0, min(35.0, s.pitch_deg + dy * 0.25))
+            if abs(io.mouse_wheel) > 1e-4:
+                s.zoom = max(0.5, min(3.5, s.zoom + io.mouse_wheel * 0.12))
+
+        imgui.set_next_window_size((390, 445), imgui.Cond_.appearing)
+        opened, keep_open = imgui.begin("3D Voxel Engine###Voxel3DEngineWin", open_flag)
         if opened:
             if imgui.button("Isometric"):
                 s.pitch_deg, s.yaw_deg, s.roll_deg, s.zoom = -34.0, 16.0, 0.0, 1.45
@@ -541,26 +561,30 @@ class Voxel3DRenderer:
             if imgui.button("Reset"):
                 self.settings = Voxel3DSettings()
                 s = self.settings
+            imgui.same_line()
+            imgui.text_disabled("(Drag viewport to orbit)")
 
             imgui.separator()
-            _, s.pitch_deg = imgui.slider_float("Camera Pitch", s.pitch_deg, -75.0, 25.0, "%.1f deg")
-            _, s.yaw_deg = imgui.slider_float("Camera Yaw", s.yaw_deg, -65.0, 65.0, "%.1f deg")
-            _, s.roll_deg = imgui.slider_float("Camera Roll", s.roll_deg, -30.0, 30.0, "%.1f deg")
-            _, s.zoom = imgui.slider_float("Zoom", s.zoom, 0.5, 3.5, "%.2fx")
-            _, s.fov_deg = imgui.slider_float("Perspective FOV", s.fov_deg, 20.0, 75.0, "%.0f deg")
+            s.pitch_deg = self._left_slider("Camera Pitch", s.pitch_deg, -85.0, 35.0, "%.1f deg")
+            s.yaw_deg = self._left_slider("Camera Yaw", s.yaw_deg, -85.0, 85.0, "%.1f deg")
+            s.roll_deg = self._left_slider("Camera Roll", s.roll_deg, -30.0, 30.0, "%.1f deg")
+            s.zoom = self._left_slider("Zoom", s.zoom, 0.5, 3.5, "%.2fx")
+            s.fov_deg = self._left_slider("Perspective FOV", s.fov_deg, 20.0, 75.0, "%.0f deg")
 
             imgui.separator()
-            _, s.extrude_depth = imgui.slider_float("Voxel Extrusion", s.extrude_depth, 0.0, 0.50, "%.3f")
-            _, s.sprite_pop_z = imgui.slider_float("Sprite Z-Pop", s.sprite_pop_z, 0.0, 0.30, "%.3f")
-            _, s.height_contrast = imgui.slider_float("Height Contrast", s.height_contrast, 0.5, 3.5, "%.2f")
-            _, s.cube_gap = imgui.slider_float("Cube Spacing Gap", s.cube_gap, 0.0, 0.35, "%.2f")
+            s.extrude_depth = self._left_slider("Voxel Extrusion", s.extrude_depth, 0.0, 0.50, "%.3f")
+            s.sprite_pop_z = self._left_slider("Sprite Z-Pop", s.sprite_pop_z, 0.0, 0.30, "%.3f")
+            s.height_contrast = self._left_slider("Height Contrast", s.height_contrast, 0.5, 3.5, "%.2f")
+            s.cube_gap = self._left_slider("Cube Spacing Gap", s.cube_gap, 0.0, 0.35, "%.2f")
 
             imgui.separator()
-            _, s.sun_intensity = imgui.slider_float("3D Sun Light", s.sun_intensity, 0.0, 1.6, "%.2f")
-            _, s.ambient_light = imgui.slider_float("Ambient Light", s.ambient_light, 0.1, 1.0, "%.2f")
-            _, s.hud_top_pct = imgui.slider_float("Flat HUD Top %", s.hud_top_pct, 0.0, 0.35, "%.2f")
+            s.sun_intensity = self._left_slider("3D Sun Light", s.sun_intensity, 0.0, 1.6, "%.2f")
+            s.ambient_light = self._left_slider("Ambient Light", s.ambient_light, 0.1, 1.0, "%.2f")
+            s.hud_top_pct = self._left_slider("Flat HUD Top %", s.hud_top_pct, 0.0, 0.35, "%.2f")
+            s.player_parallax = self._left_slider("Player Follow", s.player_parallax, 0.0, 1.0, "%.2f")
+
             _, s.auto_hud_only_active = imgui.checkbox("Auto-HUD Only In Gameplay", s.auto_hud_only_active)
-            _, s.reactive_audio = imgui.checkbox("Audio / Hit Reactive Z", s.reactive_audio)
-            _, s.player_parallax = imgui.slider_float("Player Camera Follow", s.player_parallax, 0.0, 1.0, "%.2f")
+            imgui.same_line()
+            _, s.reactive_audio = imgui.checkbox("Audio / Hit Z", s.reactive_audio)
         imgui.end()
         return keep_open

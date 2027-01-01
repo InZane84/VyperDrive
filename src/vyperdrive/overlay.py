@@ -2108,10 +2108,11 @@ class VyperOverlay:
         has_script_hud = bool(getattr(self.script_engine, "draw_cmds", None))
         has_ghost_wheel = bool(getattr(getattr(self, "ghost_wheel", None), "active", False))
         has_guide_wheel = bool(getattr(getattr(self, "guide_wheel", None), "active", False))
-        has_ft_graph = bool(getattr(self, "show_frametime_graph", False)) or bool(getattr(self, "show_voxel3d", False))
+        has_ft_graph = bool(getattr(self, "show_frametime_graph", False))
+        has_voxel3d = bool(getattr(self, "show_voxel3d", False))
         sc = getattr(self, "scout_engine", None)
         has_scout_hud = bool(getattr(self, "scout_hud_enabled", False) and sc is not None and (sc.active or len(sc.nodes) > 0))
-        if not self.visible and not rewinding and not self._has_open_windows and not active_osd and not has_script_hud and not has_ghost_wheel and not has_guide_wheel and not has_ft_graph and not has_scout_hud:
+        if not self.visible and not rewinding and not self._has_open_windows and not active_osd and not has_script_hud and not has_ghost_wheel and not has_guide_wheel and not has_ft_graph and not has_voxel3d and not has_scout_hud:
             return
 
         self.ui.new_frame()
@@ -3049,7 +3050,7 @@ class VyperOverlay:
                     "Frametime Graph", "", self.show_frametime_graph, True
                 )
                 _, self.show_voxel3d = imgui.menu_item(
-                    "3D Voxel Diorama", "", self.show_voxel3d, True
+                    "3D Voxel Engine", "", self.show_voxel3d, True
                 )
                 imgui.separator()
                 if imgui.begin_menu("Living Attract / Scout"):
