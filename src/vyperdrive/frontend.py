@@ -19,6 +19,7 @@ import numpy as np
 import sdl2
 
 from .ghost import GhostPlayer, GhostRecorder, composite_ghost_frame
+from .scout_engine import ScoutEngine
 from .libretro_core import (
     RETRO_DEVICE_ID_ANALOG_X,
     RETRO_DEVICE_ID_ANALOG_Y,
@@ -1158,6 +1159,12 @@ class SDLGLFramebuffer:
             prog = p["prog"]
             self.glUseProgram(prog)
 
+            # Apply live state-aware uniforms
+            for su_name, su_val in getattr(self, "_state_uniforms", {}).items():
+                loc = self.glGetUniformLocation(prog, su_name.encode("utf-8"))
+                if loc >= 0:
+                    self.glUniform1f(loc, float(su_val))
+
             # Always keep _lr_vao bound (VAO 0 is invalid in GL 3.3 Core contexts like Azahar)
             self.glBindVertexArray(self._lr_vao)
 
@@ -1289,6 +1296,19 @@ class SDLGLFramebuffer:
                 loc = self.glGetUniformLocation(prog, param_name.encode("utf-8"))
                 if loc >= 0:
                     self.glUniform1f(loc, float(param_val))
+
+            # Apply live state-aware uniforms
+            _su_map = getattr(self, "_state_uniforms", {})
+            if _su_map:
+                _bound_su = []
+                for su_name, su_val in _su_map.items():
+                    loc = self.glGetUniformLocation(prog, su_name.encode("utf-8"))
+                    if loc >= 0:
+                        self.glUniform1f(loc, float(su_val))
+                        _bound_su.append(su_name)
+                if not getattr(self, "_vd_su_logged", False):
+                    self._vd_su_logged = True
+                    print(f"[SHADER-STATE] Bound shader uniforms: {_bound_su}", flush=True)
 
             self.glDrawArrays(self.GL_TRIANGLE_STRIP, 0, 4)
 
@@ -2483,6 +2503,10 @@ def run_core(
 
     ghost_recorder = GhostRecorder()
     ghost_player = GhostPlayer()
+    scout_engine = ScoutEngine(workers=2)
+    idle_frames = 0
+    boot_frames = 0
+    title_scout_tried = False
     pending_hw_thumb: Path | None = None
 
     def handle_save_state(slot: int | None = None) -> None:
@@ -2624,6 +2648,7 @@ def run_core(
     def _ghost_record_start() -> None:
         if core is None or not core.game_loaded or current_rom is None or core.hw_render_enabled:
             return
+        scout_engine.stop()
         ghost_player.stop()
         blob = core.serialize_state(compress_level=3)
         if blob:
@@ -2681,6 +2706,7 @@ def run_core(
         on_load_file=_ghost_load_file,
     )
     overlay.ghost_wheel = ghost_wheel
+    overlay.scout_engine = scout_engine
     from .overlay import THEME_PRESETS as _THEME_PRESETS
     from pathlib import Path as _GwPath
     _gw_themes_dir = _vd_data_dir() / "themes"
@@ -3294,6 +3320,41 @@ def run_core(
 
                     overlay.script_engine.step_frame()
                     core.step_frame()
+                    _sc_cpath = getattr(core, "core_path", None) or core_path
+                    if current_rom is not None and not getattr(core, "is_native_vyper", False):
+                        if not bool(getattr(overlay, "scout_hud_enabled", False)):
+                            idle_frames = 0
+                            scout_engine._dbg = "disabled"
+                            if scout_engine.active:
+                                scout_engine.stop(close_pano=True)
+                        else:
+                            any_input = bool((p1_retro_bits & 0xFFFF) or (eff_p2_bits & 0xFFFF))
+                            scout_engine._dbg = f"cp={bool(_sc_cpath)} hw={core.hw_render_enabled} bits={p1_retro_bits:#x} idle={idle_frames} pn={scout_engine.player_node}"
+                            if any_input:
+                                idle_frames = 0
+                                title_scout_tried = True
+                                if scout_engine.active:
+                                    scout_engine.stop(close_pano=False)
+                            else:
+                                idle_frames += 1
+                                boot_frames += 1
+                            scout_engine.update_live_player(core)
+                            scout_engine.update_live_panorama(core, Path(_sc_cpath) if _sc_cpath else None, current_rom, True)
+                            g_path = state_path_for(current_rom, 0).with_name(f"{current_rom.stem}.scout.json")
+                            idle_limit = int(max(3.0, getattr(overlay, "scout_idle_sec", 15.0)) * 60)
+                            if not scout_engine.active:
+                                if scout_engine.player_node is None and not title_scout_tried and boot_frames >= 480:
+                                    title_scout_tried = True
+                                    sdir = state_path_for(current_rom, 0).parent
+                                    cands = sorted(sdir.glob(f"{current_rom.stem}*.state"), key=lambda x: x.stat().st_mtime, reverse=True) if sdir.exists() else []
+                                    if cands:
+                                        scout_engine.start(Path(_sc_cpath), current_rom, cands[0].read_bytes(), core.core_options, mode_label="ATTRACT SCOUT", graph_path=g_path)
+                                elif idle_frames >= idle_limit:
+                                    snap_sc = core.serialize_state(compress_level=0)
+                                    if snap_sc:
+                                        scout_engine.start(Path(_sc_cpath), current_rom, snap_sc, core.core_options, mode_label="IDLE SCOUT", graph_path=g_path)
+                            if scout_engine.active:
+                                scout_engine.step()
                     if getattr(core, "_update_display_pending", False):
                         core._update_display_pending = False
                         cb = getattr(core, "_update_display_cb", None)
@@ -3415,6 +3476,95 @@ def run_core(
                 cur_scanline_alpha = overlay.video.scanline_alpha
                 sdl2.SDL_DestroyTexture(scanline_tex)
                 scanline_tex = build_scanline_texture(renderer, tex_h, opacity=cur_scanline_alpha)
+
+            if current_rom is not None and not getattr(core, "is_native_vyper", False):
+                if getattr(gl_fbo, "_vd_rumble_rom", None) != str(current_rom):
+                    gl_fbo._vd_rumble_rom = str(current_rom)
+                    gl_fbo._vd_prev_hp = None
+                    gl_fbo._vd_max_hp = 1.0
+                _su = getattr(gl_fbo, "_state_uniforms", None)
+                if _su is None:
+                    _su = {}
+                    gl_fbo._state_uniforms = _su
+                _now_su = time.monotonic()
+                _t0_su = getattr(gl_fbo, "_vd_t0", None)
+                if _t0_su is None:
+                    _t0_su = _now_su
+                    gl_fbo._vd_t0 = _t0_su
+                _su["u_vd_time"] = float(_now_su - _t0_su)
+                _pdata = None
+                if True:
+                    try:
+                        _sres = getattr(gl_fbo, "_vd_wram_res", None)
+                        if _sres is None:
+                            from vyperdrive.wram_profile import WramProfileResolver
+                            _sres = WramProfileResolver()
+                            gl_fbo._vd_wram_res = _sres
+                        _sprof = _sres.resolve(Path(current_rom))
+                        if _sprof is not None and hasattr(core, "get_memory_view"):
+                            _dom_map = {
+                                "SYSTEM_RAM": RETRO_MEMORY_SYSTEM_RAM,
+                                "SAVE_RAM": RETRO_MEMORY_SAVE_RAM,
+                                "VIDEO_RAM": RETRO_MEMORY_VIDEO_RAM,
+                                "RTC": RETRO_MEMORY_RTC,
+                            }
+                            _dom_str = str(getattr(_sprof, "domain", "SYSTEM_RAM")).upper()
+                            _mem_id = _dom_map.get(_dom_str, RETRO_MEMORY_SYSTEM_RAM)
+                            _sview = core.get_memory_view(_mem_id)
+                            if _sview is None and _mem_id == RETRO_MEMORY_SYSTEM_RAM and hasattr(overlay, "scout_engine"):
+                                _tick = getattr(gl_fbo, "_vd_wram_tick", 0) + 1
+                                gl_fbo._vd_wram_tick = _tick
+                                if (_tick % 2) == 1:
+                                    _raw_wram = overlay.scout_engine._extract_wram(core)
+                                    if _raw_wram:
+                                        gl_fbo._vd_cached_wram = memoryview(_raw_wram)
+                                _sview = getattr(gl_fbo, "_vd_cached_wram", None)
+                            if _sview is not None:
+                                if getattr(_sview, "format", "B") != "B":
+                                    _sview = _sview.cast("B")
+                                _pdata = _sprof.read(_sview)
+
+                        _su["u_vd_active"] = 1.0 if (_pdata is not None and _pdata.get("active", True)) else 0.0
+                        if _pdata is not None:
+                            for _pk, _pv in _pdata.items():
+                                if isinstance(_pv, (int, float)):
+                                    _su[f"u_vd_{_pk}"] = float(_pv)
+                            _hp_val = _pdata.get("hp", _pdata.get("health", _pdata.get("life")))
+                            if isinstance(_hp_val, (int, float)):
+                                _prev_hp = getattr(gl_fbo, "_vd_prev_hp", None)
+                                if _prev_hp is not None and _hp_val < _prev_hp:
+                                    gl_fbo._vd_hit_t = _now_su
+                                    _su["u_vd_hit_pulse"] = 1.0
+                                    _p1_ctrl = controllers.get(0)
+                                    if _p1_ctrl is not None and hasattr(sdl2, "SDL_GameControllerRumble"):
+                                        try:
+                                            sdl2.SDL_GameControllerRumble(_p1_ctrl, 0xD000, 0xFFFF, 240)
+                                        except Exception:
+                                            pass
+                                gl_fbo._vd_prev_hp = _hp_val
+                                _max_hp = float(_pdata.get("max_hp", getattr(gl_fbo, "_vd_max_hp", max(1.0, float(_hp_val)))))
+                                gl_fbo._vd_max_hp = max(_max_hp, float(_hp_val))
+                                _su["u_vd_low_hp"] = 1.0 if (0 < _hp_val <= 0.25 * gl_fbo._vd_max_hp) else 0.0
+                            _px, _py = float(_pdata.get("x", 0.0)), float(_pdata.get("y", 0.0))
+                            _lxy = getattr(gl_fbo, "_vd_prev_xy", None)
+                            _spd = float(((_px - _lxy[0]) ** 2 + (_py - _lxy[1]) ** 2) ** 0.5) if _lxy is not None else 0.0
+                            gl_fbo._vd_prev_xy = (_px, _py)
+                            _su["u_vd_speed"] = min(1.0, _spd / 8.0)
+                    except Exception:
+                        pass
+                _su["u_vd_paused"] = 1.0 if (overlay.paused or (_pdata is not None and bool(_pdata.get("pause_flag", 0)))) else 0.0
+                _abuf = getattr(core, "audio_buffer", None)
+                if _abuf:
+                    try:
+                        _arr = np.frombuffer(bytes(_abuf[-1024:]), dtype=np.int16)
+                        _rms = float(np.sqrt(np.mean(_arr.astype(np.float32) ** 2)) / 32768.0) if _arr.size else 0.0
+                        _su["u_vd_audio"] = float(min(1.0, _rms * 3.5))
+                    except Exception:
+                        _su["u_vd_audio"] = 0.0
+                else:
+                    _su["u_vd_audio"] = 0.0
+                _hit_t = float(getattr(gl_fbo, "_vd_hit_t", 0.0))
+                _su["u_vd_hit_pulse"] = max(0.0, 1.0 - (_now_su - _hit_t) / 0.35) if _hit_t > 0.0 else 0.0
 
             has_gl_post = (
                 bool(gl_fbo._lr_passes)

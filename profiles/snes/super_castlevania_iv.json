@@ -1,0 +1,78 @@
+{
+  "game": "Super Castlevania IV (USA)",
+  "system": "snes",
+  "hashes": {
+    "crc32": [
+      "65976311",
+      "b64ffb12"
+    ],
+    "md5": [
+      "a225264300881961d46072578283400a",
+      "094f035993e9724647b61ddcba1e9a7a"
+    ]
+  },
+  "memory": {
+    "domain": "SYSTEM_RAM",
+    "endian": "little",
+    "base_offset": "0x7E0000"
+  },
+  "active_if": {
+    "mode_a": 1,
+    "mode_b": 1
+  },
+  "fields": {
+    "mode_a": {
+      "addr": "0x7E0030",
+      "type": "u8"
+    },
+    "mode_b": {
+      "addr": "0x7E0074",
+      "type": "u8"
+    },
+    "stage": {
+      "addr": "0x7E0086",
+      "type": "u8"
+    },
+    "cam_x": {
+      "addr": "0x7E001C",
+      "type": "u16"
+    },
+    "cam_y": {
+      "addr": "0x7E001E",
+      "type": "u16"
+    },
+    "x": {
+      "addr": "0x7E054A",
+      "type": "u16"
+    },
+    "y": {
+      "addr": "0x7E054E",
+      "type": "u16"
+    },
+    "hearts": {
+      "addr": "0x7E13F2",
+      "type": "u16"
+    },
+    "whip_raw": {
+      "addr": "0x7E0092",
+      "type": "u16"
+    },
+    "whip_lv": {
+      "expr": "whip_raw + 1"
+    },
+    "hp": {
+      "addr": "0x7E13F4",
+      "type": "u8"
+    },
+    "max_hp": {
+      "expr": "16"
+    },
+    "pause_flag": {
+      "addr": "0x7E0066",
+      "type": "u8"
+    }
+  },
+  "formats": {
+    "node_tag": "Stage {stage} ({x}, {y}) • {hp}/{max_hp}HP • {hearts}♥ • Whip Lv.{whip_lv}"
+  }
+}

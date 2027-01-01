@@ -671,6 +671,7 @@ class UIFontManager:
         io = imgui.get_io()
         if hasattr(imgui, "ConfigFlags_") and hasattr(imgui.ConfigFlags_, "docking_enable"):
             io.config_flags |= imgui.ConfigFlags_.docking_enable
+
         if name == "Default (ProggyClean)":
             fnt = io.fonts.add_font_default()
             self.fonts[name] = fnt
@@ -1078,6 +1079,20 @@ class SDL2ImGuiRenderer:
         sdl2.SDL_UpdateTexture(sdl_tex, None, arr_c.ctypes.data_as(ctypes.c_void_p), w * 4)
         return tid
 
+    def update_rgba_subrect(self, key: str, full_w: int, full_h: int, x: int, y: int, patch_rgba: np.ndarray) -> int | None:
+        cache_key = f"dyn_rgba|{key}|{full_w}x{full_h}"
+        tid = self._img_textures.get(cache_key)
+        sdl_tex = self._textures.get(tid) if tid is not None else None
+        if sdl_tex is None:
+            return None
+        ph, pw = int(patch_rgba.shape[0]), int(patch_rgba.shape[1])
+        if pw <= 0 or ph <= 0:
+            return tid
+        patch_c = np.ascontiguousarray(patch_rgba, dtype=np.uint8)
+        rect = sdl2.SDL_Rect(int(x), int(y), pw, ph)
+        sdl2.SDL_UpdateTexture(sdl_tex, ctypes.byref(rect), patch_c.ctypes.data_as(ctypes.c_void_p), pw * 4)
+        return tid
+
     def clear_image_cache(self) -> None:
         for tid in self._img_textures.values():
             tex = self._textures.pop(tid, None)
@@ -1213,6 +1228,17 @@ class VyperOverlay:
         self.ghost_tune = GhostTuneSettings.load()
         self.ghost_opacity: float = self.ghost_tune.opacity
         self.ghost_status_txt: str = ""
+        self.scout_engine = None
+        self.scout_hud_enabled: bool = False
+        self.scout_active_room_only: bool = False
+        self.scout_zoom: float = 1.0
+        self.scout_pan_x: float = 0.0
+        self.scout_pan_y: float = 0.0
+        self.scout_follow_player: bool = True
+        self._scout_win_placed: bool = False
+        self.scout_visual_tiles: bool = True
+        self.scout_sotn_blocks: bool = True
+        self.scout_idle_sec: float = 15.0
 
         self.visible = True
         self.paused = False
@@ -2082,7 +2108,9 @@ class VyperOverlay:
         has_ghost_wheel = bool(getattr(getattr(self, "ghost_wheel", None), "active", False))
         has_guide_wheel = bool(getattr(getattr(self, "guide_wheel", None), "active", False))
         has_ft_graph = bool(getattr(self, "show_frametime_graph", False))
-        if not self.visible and not rewinding and not self._has_open_windows and not active_osd and not has_script_hud and not has_ghost_wheel and not has_guide_wheel and not has_ft_graph:
+        sc = getattr(self, "scout_engine", None)
+        has_scout_hud = bool(getattr(self, "scout_hud_enabled", False) and sc is not None and (sc.active or len(sc.nodes) > 0))
+        if not self.visible and not rewinding and not self._has_open_windows and not active_osd and not has_script_hud and not has_ghost_wheel and not has_guide_wheel and not has_ft_graph and not has_scout_hud:
             return
 
         self.ui.new_frame()
@@ -2090,6 +2118,8 @@ class VyperOverlay:
             self._render_script_hud()
         if has_ft_graph:
             self._render_frametime_graph(fps)
+        if has_scout_hud:
+            self._render_scout_graph(sc)
 
         if active_osd:
             y_off = (imgui.get_frame_height() + 14.0) if self.visible else 12.0
@@ -3013,6 +3043,20 @@ class VyperOverlay:
                     "Frametime Graph", "", self.show_frametime_graph, True
                 )
                 imgui.separator()
+                if imgui.begin_menu("Living Attract / Scout"):
+                    _, self.scout_hud_enabled = imgui.checkbox("Enable Live Mini-Map / Sit", self.scout_hud_enabled)
+                    if self.scout_hud_enabled:
+                        _, self.scout_visual_tiles = imgui.checkbox("Stitched Stage Sprites & BG", self.scout_visual_tiles)
+                        _, self.scout_sotn_blocks = imgui.checkbox("SotN-Style Grid Blocks", self.scout_sotn_blocks)
+                        _, self.scout_active_room_only = imgui.checkbox("Active-Room Focus Only", self.scout_active_room_only)
+                    _, self.scout_idle_sec = imgui.slider_float("Idle Trigger (sec)", self.scout_idle_sec, 3.0, 45.0, "%.0fs")
+                    sc = getattr(self, "scout_engine", None)
+                    if sc is not None:
+                        imgui.text_disabled(f"State: {sc.mode_label or 'STANDBY'} | Nodes: {len(sc.nodes)} | Edges: {len(sc.edges)}")
+                        imgui.text_disabled(f"Diag: {getattr(sc, '_dbg', 'no-tick')}")
+                        if imgui.menu_item("Clear Explored Graph", "", False, True)[0]:
+                            sc.clear_all()
+                    imgui.end_menu()
                 if imgui.begin_menu("Ghost Replay (Shadow Core)"):
                     is_rec = self.ghost_status_txt == "REC GHOST"
                     is_play = self.ghost_status_txt.startswith("GHOST ")
@@ -7224,4 +7268,237 @@ class VyperOverlay:
                 self.core.save_native_profile(self.active_port)
 
         imgui.end_child()
+        imgui.end()
+
+    def _render_scout_graph(self, sc) -> None:
+        io = imgui.get_io()
+        map_w, map_h_px = sc.get_atlas_size() if hasattr(sc, 'get_atlas_size') else (int(getattr(sc, 'MAP_W', 4096)), int(getattr(sc, 'MAP_H', 768)))
+        if not getattr(self, '_scout_win_placed', False):
+            vp = imgui.get_main_viewport()
+            win_w = min(820.0, max(420.0, vp.size.x * 0.56))
+            win_h = 240.0
+            pos_x = vp.pos.x + max(16.0, vp.size.x - win_w - 20.0)
+            pos_y = vp.pos.y + 36.0
+            imgui.set_next_window_pos((pos_x, pos_y), imgui.Cond_.appearing)
+            imgui.set_next_window_size((win_w, win_h), imgui.Cond_.appearing)
+            self.scout_zoom = 4.5
+            self.scout_pan_x = 0.0
+            self.scout_pan_y = 0.0
+            self.scout_follow_player = True
+            self._scout_map_tex_id = None
+            self._scout_win_placed = True
+        opened, self.scout_hud_enabled = imgui.begin('Live Stage Map###ScoutMapWin', self.scout_hud_enabled)
+        if opened:
+            if hasattr(sc, 'get_live_atlas_xy'):
+                _lx, _ly = sc.get_live_atlas_xy()
+                live_x, live_y = int(_lx), int(_ly)
+            else:
+                live_x = int(getattr(sc, '_live_x', 320))
+                live_y = int(getattr(sc, '_live_y', 280))
+            imgui.text_colored(self._theme_accent(), f'Live Map | Pos: ({live_x}, {live_y}) | Zoom: {self.scout_zoom:.2f}x')
+            imgui.same_line()
+            if imgui.small_button('Follow'):
+                self.scout_pan_x = 0.0
+                self.scout_pan_y = 0.0
+                self.scout_follow_player = True
+            imgui.same_line()
+            if imgui.small_button('Overview'):
+                self.scout_zoom = 1.2
+                self.scout_pan_x = 0.0
+                self.scout_pan_y = 0.0
+                self.scout_follow_player = False
+            dag = getattr(sc, 'save_dag', None)
+            if dag is not None:
+                imgui.same_line()
+                if imgui.small_button('Commit') and hasattr(sc, 'request_dag_commit'):
+                    sc.request_dag_commit('manual', '')
+                imgui.same_line()
+                if imgui.small_button(f'DAG:{len(dag.nodes)}##DagJumpBtn'):
+                    imgui.open_popup('##DagAllStagesPopup')
+                if imgui.begin_popup('##DagAllStagesPopup'):
+                    if not dag.nodes:
+                        imgui.text_disabled('No commits yet')
+                    else:
+                        sids = sorted({n.stage_id for n in dag.nodes.values()}, key=lambda x: (int(x) if str(x).isdigit() else 9999, str(x)))
+                        for sid in sids:
+                            imgui.separator_text(f'Stage {sid}')
+                            for n in dag.nodes_for_stage(sid):
+                                tag = ' [PIN]' if n.pinned else ''
+                                lbl_txt = f' {n.label}' if n.label else ''
+                                kb_s = n.stored_size / 1024.0
+                                row = f'{n.node_id}{lbl_txt}{tag}  ({n.world_pos[0]},{n.world_pos[1]})  {kb_s:.1f}KB'
+                                if imgui.menu_item(row, '', n.node_id == dag.head_id)[0] and hasattr(sc, 'request_dag_checkout'):
+                                    sc.request_dag_checkout(n.node_id)
+                    imgui.end_popup()
+            res = getattr(sc, '_wram_resolver', None)
+            prof = getattr(res, '_cached', None) if res is not None else None
+            imgui.same_line()
+            if prof is not None:
+                imgui.text_colored(imgui.ImVec4(0.45, 0.90, 0.55, 1.0), f'[WRAM: {prof.game}]')
+            else:
+                imgui.text_disabled('[WRAM: Optical]')
+            if res is not None:
+                imgui.same_line()
+                if imgui.small_button('Reload##WramReloadBtn'):
+                    res.reload()
+            p0 = imgui.get_cursor_screen_pos()
+            avail = imgui.get_content_region_avail()
+            map_h = max(60.0, avail.y - 20.0)
+            p1 = (p0.x + max(16.0, avail.x), p0.y + map_h)
+            imgui.invisible_button('##ScoutMapCanvas', (max(16.0, avail.x), map_h))
+            hovered = imgui.is_item_hovered()
+            if hovered and abs(io.mouse_wheel) > 0.0:
+                self.scout_zoom = max(0.6, min(8.0, self.scout_zoom * (1.2 if io.mouse_wheel > 0 else 0.83)))
+            if imgui.is_item_active() and (imgui.is_mouse_dragging(0) or imgui.is_mouse_dragging(2)):
+                delta = io.mouse_delta
+                self.scout_pan_x += delta.x
+                self.scout_pan_y += delta.y
+                self.scout_follow_player = False
+            dl = imgui.get_window_draw_list()
+            dl.push_clip_rect((p0.x + 2.0, p0.y + 2.0), (p1[0] - 2.0, p1[1] - 2.0), True)
+            tex_id = getattr(self, '_scout_map_tex_id', None)
+            canvas_arr = sc.get_live_map_canvas() if hasattr(sc, 'get_live_map_canvas') else None
+            if canvas_arr is not None and hasattr(self, 'ui') and hasattr(self.ui, 'update_rgba_texture'):
+                aver = sc.get_atlas_version() if hasattr(sc, 'get_atlas_version') else 0
+                if tex_id is None or getattr(self, '_scout_atlas_ver', -1) != aver:
+                    tex_id = self.ui.update_rgba_texture('live_stage_map', canvas_arr)
+                    import gc as _gc
+                    _gc.collect()
+                    self._scout_map_tex_id = tex_id
+                    self._scout_atlas_ver = aver
+                    if hasattr(sc, 'pop_pano_patches'):
+                        sc.pop_pano_patches()
+                else:
+                    patches = sc.pop_pano_patches() if hasattr(sc, 'pop_pano_patches') else []
+                    for (px0, py0, sub_rgba) in patches:
+                        self.ui.update_rgba_subrect('live_stage_map', map_w, map_h_px, px0, py0, sub_rgba)
+            u = float(live_x) / float(max(1, map_w))
+            v = float(live_y) / float(max(1, map_h_px))
+            fit_scale = min(max(16.0, avail.x) / float(max(1, map_w)), map_h / float(max(1, map_h_px)))
+            draw_w = float(map_w) * fit_scale * self.scout_zoom
+            draw_h = float(map_h_px) * fit_scale * self.scout_zoom
+            if self.scout_follow_player:
+                cx = p0.x + avail.x * 0.5 + self.scout_pan_x
+                cy = p0.y + map_h * 0.5 + self.scout_pan_y
+                img_x0 = cx - u * draw_w
+                img_y0 = cy - v * draw_h
+            else:
+                img_x0 = p0.x + (avail.x - draw_w) * 0.5 + self.scout_pan_x
+                img_y0 = p0.y + (map_h - draw_h) * 0.5 + self.scout_pan_y
+            if tex_id:
+                dl.add_image(imgui.ImTextureRef(tex_id), (img_x0, img_y0), (img_x0 + draw_w, img_y0 + draw_h))
+            dag_hit = None
+            if dag is not None:
+                import math as _m, time as _t
+                st_nodes = list(dag.nodes.values())
+                lineage = dag.active_lineage_ids()
+                if hasattr(sc, 'get_stage_dividers'):
+                    for _div in sc.get_stage_dividers():
+                        if len(_div) == 4:
+                            _sid, _ax0, _ay0, _rh = _div
+                        else:
+                            _sid, _ax0 = _div
+                            _ay0, _rh = 0, map_h_px
+                        _dx = img_x0 + (float(_ax0) / float(max(1, map_w))) * draw_w
+                        _dy0 = img_y0 + (float(_ay0) / float(max(1, map_h_px))) * draw_h
+                        _dy1 = img_y0 + (float(_ay0 + _rh) / float(max(1, map_h_px))) * draw_h
+                        if _ax0 > 0:
+                            dl.add_line((_dx - 12.0 * fit_scale * self.scout_zoom, _dy0), (_dx - 12.0 * fit_scale * self.scout_zoom, _dy1), 0x44FFFFFF, 1.0)
+                        if _ay0 > 0 and _ax0 == 0:
+                            dl.add_line((img_x0, _dy0 - 8.0 * fit_scale * self.scout_zoom), (img_x0 + draw_w, _dy0 - 8.0 * fit_scale * self.scout_zoom), 0x33FFFFFF, 1.0)
+                        dl.add_text((_dx + 3.0, _dy0 + 3.0), 0x99FFFFFF, f'S{_sid}')
+                npos = {}
+                for n in st_nodes:
+                    if hasattr(sc, 'stage_to_atlas_xy'):
+                        _nx, _ny = sc.stage_to_atlas_xy(n.stage_id, n.world_pos[0], n.world_pos[1])
+                    else:
+                        _nx, _ny = n.world_pos[0], n.world_pos[1]
+                    npos[n.node_id] = (img_x0 + (float(_nx) / float(max(1, map_w))) * draw_w, img_y0 + (float(_ny) / float(max(1, map_h_px))) * draw_h)
+                for n in st_nodes:
+                    if n.parent_id and n.parent_id in npos:
+                        in_lin = (n.node_id in lineage) and (n.parent_id in lineage)
+                        col = 0xEE00FF88 if in_lin else 0x66AAAAAA
+                        dl.add_line(npos[n.parent_id], npos[n.node_id], col, 2.2 if in_lin else 1.2)
+                mp = io.mouse_pos
+                clusters = []
+                for n in st_nodes:
+                    px, py = npos[n.node_id]
+                    placed = False
+                    for cl in clusters:
+                        if _m.hypot(px - cl[0], py - cl[1]) <= 8.0:
+                            cl[2].append(n)
+                            placed = True
+                            break
+                    if not placed:
+                        clusters.append([px, py, [n]])
+                pulse = 7.5 + 2.5 * _m.sin(_t.monotonic() * 6.0)
+                for cx_n, cy_n, grp in clusters:
+                    if len(grp) > 1 and _m.hypot(mp.x - cx_n, mp.y - cy_n) > 18.0:
+                        dl.add_circle_filled((cx_n, cy_n), 8.0, 0xCC335577)
+                        dl.add_circle((cx_n, cy_n), 8.0, 0xFF00E5FF, 16, 1.5)
+                        dl.add_text((cx_n - 4.0, cy_n - 7.0), 0xFFFFFFFF, str(len(grp)))
+                        if hovered and _m.hypot(mp.x - cx_n, mp.y - cy_n) <= 10.0:
+                            dag_hit = grp[-1]
+                        continue
+                    for k_i, n in enumerate(grp):
+                        if len(grp) > 1:
+                            ang = (2.0 * _m.pi * k_i) / float(len(grp))
+                            px, py = cx_n + _m.cos(ang) * 14.0, cy_n + _m.sin(ang) * 14.0
+                        else:
+                            px, py = cx_n, cy_n
+                        if n.node_id == dag.head_id:
+                            dl.add_circle((px, py), pulse, 0xEE00FF66, 20, 2.0)
+                        if n.node_type == 'death':
+                            dl.add_line((px - 4, py - 4), (px + 4, py + 4), 0xFF4444EE, 2.0)
+                            dl.add_line((px - 4, py + 4), (px + 4, py - 4), 0xFF4444EE, 2.0)
+                        elif n.node_type == 'auto':
+                            dl.add_circle_filled((px, py), 3.5, 0xDDFFFFFF)
+                        else:
+                            dc = 0xFF00D4FF if n.pinned else 0xFFFFCC33
+                            dl.add_quad_filled((px, py - 6), (px + 5, py), (px, py + 6), (px - 5, py), dc)
+                            dl.add_quad((px, py - 6), (px + 5, py), (px, py + 6), (px - 5, py), 0xFF000000, 1.2)
+                        if hovered and _m.hypot(mp.x - px, mp.y - py) <= 9.0:
+                            dag_hit = n
+            dl.pop_clip_rect()
+            if dag_hit is not None:
+                imgui.begin_tooltip()
+                ttl = f'{dag_hit.node_id}  {dag_hit.label}'.strip()
+                imgui.text_colored((0.2, 0.9, 1.0, 1.0), ttl + (' [PIN]' if dag_hit.pinned else ''))
+                imgui.text(f'{dag_hit.node_type} | Stage {dag_hit.stage_id} | Pos {dag_hit.world_pos}')
+                kb_s = dag_hit.stored_size / 1024.0
+                kb_r = dag_hit.raw_size / 1024.0
+                imgui.text_disabled(f'{"KF" if dag_hit.is_keyframe else "XD"} d={dag_hit.chain_depth} | {kb_s:.1f} KB / {kb_r:.1f} KB')
+                th_arr = sc.get_dag_thumb_rgba(dag_hit.node_id) if hasattr(sc, 'get_dag_thumb_rgba') else None
+                if th_arr is not None and hasattr(self, 'ui') and hasattr(self.ui, 'update_rgba_texture'):
+                    tkey = f'dag_th_{dag_hit.node_id}'
+                    tid = self.ui.update_rgba_texture(tkey, th_arr)
+                    if tid:
+                        imgui.image(imgui.ImTextureRef(tid), (160, 144))
+                imgui.end_tooltip()
+                if imgui.is_mouse_clicked(0) and hasattr(sc, 'request_dag_checkout'):
+                    sc.request_dag_checkout(dag_hit.node_id)
+                if imgui.is_mouse_clicked(1):
+                    self._dag_ctx_id = dag_hit.node_id
+                    self._dag_rename_buf = dag_hit.label
+                    imgui.open_popup('##DagNodeCtx')
+            if dag is not None and imgui.begin_popup('##DagNodeCtx'):
+                cid = getattr(self, '_dag_ctx_id', None)
+                cnode = dag.nodes.get(cid) if cid else None
+                if cnode is not None:
+                    imgui.text_disabled(cnode.node_id)
+                    _, self._dag_rename_buf = imgui.input_text('Label', getattr(self, '_dag_rename_buf', ''))
+                    if imgui.menu_item('Rename', '', False)[0]:
+                        dag.rename_node(cid, self._dag_rename_buf)
+                    if imgui.menu_item('Unpin' if cnode.pinned else 'Pin', '', False)[0]:
+                        dag.set_pinned(cid, not cnode.pinned)
+                    if dag.head_id and (not cid == dag.head_id) and imgui.menu_item('WRAM Diff vs HEAD', '', False)[0]:
+                        diffs = dag.wram_diff(dag.head_id, cid, limit=12)
+                        print(f'[DAG] diff {dag.head_id} vs {cid}:', [(hex(i), a, b) for i, a, b in diffs], flush=True)
+                    if imgui.menu_item('Delete Node', '', False)[0]:
+                        dag.delete_node(cid)
+                    if imgui.menu_item('Prune Branch', '', False)[0]:
+                        dag.prune_branch(cid)
+                imgui.end_popup()
+            imgui.set_cursor_screen_pos((p0.x + 2.0, p1[1] + 3.0))
+            imgui.text_disabled('Scroll:Zoom  Drag:Pan  Follow:Lock Player  Overview:Full Canvas')
         imgui.end()

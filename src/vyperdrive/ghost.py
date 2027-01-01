@@ -626,6 +626,7 @@ def composite_ghost_frame(
     ghost_cam_xy: Optional[tuple[int, int]] = None,
     ghost_bg_buf: Optional[bytes] = None,
     hw_cam_delta: Optional[tuple[int, int]] = None,
+    tint_bgr: Optional[tuple[float, float, float]] = None,
 ) -> bytes:
     """Composites aligned ghost sprites onto live_buf using core-agnostic CV settings."""
     global _COMP_BUF
@@ -794,9 +795,15 @@ def composite_ghost_frame(
     l_sub = live_bgr[ly0:ly1, lx0:lx1].astype(np.float32)
     luma = 0.114 * g_sub[:, :, 0] + 0.587 * g_sub[:, :, 1] + 0.299 * g_sub[:, :, 2]
 
-    hb = np.minimum(255.0, luma * 1.35 + 45.0)
-    hg = np.minimum(255.0, luma * 1.15 + 30.0)
-    hr = np.minimum(255.0, luma * 0.35)
+    if tint_bgr is not None:
+        tb, tg, tr = float(tint_bgr[0]), float(tint_bgr[1]), float(tint_bgr[2])
+        hb = np.minimum(255.0, luma * tb + (45.0 if tb > 0.8 else 10.0))
+        hg = np.minimum(255.0, luma * tg + (35.0 if tg > 0.8 else 10.0))
+        hr = np.minimum(255.0, luma * tr + (45.0 if tr > 0.8 else 10.0))
+    else:
+        hb = np.minimum(255.0, luma * 1.35 + 45.0)
+        hg = np.minimum(255.0, luma * 1.15 + 30.0)
+        hr = np.minimum(255.0, luma * 0.35)
 
     inv = 1.0 - eff_opacity
     out_bgr = l_sub.copy()
