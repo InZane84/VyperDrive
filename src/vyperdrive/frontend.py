@@ -3492,6 +3492,8 @@ def run_core(
                     _t0_su = _now_su
                     gl_fbo._vd_t0 = _t0_su
                 _su["u_vd_time"] = float(_now_su - _t0_su)
+                _su["u_vd_player_u"] = -1.0
+                _su["u_vd_player_v"] = -1.0
                 _pdata = None
                 if True:
                     try:
@@ -3550,6 +3552,16 @@ def run_core(
                             _spd = float(((_px - _lxy[0]) ** 2 + (_py - _lxy[1]) ** 2) ** 0.5) if _lxy is not None else 0.0
                             gl_fbo._vd_prev_xy = (_px, _py)
                             _su["u_vd_speed"] = min(1.0, _spd / 8.0)
+                            _fw = max(1.0, float(getattr(core, "frame_width", 256) or 256))
+                            _fh = max(1.0, float(getattr(core, "frame_height", 224) or 224))
+                            if "x" in _pdata and "y" in _pdata:
+                                _cx = float(_pdata.get("cam_x", 0.0))
+                                _cy = float(_pdata.get("cam_y", 0.0))
+                                _su["u_vd_player_u"] = max(0.0, min(1.0, (_px - _cx) / _fw))
+                                _su["u_vd_player_v"] = max(0.0, min(1.0, (_py - _cy) / _fh))
+                            else:
+                                _su["u_vd_player_u"] = -1.0
+                                _su["u_vd_player_v"] = -1.0
                     except Exception:
                         pass
                 _su["u_vd_paused"] = 1.0 if (overlay.paused or (_pdata is not None and bool(_pdata.get("pause_flag", 0)))) else 0.0
