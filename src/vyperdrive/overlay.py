@@ -1296,6 +1296,7 @@ class VyperOverlay:
         self.show_debugger_lite: bool = False
         self.show_ram_tools: bool = False
         self.show_frametime_graph: bool = False
+        self.show_voxel3d: bool = False
         self._frametime_history: list[float] = []
         self.dbg_step_frames_pending: int = 0
         self.dbg_break_in_input: int = 1
@@ -2107,7 +2108,7 @@ class VyperOverlay:
         has_script_hud = bool(getattr(self.script_engine, "draw_cmds", None))
         has_ghost_wheel = bool(getattr(getattr(self, "ghost_wheel", None), "active", False))
         has_guide_wheel = bool(getattr(getattr(self, "guide_wheel", None), "active", False))
-        has_ft_graph = bool(getattr(self, "show_frametime_graph", False))
+        has_ft_graph = bool(getattr(self, "show_frametime_graph", False)) or bool(getattr(self, "show_voxel3d", False))
         sc = getattr(self, "scout_engine", None)
         has_scout_hud = bool(getattr(self, "scout_hud_enabled", False) and sc is not None and (sc.active or len(sc.nodes) > 0))
         if not self.visible and not rewinding and not self._has_open_windows and not active_osd and not has_script_hud and not has_ghost_wheel and not has_guide_wheel and not has_ft_graph and not has_scout_hud:
@@ -2210,6 +2211,11 @@ class VyperOverlay:
             self._render_code_editor_window()
         if self.show_shader_params:
             self._render_shader_params_window()
+        if self.show_voxel3d:
+            if getattr(self, "_voxel3d_renderer", None) is None:
+                from vyperdrive.voxel3d_renderer import Voxel3DRenderer
+                self._voxel3d_renderer = Voxel3DRenderer()
+            self.show_voxel3d = self._voxel3d_renderer.render_imgui_window(self.show_voxel3d)
         if self.show_core_options:
             self._render_core_options_window()
         if self.show_native_controls:
@@ -3041,6 +3047,9 @@ class VyperOverlay:
                 )
                 _, self.show_frametime_graph = imgui.menu_item(
                     "Frametime Graph", "", self.show_frametime_graph, True
+                )
+                _, self.show_voxel3d = imgui.menu_item(
+                    "3D Voxel Diorama", "", self.show_voxel3d, True
                 )
                 imgui.separator()
                 if imgui.begin_menu("Living Attract / Scout"):

@@ -1508,6 +1508,19 @@ class SDLGLFramebuffer:
     ) -> None:
         if not ext_tex:
             return
+        _v3d = getattr(self, "_voxel3d_renderer", None)
+        if _v3d is not None and getattr(self, "_voxel3d_active", False):
+            _v3d.render(
+                ext_tex,
+                tex_w,
+                tex_h,
+                win_w,
+                win_h,
+                bottom_left=bottom_left,
+                dst_rect=dst_rect,
+                state_uniforms=getattr(self, "_state_uniforms", None),
+            )
+            return
         self._ensure_procs()
         self._ensure_shader()
         self.glDisable(0x0C11)
@@ -3578,10 +3591,15 @@ def run_core(
                 _hit_t = float(getattr(gl_fbo, "_vd_hit_t", 0.0))
                 _su["u_vd_hit_pulse"] = max(0.0, 1.0 - (_now_su - _hit_t) / 0.35) if _hit_t > 0.0 else 0.0
 
+            _v3d_on = bool(getattr(overlay, "show_voxel3d", False))
+            gl_fbo._voxel3d_active = _v3d_on
+            if _v3d_on and getattr(gl_fbo, "_voxel3d_renderer", None) is None:
+                gl_fbo._voxel3d_renderer = getattr(overlay, "_voxel3d_renderer", None)
             has_gl_post = (
                 bool(gl_fbo._lr_passes)
                 or abs(overlay.video.gamma - 1.0) >= 1e-3
                 or abs(overlay.video.brightness) >= 1e-3
+                or _v3d_on
             )
             use_idle_gl = is_idle and has_gl_post
             use_sw_gl = (
