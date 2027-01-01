@@ -1918,7 +1918,7 @@ class VyperOverlay:
 
     @property
     def _has_open_windows(self) -> bool:
-        return self.show_cpu_vdp or self.show_mem_viewer or self.show_gb_ppu_viewer or self.show_debugger_lite or self.show_ram_tools or self.show_py_console or self.show_coop_script or self.show_vxor_window or self.show_code_editor or self.show_shader_params or self.show_core_options or self.show_native_controls
+        return self.show_cpu_vdp or self.show_mem_viewer or self.show_gb_ppu_viewer or self.show_debugger_lite or self.show_ram_tools or self.show_py_console or self.show_coop_script or self.show_vxor_window or self.show_code_editor or self.show_shader_params or self.show_voxel3d or self.show_core_options or self.show_native_controls
 
     def handle_event(self, event: sdl2.SDL_Event) -> bool:
         """Intercepts Esc toggle and active button-remapping capture. Returns True if consumed."""
