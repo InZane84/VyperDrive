@@ -3477,7 +3477,11 @@ def run_core(
                 sdl2.SDL_DestroyTexture(scanline_tex)
                 scanline_tex = build_scanline_texture(renderer, tex_h, opacity=cur_scanline_alpha)
 
-            if bool(gl_fbo._lr_passes):
+            if current_rom is not None and not getattr(core, "is_native_vyper", False):
+                if getattr(gl_fbo, "_vd_rumble_rom", None) != str(current_rom):
+                    gl_fbo._vd_rumble_rom = str(current_rom)
+                    gl_fbo._vd_prev_hp = None
+                    gl_fbo._vd_max_hp = 1.0
                 _su = getattr(gl_fbo, "_state_uniforms", None)
                 if _su is None:
                     _su = {}
@@ -3489,7 +3493,7 @@ def run_core(
                     gl_fbo._vd_t0 = _t0_su
                 _su["u_vd_time"] = float(_now_su - _t0_su)
                 _pdata = None
-                if current_rom is not None and not getattr(core, "is_native_vyper", False):
+                if True:
                     try:
                         _sres = getattr(gl_fbo, "_vd_wram_res", None)
                         if _sres is None:
@@ -3531,6 +3535,12 @@ def run_core(
                                 if _prev_hp is not None and _hp_val < _prev_hp:
                                     gl_fbo._vd_hit_t = _now_su
                                     _su["u_vd_hit_pulse"] = 1.0
+                                    _p1_ctrl = controllers.get(0)
+                                    if _p1_ctrl is not None and hasattr(sdl2, "SDL_GameControllerRumble"):
+                                        try:
+                                            sdl2.SDL_GameControllerRumble(_p1_ctrl, 0xD000, 0xFFFF, 240)
+                                        except Exception:
+                                            pass
                                 gl_fbo._vd_prev_hp = _hp_val
                                 _max_hp = float(_pdata.get("max_hp", getattr(gl_fbo, "_vd_max_hp", max(1.0, float(_hp_val)))))
                                 gl_fbo._vd_max_hp = max(_max_hp, float(_hp_val))
