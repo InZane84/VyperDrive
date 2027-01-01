@@ -25,14 +25,14 @@
   <img src="images/vypr_theme_red.png", width = "40%">
 </p>
 -->
-This project is powered by Libretro and the amazing people who work
+> This project is powered by Libretro and the amazing people who work
 on emulators and their associated Libretro cores!!!!
 
 
 **VyperDrive** is a multi-ABI Libretro and VyperHost frontend written in Python, powered by SDL2, OpenGL, Vulkan, and Dear ImGui.
 
 Some shaders are bugged. Not all cores have been thoroughly tested.
-Windows(win86_64) support is a wip.
+> ARM64/win86_64 will come.
 
 
 ## Features
@@ -46,11 +46,11 @@ Windows(win86_64) support is a wip.
 
   <br>
   
-  VyperDrive supports declarative per-game JSON memory profiles (`profiles/<system>/<game>.json`) that define addresses. **Currently, only *Super Castlevania IV* (SNES) is supported out of the box (`profiles/snes/super_castlevania_iv.json`)—additional per-game JSON profiles are required to enable these features in other games.**
+  VyperDrive supports declarative per-game JSON memory profiles (`profiles/<system>/<game>.json`) that define addresses. Currently, only *Super Castlevania IV* is supported (`profiles/snes/super_castlevania_iv.json`). Additional profiles are required to enable these features in other games.**
 
   - **Controller Rumble on Damage:** Automatically triggers dual-motor controller rumble whenever `hp` / `health` / `life` drops (works with any shader or with shaders disabled).
-  - **Reactive Shader Effects (`state_aware_crt.glsl`):** Pipes live game telemetry into GLSL shader uniforms (`u_vd_paused`, `u_vd_hit_pulse`, `u_vd_low_hp`, `u_vd_audio`) for pause dimming, red damage vignettes with chromatic aberration, low-HP heartbeat pulses, and audio-reactive bloom.
-  - **Smart `sit` Save-State Tagging & Live Map Tracking:** Automatically labels save-state nodes with stage, coordinates, HP, and inventory stats.
+  - **Reactive Shader Effects** (`state_aware_crt.glsl`): Post-processes the video frame using live shader uniforms (`u_vd_paused`, `u_vd_hit_pulse`, `u_vd_low_hp`, `u_vd_audio`) for pause dimming, red damage vignettes with chromatic aberration, low-HP heartbeat pulses, and audio-reactive bloom.
+  - **Smart Save-State Tagging & Live Map Tracking:** Automatically labels save-state nodes with stage, coordinates, HP, and inventory stats.
 
   **Quick Setup & Adding New Games:**
   1. **Test with *Super Castlevania IV*:** Boot the game in VyperDrive—damage rumble activates automatically via `profiles/snes/super_castlevania_iv.json`. *(Optional)* Select **`state_aware_crt.glsl`** under **Video → Shaders** for reactive visual effects.
