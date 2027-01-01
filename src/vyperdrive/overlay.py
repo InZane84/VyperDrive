@@ -1229,7 +1229,7 @@ class VyperOverlay:
         self.ghost_opacity: float = self.ghost_tune.opacity
         self.ghost_status_txt: str = ""
         self.scout_engine = None
-        self.scout_hud_enabled: bool = True
+        self.scout_hud_enabled: bool = False
         self.scout_active_room_only: bool = False
         self.scout_zoom: float = 1.0
         self.scout_pan_x: float = 0.0
@@ -2109,7 +2109,7 @@ class VyperOverlay:
         has_guide_wheel = bool(getattr(getattr(self, "guide_wheel", None), "active", False))
         has_ft_graph = bool(getattr(self, "show_frametime_graph", False))
         sc = getattr(self, "scout_engine", None)
-        has_scout_hud = bool(getattr(self, "scout_hud_enabled", True) and sc is not None and (sc.active or len(sc.nodes) > 0))
+        has_scout_hud = bool(getattr(self, "scout_hud_enabled", False) and sc is not None and (sc.active or len(sc.nodes) > 0))
         if not self.visible and not rewinding and not self._has_open_windows and not active_osd and not has_script_hud and not has_ghost_wheel and not has_guide_wheel and not has_ft_graph and not has_scout_hud:
             return
 
@@ -3044,7 +3044,7 @@ class VyperOverlay:
                 )
                 imgui.separator()
                 if imgui.begin_menu("Living Attract / Scout"):
-                    _, self.scout_hud_enabled = imgui.checkbox("Show Wireframe Room Graph", self.scout_hud_enabled)
+                    _, self.scout_hud_enabled = imgui.checkbox("Enable Live Mini-Map / Sit", self.scout_hud_enabled)
                     if self.scout_hud_enabled:
                         _, self.scout_visual_tiles = imgui.checkbox("Stitched Stage Sprites & BG", self.scout_visual_tiles)
                         _, self.scout_sotn_blocks = imgui.checkbox("SotN-Style Grid Blocks", self.scout_sotn_blocks)

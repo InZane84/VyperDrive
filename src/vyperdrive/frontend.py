@@ -3303,33 +3303,39 @@ def run_core(
                     core.step_frame()
                     _sc_cpath = getattr(core, "core_path", None) or core_path
                     if current_rom is not None and not getattr(core, "is_native_vyper", False):
-                        any_input = bool((p1_retro_bits & 0xFFFF) or (eff_p2_bits & 0xFFFF))
-                        scout_engine._dbg = f"cp={bool(_sc_cpath)} hw={core.hw_render_enabled} bits={p1_retro_bits:#x} idle={idle_frames} pn={scout_engine.player_node}"
-                        if any_input:
+                        if not bool(getattr(overlay, "scout_hud_enabled", False)):
                             idle_frames = 0
-                            title_scout_tried = True
+                            scout_engine._dbg = "disabled"
                             if scout_engine.active:
-                                scout_engine.stop(close_pano=False)
+                                scout_engine.stop(close_pano=True)
                         else:
-                            idle_frames += 1
-                            boot_frames += 1
-                        scout_engine.update_live_player(core)
-                        scout_engine.update_live_panorama(core, Path(_sc_cpath) if _sc_cpath else None, current_rom, bool(overlay.scout_hud_enabled))
-                        g_path = state_path_for(current_rom, 0).with_name(f"{current_rom.stem}.scout.json")
-                        idle_limit = int(max(3.0, getattr(overlay, "scout_idle_sec", 15.0)) * 60)
-                        if not scout_engine.active:
-                            if scout_engine.player_node is None and not title_scout_tried and boot_frames >= 480:
+                            any_input = bool((p1_retro_bits & 0xFFFF) or (eff_p2_bits & 0xFFFF))
+                            scout_engine._dbg = f"cp={bool(_sc_cpath)} hw={core.hw_render_enabled} bits={p1_retro_bits:#x} idle={idle_frames} pn={scout_engine.player_node}"
+                            if any_input:
+                                idle_frames = 0
                                 title_scout_tried = True
-                                sdir = state_path_for(current_rom, 0).parent
-                                cands = sorted(sdir.glob(f"{current_rom.stem}*.state"), key=lambda x: x.stat().st_mtime, reverse=True) if sdir.exists() else []
-                                if cands:
-                                    scout_engine.start(Path(_sc_cpath), current_rom, cands[0].read_bytes(), core.core_options, mode_label="ATTRACT SCOUT", graph_path=g_path)
-                            elif idle_frames >= idle_limit:
-                                snap_sc = core.serialize_state(compress_level=0)
-                                if snap_sc:
-                                    scout_engine.start(Path(_sc_cpath), current_rom, snap_sc, core.core_options, mode_label="IDLE SCOUT", graph_path=g_path)
-                        if scout_engine.active:
-                            scout_engine.step()
+                                if scout_engine.active:
+                                    scout_engine.stop(close_pano=False)
+                            else:
+                                idle_frames += 1
+                                boot_frames += 1
+                            scout_engine.update_live_player(core)
+                            scout_engine.update_live_panorama(core, Path(_sc_cpath) if _sc_cpath else None, current_rom, True)
+                            g_path = state_path_for(current_rom, 0).with_name(f"{current_rom.stem}.scout.json")
+                            idle_limit = int(max(3.0, getattr(overlay, "scout_idle_sec", 15.0)) * 60)
+                            if not scout_engine.active:
+                                if scout_engine.player_node is None and not title_scout_tried and boot_frames >= 480:
+                                    title_scout_tried = True
+                                    sdir = state_path_for(current_rom, 0).parent
+                                    cands = sorted(sdir.glob(f"{current_rom.stem}*.state"), key=lambda x: x.stat().st_mtime, reverse=True) if sdir.exists() else []
+                                    if cands:
+                                        scout_engine.start(Path(_sc_cpath), current_rom, cands[0].read_bytes(), core.core_options, mode_label="ATTRACT SCOUT", graph_path=g_path)
+                                elif idle_frames >= idle_limit:
+                                    snap_sc = core.serialize_state(compress_level=0)
+                                    if snap_sc:
+                                        scout_engine.start(Path(_sc_cpath), current_rom, snap_sc, core.core_options, mode_label="IDLE SCOUT", graph_path=g_path)
+                            if scout_engine.active:
+                                scout_engine.step()
                     if getattr(core, "_update_display_pending", False):
                         core._update_display_pending = False
                         cb = getattr(core, "_update_display_cb", None)

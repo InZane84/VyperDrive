@@ -997,7 +997,7 @@ class ScoutEngine:
             try:
                 view = core.get_memory_view(2) if hasattr(core, 'get_memory_view') else None
                 if view is not None and len(view) >= 0x2000:
-                    wram = view
+                    wram = view.cast("B") if getattr(view, "format", "B") != "B" else view
             except Exception:
                 pass
             if wram is None:
@@ -1018,7 +1018,7 @@ class ScoutEngine:
                 self._map_my = max(0, min(self.MAP_H - sh_h, 256 + cy))
                 self._live_x = max(0, min(self.MAP_W - 1, sx))
                 self._live_y = max(0, min(self.MAP_H - 1, 256 + sy - top_crop))
-            elif wram is None:
+            elif wram is None or "castlevania" not in str(rom_path).lower() or len(wram) < 0x0560:
                 self._ensure_live_map_canvas(rom_path, 0)
             else:
                 if not (wram[0x30] == 1 and wram[0x74] == 1):
@@ -1092,7 +1092,9 @@ class ScoutEngine:
             pass
         try:
             view = None if wram_ok else (core.get_memory_view(2) if hasattr(core, "get_memory_view") else None)
-            if view is not None and len(view) >= 0x0560:
+            if view is not None and getattr(view, "format", "B") != "B":
+                view = view.cast("B")
+            if view is not None and len(view) >= 0x0560 and "castlevania" in str(getattr(self, "_last_rom_path", "") or "").lower():
                 sx = int.from_bytes(view[0x054A:0x054C], "little")
                 sy = int.from_bytes(view[0x054E:0x0550], "little")
                 cx = int.from_bytes(view[0x001C:0x001E], "little")
