@@ -1,9 +1,10 @@
 # VyperDrive
 
-
+<!---
 <p align="center">
   <img src="images/vypr_pyboy_debug.png", width = "75%">
 </p>
+-->
 
 <p align="center">
   <img src="images/vypr_super_cv.png", width = "25%">
@@ -19,10 +20,11 @@
 </p>
 -->
 
+<!--
 <p align="center">
   <img src="images/vypr_theme_red.png", width = "40%">
 </p>
-
+-->
 This project is powered by Libretro and the amazing people who work
 on emulators and their associated Libretro cores!!!!
 
@@ -32,14 +34,33 @@ on emulators and their associated Libretro cores!!!!
 Some shaders are bugged. Not all cores have been thoroughly tested.
 Windows(win86_64) support is a wip.
 
-Cores which have had the most testing and run well are:
-
-Azahar - Flycast - PCEE2 - MelonDS - PyBoy - Mupen64Plus_Next -
-Genesis_Plus_GX - SNES9x - SwanStaion - PCSX_ReArmed - Mesen2 - PCSX2
 
 ## Features
 
 * **Multi-System Libretro Support:** Run 2D and 3D Libretro cores.
+
+* **Per-Game WRAM Profiles & Reactive Shaders:** Unlock controller rumble on damage, state-aware GLSL shader effects, and `sit` save-state tagging via declarative JSON memory profiles.
+
+  <details>
+  <summary>Setup & Supported Games (Click to expand)</summary>
+
+  <br>
+  
+  VyperDrive supports declarative per-game JSON memory profiles (`profiles/<system>/<game>.json`) that read live WRAM state without modifying ROMs. **Currently, only *Super Castlevania IV* (SNES) is supported out of the box (`profiles/snes/super_castlevania_iv.json`)—additional per-game JSON profiles are required to enable these features in other games.**
+
+  - **Controller Rumble on Damage:** Automatically triggers dual-motor controller rumble whenever `hp` / `health` / `life` drops (works with any shader or with shaders disabled).
+  - **Reactive Shader Effects (`state_aware_crt.glsl`):** Pipes live game telemetry into GLSL shader uniforms (`u_vd_paused`, `u_vd_hit_pulse`, `u_vd_low_hp`, `u_vd_audio`) for pause dimming, red damage vignettes with chromatic aberration, low-HP heartbeat pulses, and audio-reactive bloom.
+  - **Smart `sit` Save-State Tagging & Live Map Tracking:** Automatically labels save-state nodes with stage, coordinates, HP, and inventory stats.
+
+  **Quick Setup & Adding New Games:**
+  1. **Test with *Super Castlevania IV*:** Boot the game in VyperDrive—damage rumble activates automatically via `profiles/snes/super_castlevania_iv.json`. *(Optional)* Select **`state_aware_crt.glsl`** under **Video → Shaders** for reactive visual effects.
+  2. **Add Support for Other Games:** Create a `<game>.json` memory profile mapping that game's WRAM addresses (using `profiles/snes/super_castlevania_iv.json` as a template) and save it in one of VyperDrive's profile directories (checked in priority order):
+     - `~/.config/vyperdrive/profiles/<system>/<game>.json`
+     - `~/.local/share/vyperdrive/profiles/<system>/<game>.json`
+     - `profiles/<system>/<game>.json` *(for contributing profiles to the repository)*
+
+  </details>
+  <br>
 
 * **VyperHost - Core ABI(WIP):** Supports a second first-party C ABI designed.
  
@@ -146,6 +167,6 @@ All those who have/are contributing/maintaining:
 * Google's Gemini assisted with the development of VyperDrive
 <br>
 
-150+ hours of work went into getting VyperDrive to it's current state. If you enjoy it and want to help fund continued development and upcoming server (for network/netplay features) costs, consider blessing me with some needed caffeine...
+200+ hours of work went into getting VyperDrive to it's current state. If you enjoy it and want to help fund continued development and upcoming server (for network/netplay features) costs, consider blessing me with some needed caffeine...
 
 <a href='https://ko-fi.com/F4S32CFJJN' target='_blank'><img height='36' style='border:0px;height:36px;' src='https://storage.ko-fi.com/cdn/kofi6.png?v=6' border='0' alt='Buy Me a Coffee at ko-fi.com' /></a>
