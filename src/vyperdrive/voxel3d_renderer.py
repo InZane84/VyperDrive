@@ -17,6 +17,8 @@ class Voxel3DSettings:
     yaw_deg: float = 16.0
     roll_deg: float = 0.0
     zoom: float = 1.45
+    pan_x: float = 0.0
+    pan_y: float = -0.04
     fov_deg: float = 42.0
     extrude_depth: float = 0.16
     sprite_pop_z: float = 0.08
@@ -476,7 +478,7 @@ class Voxel3DRenderer:
 
         proj = _perspective(s.fov_deg, vp_aspect, 0.05, 25.0)
         view = (
-            _translate(0.0, -0.04, -cam_dist)
+            _translate(s.pan_x, s.pan_y, -cam_dist)
             @ _rot_x(s.pitch_deg)
             @ _rot_y(s.yaw_deg + yaw_offset)
             @ _rot_z(s.roll_deg)
@@ -539,7 +541,12 @@ class Voxel3DRenderer:
         # Mouse-drag camera orbit & scroll zoom on the game viewport (ignored when hovering/dragging ImGui UI)
         io = imgui.get_io()
         if not io.want_capture_mouse:
-            if imgui.is_mouse_dragging(0, 2.0):
+            if imgui.is_mouse_dragging(2, 2.0) or (io.key_shift and imgui.is_mouse_dragging(0, 2.0)):
+                dx, dy = io.mouse_delta.x, io.mouse_delta.y
+                pan_scale = 0.0025 / max(0.35, s.zoom)
+                s.pan_x = max(-2.5, min(2.5, s.pan_x + dx * pan_scale))
+                s.pan_y = max(-2.5, min(2.5, s.pan_y - dy * pan_scale))
+            elif imgui.is_mouse_dragging(0, 2.0):
                 dx, dy = io.mouse_delta.x, io.mouse_delta.y
                 s.yaw_deg = max(-85.0, min(85.0, s.yaw_deg + dx * 0.25))
                 s.pitch_deg = max(-85.0, min(35.0, s.pitch_deg + dy * 0.25))
@@ -550,25 +557,27 @@ class Voxel3DRenderer:
         opened, keep_open = imgui.begin("3D Voxel Engine###Voxel3DEngineWin", open_flag)
         if opened:
             if imgui.button("Isometric"):
-                s.pitch_deg, s.yaw_deg, s.roll_deg, s.zoom = -34.0, 16.0, 0.0, 1.45
+                s.pitch_deg, s.yaw_deg, s.roll_deg, s.zoom, s.pan_x, s.pan_y = -34.0, 16.0, 0.0, 1.45, 0.0, -0.04
             imgui.same_line()
             if imgui.button("Low Hero"):
-                s.pitch_deg, s.yaw_deg, s.roll_deg, s.zoom = -52.0, 22.0, 0.0, 1.65
+                s.pitch_deg, s.yaw_deg, s.roll_deg, s.zoom, s.pan_x, s.pan_y = -52.0, 22.0, 0.0, 1.65, 0.0, -0.04
             imgui.same_line()
             if imgui.button("Tabletop"):
-                s.pitch_deg, s.yaw_deg, s.roll_deg, s.zoom = -44.0, -18.0, 0.0, 1.50
+                s.pitch_deg, s.yaw_deg, s.roll_deg, s.zoom, s.pan_x, s.pan_y = -44.0, -18.0, 0.0, 1.50, 0.0, -0.04
             imgui.same_line()
             if imgui.button("Reset"):
                 self.settings = Voxel3DSettings()
                 s = self.settings
             imgui.same_line()
-            imgui.text_disabled("(Drag viewport to orbit)")
+            imgui.text_disabled("(L-Drag: Orbit | M-Drag: Pan)")
 
             imgui.separator()
             s.pitch_deg = self._left_slider("Camera Pitch", s.pitch_deg, -85.0, 35.0, "%.1f deg")
             s.yaw_deg = self._left_slider("Camera Yaw", s.yaw_deg, -85.0, 85.0, "%.1f deg")
             s.roll_deg = self._left_slider("Camera Roll", s.roll_deg, -30.0, 30.0, "%.1f deg")
             s.zoom = self._left_slider("Zoom", s.zoom, 0.5, 3.5, "%.2fx")
+            s.pan_x = self._left_slider("Pan X", s.pan_x, -2.5, 2.5, "%.2f")
+            s.pan_y = self._left_slider("Pan Y", s.pan_y, -2.5, 2.5, "%.2f")
             s.fov_deg = self._left_slider("Perspective FOV", s.fov_deg, 20.0, 75.0, "%.0f deg")
 
             imgui.separator()
