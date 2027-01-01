@@ -743,6 +743,26 @@ class ScoutEngine:
         except Exception:
             return None
 
+
+    def _eval_wram_profile(self, core, wram: bytes | memoryview | None = None) -> dict | None:
+        from .wram_profile import WramProfileResolver
+        res = getattr(self, "_wram_resolver", None)
+        if res is None:
+            res = WramProfileResolver()
+            self._wram_resolver = res
+        rp = getattr(self, "_last_rom_path", None)
+        prof = res.resolve(rp)
+        if prof is None:
+            return None
+        if wram is None:
+            try:
+                wram = core.get_memory_view(getattr(prof, "domain_id", 2)) if hasattr(core, "get_memory_view") else None
+            except Exception:
+                wram = None
+        if wram is None:
+            return None
+        return prof.read(wram)
+
     def _process_dag_requests(self, core, rom_path: Optional[Path]) -> None:
         dag = getattr(self, 'save_dag', None)
         if dag is None:
@@ -778,7 +798,10 @@ class ScoutEngine:
                         thumb_bytes = enc.tobytes()
                 sid = int(getattr(self, '_map_stage_id', 0) or 0)
                 pos = (int(getattr(self, '_live_x', 0)), int(getattr(self, '_live_y', 256)))
-                stats = {'stage': sid, 'x': pos[0], 'y': pos[1]}
+                pstate = getattr(self, '_last_profile_state', None) or {}
+                stats = {'stage': sid, 'x': pos[0], 'y': pos[1], **{k: v for k, v in pstate.items() if isinstance(v, (int, float, str))}}
+                if not lbl and pstate.get('node_tag'):
+                    lbl = str(pstate['node_tag'])
                 node = dag.commit(snap, sid, pos, node_type=ntype, label=lbl, wram_stats=stats, thumb_bytes=thumb_bytes)
                 print(f'[DAG] commit {node.node_id} s={sid} pos={pos} ({node.stored_size}B / {node.raw_size}B, kf={node.is_keyframe})', flush=True)
             except Exception as e:
@@ -858,7 +881,18 @@ class ScoutEngine:
                 except TypeError:
                     snap = core.serialize_state()
                 wram = self._wram_from_raw(snap)
-            if wram is None:
+            self._last_rom_path = rom_path
+            pdata = self._eval_wram_profile(core, wram) if wram is not None else None
+            self._last_profile_state = pdata
+            if pdata is not None:
+                sid = int(pdata["stage_id"])
+                self._ensure_live_map_canvas(rom_path, sid)
+                cx, cy, sx, sy = int(pdata["cx"]), int(pdata["cy"]), int(pdata["x"]), int(pdata["y"])
+                self._map_mx = max(0, min(self.MAP_W - sh_w, cx))
+                self._map_my = max(0, min(self.MAP_H - sh_h, 256 + cy))
+                self._live_x = max(0, min(self.MAP_W - 1, sx))
+                self._live_y = max(0, min(self.MAP_H - 1, 256 + sy))
+            elif wram is None:
                 self._ensure_live_map_canvas(rom_path, 0)
             else:
                 if not (wram[0x30] == 1 and wram[0x74] == 1):
@@ -910,7 +944,16 @@ class ScoutEngine:
     def update_live_player(self, core) -> None:
         wram_ok = False
         try:
-            view = core.get_memory_view(2) if hasattr(core, "get_memory_view") else None
+            pdata = self._eval_wram_profile(core)
+            if pdata is not None:
+                self._last_profile_state = pdata
+                self._live_x = int(pdata["x"])
+                self._live_y = int(pdata["y"])
+                wram_ok = True
+        except Exception:
+            pass
+        try:
+            view = None if wram_ok else (core.get_memory_view(2) if hasattr(core, "get_memory_view") else None)
             if view is not None and len(view) >= 0x0560:
                 sx = int.from_bytes(view[0x054A:0x054C], "little")
                 sy = int.from_bytes(view[0x054E:0x0550], "little")

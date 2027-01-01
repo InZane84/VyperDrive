@@ -1,0 +1,59 @@
+{
+  "game": "Sonic the Hedgehog 2 (World) (Rev A)",
+  "system": "genesis",
+  "hashes": {
+    "crc32": [
+      "2648573b"
+    ],
+    "md5": [
+      "9feeb724052c39982d432a7851c98d3e"
+    ]
+  },
+  "memory": {
+    "domain": "SYSTEM_RAM",
+    "endian": "big",
+    "base_offset": "0xFF0000"
+  },
+  "fields": {
+    "x": {
+      "addr": "0xFFB008",
+      "type": "u16"
+    },
+    "y": {
+      "addr": "0xFFB00C",
+      "type": "u16"
+    },
+    "cam_x": {
+      "addr": "0xFFEE00",
+      "type": "u16"
+    },
+    "cam_y": {
+      "addr": "0xFFEE04",
+      "type": "u16"
+    },
+    "zone": {
+      "addr": "0xFFFE10",
+      "type": "u8"
+    },
+    "act": {
+      "addr": "0xFFFE11",
+      "type": "u8"
+    },
+    "rings": {
+      "addr": "0xFFFE20",
+      "type": "u16"
+    },
+    "stage": {
+      "expr": "zone * 2 + act"
+    }
+  },
+  "stage_lookup": {
+    "0": "Emerald Hill 1",
+    "1": "Emerald Hill 2",
+    "26": "Chemical Plant 1",
+    "27": "Chemical Plant 2"
+  },
+  "formats": {
+    "node_tag": "{stage_name} ({x}, {y}) \u2022 {rings} rings"
+  }
+}

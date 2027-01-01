@@ -7330,6 +7330,17 @@ class VyperOverlay:
                                 if imgui.menu_item(row, '', n.node_id == dag.head_id)[0] and hasattr(sc, 'request_dag_checkout'):
                                     sc.request_dag_checkout(n.node_id)
                     imgui.end_popup()
+            res = getattr(sc, '_wram_resolver', None)
+            prof = getattr(res, '_cached', None) if res is not None else None
+            imgui.same_line()
+            if prof is not None:
+                imgui.text_colored(imgui.ImVec4(0.45, 0.90, 0.55, 1.0), f'[WRAM: {prof.game}]')
+            else:
+                imgui.text_disabled('[WRAM: Optical]')
+            if res is not None:
+                imgui.same_line()
+                if imgui.small_button('Reload##WramReloadBtn'):
+                    res.reload()
             p0 = imgui.get_cursor_screen_pos()
             avail = imgui.get_content_region_avail()
             map_h = max(60.0, avail.y - 20.0)
