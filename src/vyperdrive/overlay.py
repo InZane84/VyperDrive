@@ -7304,6 +7304,29 @@ class VyperOverlay:
                 self.scout_pan_x = 0.0
                 self.scout_pan_y = 0.0
                 self.scout_follow_player = False
+            dag = getattr(sc, 'save_dag', None)
+            if dag is not None:
+                imgui.same_line()
+                if imgui.small_button('Commit') and hasattr(sc, 'request_dag_commit'):
+                    sc.request_dag_commit('manual', '')
+                imgui.same_line()
+                if imgui.small_button(f'DAG:{len(dag.nodes)}##DagJumpBtn'):
+                    imgui.open_popup('##DagAllStagesPopup')
+                if imgui.begin_popup('##DagAllStagesPopup'):
+                    if not dag.nodes:
+                        imgui.text_disabled('No commits yet')
+                    else:
+                        sids = sorted({n.stage_id for n in dag.nodes.values()}, key=lambda x: (int(x) if str(x).isdigit() else 9999, str(x)))
+                        for sid in sids:
+                            imgui.separator_text(f'Stage {sid}')
+                            for n in dag.nodes_for_stage(sid):
+                                tag = ' [PIN]' if n.pinned else ''
+                                lbl_txt = f' {n.label}' if n.label else ''
+                                kb_s = n.stored_size / 1024.0
+                                row = f'{n.node_id}{lbl_txt}{tag}  ({n.world_pos[0]},{n.world_pos[1]})  {kb_s:.1f}KB'
+                                if imgui.menu_item(row, '', n.node_id == dag.head_id)[0] and hasattr(sc, 'request_dag_checkout'):
+                                    sc.request_dag_checkout(n.node_id)
+                    imgui.end_popup()
             p0 = imgui.get_cursor_screen_pos()
             avail = imgui.get_content_region_avail()
             map_h = max(60.0, avail.y - 20.0)
@@ -7343,7 +7366,98 @@ class VyperOverlay:
                 img_y0 = p0.y + (map_h - draw_h) * 0.5 + self.scout_pan_y
             if tex_id:
                 dl.add_image(imgui.ImTextureRef(tex_id), (img_x0, img_y0), (img_x0 + draw_w, img_y0 + draw_h))
+            dag_hit = None
+            if dag is not None:
+                import math as _m, time as _t
+                cur_sid = str(getattr(sc, '_map_stage_id', 0))
+                st_nodes = dag.nodes_for_stage(cur_sid)
+                lineage = dag.active_lineage_ids()
+                npos = {n.node_id: (img_x0 + (float(n.world_pos[0]) / float(max(1, map_w))) * draw_w, img_y0 + (float(n.world_pos[1]) / float(max(1, map_h_px))) * draw_h) for n in st_nodes}
+                for n in st_nodes:
+                    if n.parent_id and n.parent_id in npos:
+                        in_lin = (n.node_id in lineage) and (n.parent_id in lineage)
+                        col = 0xEE00FF88 if in_lin else 0x66AAAAAA
+                        dl.add_line(npos[n.parent_id], npos[n.node_id], col, 2.2 if in_lin else 1.2)
+                mp = io.mouse_pos
+                clusters = []
+                for n in st_nodes:
+                    px, py = npos[n.node_id]
+                    placed = False
+                    for cl in clusters:
+                        if _m.hypot(px - cl[0], py - cl[1]) <= 8.0:
+                            cl[2].append(n)
+                            placed = True
+                            break
+                    if not placed:
+                        clusters.append([px, py, [n]])
+                pulse = 7.5 + 2.5 * _m.sin(_t.monotonic() * 6.0)
+                for cx_n, cy_n, grp in clusters:
+                    if len(grp) > 1 and _m.hypot(mp.x - cx_n, mp.y - cy_n) > 18.0:
+                        dl.add_circle_filled((cx_n, cy_n), 8.0, 0xCC335577)
+                        dl.add_circle((cx_n, cy_n), 8.0, 0xFF00E5FF, 16, 1.5)
+                        dl.add_text((cx_n - 4.0, cy_n - 7.0), 0xFFFFFFFF, str(len(grp)))
+                        if hovered and _m.hypot(mp.x - cx_n, mp.y - cy_n) <= 10.0:
+                            dag_hit = grp[-1]
+                        continue
+                    for k_i, n in enumerate(grp):
+                        if len(grp) > 1:
+                            ang = (2.0 * _m.pi * k_i) / float(len(grp))
+                            px, py = cx_n + _m.cos(ang) * 14.0, cy_n + _m.sin(ang) * 14.0
+                        else:
+                            px, py = cx_n, cy_n
+                        if n.node_id == dag.head_id:
+                            dl.add_circle((px, py), pulse, 0xEE00FF66, 20, 2.0)
+                        if n.node_type == 'death':
+                            dl.add_line((px - 4, py - 4), (px + 4, py + 4), 0xFF4444EE, 2.0)
+                            dl.add_line((px - 4, py + 4), (px + 4, py - 4), 0xFF4444EE, 2.0)
+                        elif n.node_type == 'auto':
+                            dl.add_circle_filled((px, py), 3.5, 0xDDFFFFFF)
+                        else:
+                            dc = 0xFF00D4FF if n.pinned else 0xFFFFCC33
+                            dl.add_quad_filled((px, py - 6), (px + 5, py), (px, py + 6), (px - 5, py), dc)
+                            dl.add_quad((px, py - 6), (px + 5, py), (px, py + 6), (px - 5, py), 0xFF000000, 1.2)
+                        if hovered and _m.hypot(mp.x - px, mp.y - py) <= 9.0:
+                            dag_hit = n
             dl.pop_clip_rect()
+            if dag_hit is not None:
+                imgui.begin_tooltip()
+                ttl = f'{dag_hit.node_id}  {dag_hit.label}'.strip()
+                imgui.text_colored((0.2, 0.9, 1.0, 1.0), ttl + (' [PIN]' if dag_hit.pinned else ''))
+                imgui.text(f'{dag_hit.node_type} | Stage {dag_hit.stage_id} | Pos {dag_hit.world_pos}')
+                kb_s = dag_hit.stored_size / 1024.0
+                kb_r = dag_hit.raw_size / 1024.0
+                imgui.text_disabled(f'{"KF" if dag_hit.is_keyframe else "XD"} d={dag_hit.chain_depth} | {kb_s:.1f} KB / {kb_r:.1f} KB')
+                th_arr = sc.get_dag_thumb_rgba(dag_hit.node_id) if hasattr(sc, 'get_dag_thumb_rgba') else None
+                if th_arr is not None and hasattr(self, 'ui') and hasattr(self.ui, 'update_rgba_texture'):
+                    tkey = f'dag_th_{dag_hit.node_id}'
+                    tid = self.ui.update_rgba_texture(tkey, th_arr)
+                    if tid:
+                        imgui.image(imgui.ImTextureRef(tid), (160, 144))
+                imgui.end_tooltip()
+                if imgui.is_mouse_clicked(0) and hasattr(sc, 'request_dag_checkout'):
+                    sc.request_dag_checkout(dag_hit.node_id)
+                if imgui.is_mouse_clicked(1):
+                    self._dag_ctx_id = dag_hit.node_id
+                    self._dag_rename_buf = dag_hit.label
+                    imgui.open_popup('##DagNodeCtx')
+            if dag is not None and imgui.begin_popup('##DagNodeCtx'):
+                cid = getattr(self, '_dag_ctx_id', None)
+                cnode = dag.nodes.get(cid) if cid else None
+                if cnode is not None:
+                    imgui.text_disabled(cnode.node_id)
+                    _, self._dag_rename_buf = imgui.input_text('Label', getattr(self, '_dag_rename_buf', ''))
+                    if imgui.menu_item('Rename', '', False)[0]:
+                        dag.rename_node(cid, self._dag_rename_buf)
+                    if imgui.menu_item('Unpin' if cnode.pinned else 'Pin', '', False)[0]:
+                        dag.set_pinned(cid, not cnode.pinned)
+                    if dag.head_id and (not cid == dag.head_id) and imgui.menu_item('WRAM Diff vs HEAD', '', False)[0]:
+                        diffs = dag.wram_diff(dag.head_id, cid, limit=12)
+                        print(f'[DAG] diff {dag.head_id} vs {cid}:', [(hex(i), a, b) for i, a, b in diffs], flush=True)
+                    if imgui.menu_item('Delete Node', '', False)[0]:
+                        dag.delete_node(cid)
+                    if imgui.menu_item('Prune Branch', '', False)[0]:
+                        dag.prune_branch(cid)
+                imgui.end_popup()
             imgui.set_cursor_screen_pos((p0.x + 2.0, p1[1] + 3.0))
             imgui.text_disabled('Scroll:Zoom  Drag:Pan  Follow:Lock Player  Overview:Full Canvas')
         imgui.end()

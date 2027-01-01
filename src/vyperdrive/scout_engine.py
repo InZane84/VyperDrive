@@ -552,9 +552,105 @@ class ScoutEngine:
         except Exception:
             return None
 
+    def _ensure_save_dag(self, rom_path: Optional[Path]) -> None:
+        if rom_path is None:
+            return
+        rp = str(rom_path)
+        if getattr(self, '_dag_rom_str', None) == rp and getattr(self, 'save_dag', None) is not None:
+            return
+        try:
+            import hashlib
+            from .save_dag import SaveStateDAG
+            sha = hashlib.sha1(Path(rom_path).read_bytes()).hexdigest()[:16]
+            root = Path.home() / '.local' / 'share' / 'vyperdrive' / 'saves' / 'dag'
+            self.save_dag = SaveStateDAG(root, sha)
+            self._dag_rom_str = rp
+            self._dag_thumb_cache = {}
+            self._dag_diff_txt = ''
+        except Exception as e:
+            print(f'[DAG] init err: {e}', flush=True)
+
+    def request_dag_commit(self, node_type: str = 'manual', label: str = '') -> None:
+        self._dag_commit_req = (node_type, label)
+
+    def request_dag_checkout(self, node_id: str) -> None:
+        self._dag_checkout_req = node_id
+
+    def get_dag_thumb_rgba(self, node_id: str) -> Optional[np.ndarray]:
+        dag = getattr(self, 'save_dag', None)
+        if dag is None or node_id not in dag.nodes:
+            return None
+        cache = getattr(self, '_dag_thumb_cache', None)
+        if cache is None:
+            cache = {}
+            self._dag_thumb_cache = cache
+        if node_id in cache:
+            return cache[node_id]
+        node = dag.nodes[node_id]
+        if not node.thumb_file:
+            return None
+        tp = dag.blobs_dir / node.thumb_file
+        if not tp.exists():
+            return None
+        try:
+            arr = np.frombuffer(tp.read_bytes(), dtype=np.uint8)
+            bgr = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+            if bgr is None:
+                return None
+            rgba = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGBA)
+            if len(cache) > 32:
+                cache.pop(next(iter(cache)))
+            cache[node_id] = rgba
+            return rgba
+        except Exception:
+            return None
+
+    def _process_dag_requests(self, core, rom_path: Optional[Path]) -> None:
+        dag = getattr(self, 'save_dag', None)
+        if dag is None:
+            return
+        co = getattr(self, '_dag_checkout_req', None)
+        if co:
+            self._dag_checkout_req = None
+            try:
+                raw = dag.checkout(co)
+                if core.deserialize_state(raw):
+                    print(f'[DAG] checkout {co}', flush=True)
+                else:
+                    print(f'[DAG] checkout failed {co}', flush=True)
+            except Exception as e:
+                print(f'[DAG] checkout err: {e}', flush=True)
+        cm = getattr(self, '_dag_commit_req', None)
+        if cm:
+            self._dag_commit_req = None
+            ntype, lbl = cm
+            try:
+                try:
+                    snap = core.serialize_state(compress_level=0)
+                except TypeError:
+                    snap = core.serialize_state()
+                if not snap:
+                    return
+                thumb_bytes = None
+                pb = _grab_playfield_bgr(core)
+                if pb is not None and pb.size > 0:
+                    th = cv2.resize(pb, (160, 144), interpolation=cv2.INTER_AREA)
+                    ok, enc = cv2.imencode('.png', th)
+                    if ok:
+                        thumb_bytes = enc.tobytes()
+                sid = int(getattr(self, '_map_stage_id', 0) or 0)
+                pos = (int(getattr(self, '_live_x', 0)), int(getattr(self, '_live_y', 256)))
+                stats = {'stage': sid, 'x': pos[0], 'y': pos[1]}
+                node = dag.commit(snap, sid, pos, node_type=ntype, label=lbl, wram_stats=stats, thumb_bytes=thumb_bytes)
+                print(f'[DAG] commit {node.node_id} s={sid} pos={pos} ({node.stored_size}B / {node.raw_size}B, kf={node.is_keyframe})', flush=True)
+            except Exception as e:
+                print(f'[DAG] commit err: {e}', flush=True)
+
     def update_live_panorama(self, core, core_path: Optional[Path], rom_path: Optional[Path], enabled: bool) -> None:
         if not enabled or rom_path is None:
             return
+        self._ensure_save_dag(rom_path)
+        self._process_dag_requests(core, rom_path)
         if getattr(self, '_pano_proc', None) is not None and getattr(self, '_pano_rom', None) not in (None, str(rom_path)):
             self._close_pano_shadows()
         tick = getattr(self, '_pano_tick', 0) + 1
