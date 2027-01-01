@@ -7272,8 +7272,7 @@ class VyperOverlay:
 
     def _render_scout_graph(self, sc) -> None:
         io = imgui.get_io()
-        map_w = int(getattr(sc, 'MAP_W', 4096))
-        map_h_px = int(getattr(sc, 'MAP_H', 768))
+        map_w, map_h_px = sc.get_atlas_size() if hasattr(sc, 'get_atlas_size') else (int(getattr(sc, 'MAP_W', 4096)), int(getattr(sc, 'MAP_H', 768)))
         if not getattr(self, '_scout_win_placed', False):
             vp = imgui.get_main_viewport()
             win_w = min(820.0, max(420.0, vp.size.x * 0.56))
@@ -7290,8 +7289,12 @@ class VyperOverlay:
             self._scout_win_placed = True
         opened, self.scout_hud_enabled = imgui.begin('Live Stage Map###ScoutMapWin', self.scout_hud_enabled)
         if opened:
-            live_x = int(getattr(sc, '_live_x', 320))
-            live_y = int(getattr(sc, '_live_y', 280))
+            if hasattr(sc, 'get_live_atlas_xy'):
+                _lx, _ly = sc.get_live_atlas_xy()
+                live_x, live_y = int(_lx), int(_ly)
+            else:
+                live_x = int(getattr(sc, '_live_x', 320))
+                live_y = int(getattr(sc, '_live_y', 280))
             imgui.text_colored(self._theme_accent(), f'Live Map | Pos: ({live_x}, {live_y}) | Zoom: {self.scout_zoom:.2f}x')
             imgui.same_line()
             if imgui.small_button('Follow'):
@@ -7345,12 +7348,17 @@ class VyperOverlay:
             tex_id = getattr(self, '_scout_map_tex_id', None)
             canvas_arr = sc.get_live_map_canvas() if hasattr(sc, 'get_live_map_canvas') else None
             if canvas_arr is not None and hasattr(self, 'ui') and hasattr(self.ui, 'update_rgba_texture'):
-                if tex_id is None:
+                aver = sc.get_atlas_version() if hasattr(sc, 'get_atlas_version') else 0
+                if tex_id is None or getattr(self, '_scout_atlas_ver', -1) != aver:
                     tex_id = self.ui.update_rgba_texture('live_stage_map', canvas_arr)
                     self._scout_map_tex_id = tex_id
-                patches = sc.pop_pano_patches() if hasattr(sc, 'pop_pano_patches') else []
-                for (px0, py0, sub_rgba) in patches:
-                    self.ui.update_rgba_subrect('live_stage_map', map_w, map_h_px, px0, py0, sub_rgba)
+                    self._scout_atlas_ver = aver
+                    if hasattr(sc, 'pop_pano_patches'):
+                        sc.pop_pano_patches()
+                else:
+                    patches = sc.pop_pano_patches() if hasattr(sc, 'pop_pano_patches') else []
+                    for (px0, py0, sub_rgba) in patches:
+                        self.ui.update_rgba_subrect('live_stage_map', map_w, map_h_px, px0, py0, sub_rgba)
             u = float(live_x) / float(max(1, map_w))
             v = float(live_y) / float(max(1, map_h_px))
             fit_scale = min(max(16.0, avail.x) / float(max(1, map_w)), map_h / float(max(1, map_h_px)))
@@ -7369,10 +7377,21 @@ class VyperOverlay:
             dag_hit = None
             if dag is not None:
                 import math as _m, time as _t
-                cur_sid = str(getattr(sc, '_map_stage_id', 0))
-                st_nodes = dag.nodes_for_stage(cur_sid)
+                st_nodes = list(dag.nodes.values())
                 lineage = dag.active_lineage_ids()
-                npos = {n.node_id: (img_x0 + (float(n.world_pos[0]) / float(max(1, map_w))) * draw_w, img_y0 + (float(n.world_pos[1]) / float(max(1, map_h_px))) * draw_h) for n in st_nodes}
+                if hasattr(sc, 'get_stage_dividers'):
+                    for _sid, _ax0 in sc.get_stage_dividers():
+                        _dx = img_x0 + (float(_ax0) / float(max(1, map_w))) * draw_w
+                        if _ax0 > 0:
+                            dl.add_line((_dx - 12.0 * fit_scale * self.scout_zoom, img_y0), (_dx - 12.0 * fit_scale * self.scout_zoom, img_y0 + draw_h), 0x44FFFFFF, 1.0)
+                        dl.add_text((_dx + 3.0, img_y0 + 3.0), 0x99FFFFFF, f'S{_sid}')
+                npos = {}
+                for n in st_nodes:
+                    if hasattr(sc, 'stage_to_atlas_xy'):
+                        _nx, _ny = sc.stage_to_atlas_xy(n.stage_id, n.world_pos[0], n.world_pos[1])
+                    else:
+                        _nx, _ny = n.world_pos[0], n.world_pos[1]
+                    npos[n.node_id] = (img_x0 + (float(_nx) / float(max(1, map_w))) * draw_w, img_y0 + (float(_ny) / float(max(1, map_h_px))) * draw_h)
                 for n in st_nodes:
                     if n.parent_id and n.parent_id in npos:
                         in_lin = (n.node_id in lineage) and (n.parent_id in lineage)

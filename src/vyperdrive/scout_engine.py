@@ -402,6 +402,11 @@ class ScoutEngine:
         self._pano_out_q = None
 
     def pop_pano_patches(self) -> list[tuple[int, int, np.ndarray]]:
+        ap = getattr(self, '_atlas_patches', None)
+        if ap:
+            res = list(ap)
+            ap.clear()
+            return res
         patches = getattr(self, "_s1_patches", None)
         if not patches:
             return []
@@ -433,11 +438,16 @@ class ScoutEngine:
                     self._map_rgba[:] = bg
             except Exception:
                 pass
+        self._load_all_stage_bgs(rom_path)
+        self._atlas_stages[int(stage_id)] = self._map_bg_rgba
+        self._rebuild_atlas()
 
     def _ensure_live_map_canvas(self, rom_path: Optional[Path] = None, stage_id: int = 0) -> None:
         if getattr(self, '_map_rgba', None) is not None:
             if getattr(self, '_map_stage_id', None) == int(stage_id):
                 return
+            if getattr(self, '_atlas_stages', None) is not None and getattr(self, '_map_stage_id', None) is not None:
+                self._atlas_stages[int(self._map_stage_id)] = self._map_bg_rgba.copy()
             self.save_live_map(async_save=True, force=True)
             old_sid = getattr(self, '_map_stage_id', None)
             print(f'[MAP] stage {old_sid} -> {int(stage_id)}', flush=True)
@@ -479,7 +489,135 @@ class ScoutEngine:
             _write()
 
     def get_live_map_canvas(self) -> Optional[np.ndarray]:
-        return getattr(self, '_map_rgba', None)
+        atl = getattr(self, '_atlas_rgba', None)
+        return atl if atl is not None else getattr(self, '_map_rgba', None)
+
+    def get_atlas_size(self) -> tuple[int, int]:
+        atl = getattr(self, '_atlas_rgba', None)
+        if atl is not None:
+            return (int(atl.shape[1]), int(atl.shape[0]))
+        return (int(getattr(self, 'MAP_W', 4096)), int(getattr(self, 'MAP_H', 768)))
+
+    def get_atlas_version(self) -> int:
+        return int(getattr(self, '_atlas_ver', 0))
+
+    def get_stage_dividers(self) -> list[tuple[int, int]]:
+        lay = getattr(self, '_atlas_layout', None) or {}
+        return [(sid, info[0]) for sid, info in sorted(lay.items())]
+
+    def stage_to_atlas_xy(self, stage_id: str | int, x: float, y: float) -> tuple[float, float]:
+        try:
+            sid = int(stage_id)
+        except Exception:
+            sid = 0
+        lay = getattr(self, '_atlas_layout', None) or {}
+        if sid in lay:
+            ax0, sx0, _ = lay[sid]
+            return (float(ax0) + (float(x) - float(sx0)), float(y))
+        return (float(x), float(y))
+
+    def get_live_atlas_xy(self) -> tuple[float, float]:
+        sid = int(getattr(self, '_map_stage_id', 0) or 0)
+        return self.stage_to_atlas_xy(sid, float(getattr(self, '_live_x', 0)), float(getattr(self, '_live_y', 256)))
+
+    def _load_all_stage_bgs(self, rom_path: Optional[Path]) -> None:
+        if getattr(self, '_atlas_stages', None) is None:
+            self._atlas_stages = {}
+        if getattr(self, '_atlas_patches', None) is None:
+            self._atlas_patches = []
+        if rom_path is None:
+            return
+        d = Path.home() / '.local' / 'share' / 'vyperdrive' / 'maps'
+        if not d.exists():
+            return
+        pref = f'{Path(rom_path).stem}_s'
+        for f in sorted(d.glob(f'{pref}*_fg.npz')):
+            try:
+                mid = f.stem[len(pref):]
+                sid = int(mid.split('_', 1)[0])
+                if sid not in self._atlas_stages:
+                    bg = np.load(f)['bg_rgba']
+                    if bg.shape == (self.MAP_H, self.MAP_W, 4):
+                        self._atlas_stages[sid] = bg.copy()
+            except Exception:
+                pass
+
+    def _rebuild_atlas(self) -> None:
+        stages = getattr(self, '_atlas_stages', None)
+        if stages is None:
+            stages = {}
+            self._atlas_stages = stages
+        cur_sid = int(getattr(self, '_map_stage_id', 0) or 0)
+        if getattr(self, '_map_rgba', None) is not None:
+            stages[cur_sid] = self._map_rgba if cur_sid not in stages else stages[cur_sid]
+        dag = getattr(self, 'save_dag', None)
+        dag_xs: dict[int, list[int]] = {}
+        if dag is not None:
+            for n in dag.nodes.values():
+                try:
+                    ns = int(n.stage_id)
+                    dag_xs.setdefault(ns, []).append(int(n.world_pos[0]))
+                except Exception:
+                    pass
+        sids = sorted(set(stages.keys()) | set(dag_xs.keys()))
+        if not sids:
+            sids = [cur_sid]
+        gap = 24
+        layout: dict[int, tuple[int, int, int]] = {}
+        slices: list[tuple[int, int, int, Optional[np.ndarray]]] = []
+        cur_x = 0
+        for sid in sids:
+            arr = self._map_rgba if (sid == cur_sid and getattr(self, '_map_rgba', None) is not None) else stages.get(sid)
+            min_x, max_x = None, None
+            if arr is not None:
+                cols = np.where(arr[:, :, 3].max(axis=0) > 0)[0]
+                if len(cols) > 0:
+                    min_x, max_x = int(cols[0]), int(cols[-1]) + 1
+            for dx in dag_xs.get(sid, []):
+                lo, hi = max(0, dx - 32), min(self.MAP_W, dx + 32)
+                min_x = lo if min_x is None else min(min_x, lo)
+                max_x = hi if max_x is None else max(max_x, hi)
+            if min_x is None or max_x is None or max_x <= min_x:
+                min_x, max_x = 0, 320
+            pad_lo = max(0, min_x - 16)
+            pad_hi = min(self.MAP_W, max_x + 64)
+            w = max(64, pad_hi - pad_lo)
+            if cur_x + w > 16384:
+                break
+            layout[sid] = (cur_x, pad_lo, w)
+            slices.append((cur_x, pad_lo, w, arr))
+            cur_x += w + gap
+        atlas_w = max(1024, min(16384, cur_x))
+        atl = np.zeros((self.MAP_H, atlas_w, 4), dtype=np.uint8)
+        for ax0, sx0, w, arr in slices:
+            if arr is not None:
+                atl[:, ax0 : ax0 + w] = arr[:, sx0 : sx0 + w]
+        self._atlas_layout = layout
+        self._atlas_rgba = atl
+        self._atlas_patches = []
+        self._atlas_ver = int(getattr(self, '_atlas_ver', 0)) + 1
+
+    def _sync_atlas_box(self, x0: int, y0: int, x1: int, y1: int) -> None:
+        atl = getattr(self, '_atlas_rgba', None)
+        lay = getattr(self, '_atlas_layout', None)
+        sid = int(getattr(self, '_map_stage_id', 0) or 0)
+        if atl is None or lay is None or sid not in lay:
+            self._rebuild_atlas()
+            return
+        ax0, sx0, w = lay[sid]
+        if x0 < sx0 or x1 > sx0 + w:
+            self._rebuild_atlas()
+            return
+        sub = self._map_rgba[y0:y1, x0:x1]
+        dx0, dx1 = ax0 + (x0 - sx0), ax0 + (x1 - sx0)
+        atl[y0:y1, dx0:dx1] = sub
+        ap = getattr(self, '_atlas_patches', None)
+        if ap is None:
+            ap = []
+            self._atlas_patches = ap
+        ap.append((dx0, y0, sub.copy()))
+        if len(ap) > 12:
+            ap[:] = [(0, 0, atl.copy())]
 
     def _ensure_pano_shadows(self, core, core_path: Optional[Path], rom_path: Optional[Path]) -> bool:
         proc = getattr(self, '_pano_proc', None)
@@ -678,7 +816,7 @@ class ScoutEngine:
                     pob = getattr(self, '_map_prev_obj_box', None)
                     if pob is None or x1 <= pob[0] or x0 >= pob[2] or y1 <= pob[1] or y0 >= pob[3]:
                         self._map_rgba[y0:y1, x0:x1] = sub
-                        patches.append((x0, y0, sub.copy()))
+                        self._sync_atlas_box(x0, y0, x1, y1)
                 else:
                     latest_obj = (x0, y0, x1, y1, sub)
             if latest_obj is not None:
@@ -688,13 +826,13 @@ class ScoutEngine:
                     px0, py0, px1, py1 = pob
                     rest = self._map_bg_rgba[py0:py1, px0:px1].copy()
                     self._map_rgba[py0:py1, px0:px1] = rest
-                    patches.append((px0, py0, rest))
+                    self._sync_atlas_box(px0, py0, px1, py1)
                 comp = self._map_bg_rgba[y0:y1, x0:x1].copy()
                 mask = obj_sub[:, :, 3] > 0
                 comp[mask] = obj_sub[mask]
                 self._map_rgba[y0:y1, x0:x1] = comp
                 self._map_prev_obj_box = (x0, y0, x1, y1)
-                patches.append((x0, y0, comp))
+                self._sync_atlas_box(x0, y0, x1, y1)
             if len(patches) > 12:
                 patches[:] = [(0, 0, self._map_rgba.copy())]
         if (tick % 2) == 0:
@@ -738,7 +876,7 @@ class ScoutEngine:
                     self._live_x = max(0, min(self.MAP_W - 1, sx))
                     self._live_y = max(0, min(self.MAP_H - 1, 256 + sy - top_crop))
             if getattr(self, '_map_full_dirty', False):
-                patches.append((0, 0, self._map_rgba.copy()))
+                self._rebuild_atlas()
                 self._map_full_dirty = False
             mx, my = int(self._map_mx), int(self._map_my)
             if self._ensure_pano_shadows(core, core_path, rom_path):
