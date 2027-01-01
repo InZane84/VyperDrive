@@ -1009,6 +1009,8 @@ class ScoutEngine:
             self._last_rom_path = rom_path
             pdata = self._eval_wram_profile(core, wram) if wram is not None else None
             self._last_profile_state = pdata
+            if pdata is not None and not pdata.get("active", True):
+                return
             if pdata is not None:
                 sid = int(pdata["stage_id"])
                 self._ensure_live_map_canvas(rom_path, sid)

@@ -59,9 +59,20 @@
     },
     "whip_lv": {
       "expr": "whip_raw + 1"
+    },
+    "hp": {
+      "addr": "0x7E13F4",
+      "type": "u8"
+    },
+    "max_hp": {
+      "expr": "16"
+    },
+    "pause_flag": {
+      "addr": "0x7E0066",
+      "type": "u8"
     }
   },
   "formats": {
-    "node_tag": "Stage {stage} ({x}, {y}) • {hearts}♥ • Whip Lv.{whip_lv}"
+    "node_tag": "Stage {stage} ({x}, {y}) • {hp}/{max_hp}HP • {hearts}♥ • Whip Lv.{whip_lv}"
   }
 }

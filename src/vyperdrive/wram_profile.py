@@ -180,13 +180,14 @@ class WramProfile:
         for k, spec in self.fields.items():
             if "expr" not in spec:
                 vals[k] = self._read_one(view, spec)
-        if not self._check_active(vals):
-            return None
+        is_act = self._check_active(vals)
         for k, spec in self.fields.items():
             if "expr" in spec:
-                vals[k] = _eval_expr(str(spec["expr"]), vals)
+                try: vals[k] = _eval_expr(str(spec["expr"]), vals)
+                except Exception: vals[k] = 0
         sid = self._resolve_map_int("stage_id", vals, int(vals.get("stage", vals.get("zone", 0))))
         out: dict[str, Any] = dict(vals)
+        out["active"] = is_act
         out["stage_id"] = sid
         out["stage_name"] = self.stages.get(sid, f"Stage {sid}")
         if "zone_key" in self.map_cfg:
@@ -216,8 +217,10 @@ class WramProfileResolver:
         repo_dir = Path(__file__).resolve().parents[2] / "profiles"
         return [config_dir() / "profiles", data_dir() / "profiles", repo_dir]
 
-    def resolve(self, rom_path: Path | None) -> WramProfile | None:
-        if rom_path is None or not rom_path.is_file(): return None
+    def resolve(self, rom_path: Path | str | None) -> WramProfile | None:
+        if rom_path is None: return None
+        rom_path = Path(rom_path)
+        if not rom_path.is_file(): return None
         key = str(rom_path)
         if key == self._cache_rom: return self._cached
         self._cache_rom = key

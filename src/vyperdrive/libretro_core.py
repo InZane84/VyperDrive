@@ -777,6 +777,37 @@ class LibretroCore:
             return True
         if not data:
             return False
+        if (cmd & ~0x10000) == 36:  # RETRO_ENVIRONMENT_SET_MEMORY_MAPS
+            class _RetroMemoryDescriptor(ctypes.Structure):
+                _fields_ = [
+                    ("flags", ctypes.c_uint64),
+                    ("ptr", ctypes.c_void_p),
+                    ("offset", ctypes.c_size_t),
+                    ("start", ctypes.c_size_t),
+                    ("select", ctypes.c_size_t),
+                    ("disconnect", ctypes.c_size_t),
+                    ("len", ctypes.c_size_t),
+                    ("addrspace", ctypes.c_char_p),
+                ]
+            class _RetroMemoryMap(ctypes.Structure):
+                _fields_ = [
+                    ("descriptors", ctypes.POINTER(_RetroMemoryDescriptor)),
+                    ("num_descriptors", ctypes.c_uint),
+                ]
+            mmap = ctypes.cast(data, ctypes.POINTER(_RetroMemoryMap)).contents
+            descs = []
+            for i in range(mmap.num_descriptors):
+                d = mmap.descriptors[i]
+                if d.ptr and d.len > 0:
+                    descs.append({
+                        "flags": int(d.flags),
+                        "ptr": int(d.ptr) + int(d.offset),
+                        "start": int(d.start),
+                        "len": int(d.len),
+                        "addrspace": d.addrspace.decode("utf-8", "ignore") if d.addrspace else "",
+                    })
+            self._memory_maps = descs
+            return True
 
         # if cmd not in (RETRO_ENVIRONMENT_GET_VARIABLE, RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE):
         #    print(f"[ENV] cmd={cmd} (base={cmd & 0xFFFF}, flags=0x{cmd & ~0xFFFF:X})")
@@ -1214,10 +1245,16 @@ class LibretroCore:
             return None
         size = self.lib.retro_get_memory_size(region)
         ptr = self.lib.retro_get_memory_data(region)
-        if not ptr or size == 0:
-            return None
-        arr_type = ctypes.c_uint8 * size
-        return memoryview(arr_type.from_address(ptr))
+        if ptr and size > 0:
+            arr_type = ctypes.c_uint8 * size
+            return memoryview(arr_type.from_address(ptr))
+        # Fallback to memory_maps published via RETRO_ENVIRONMENT_SET_MEMORY_MAPS (36)
+        if region == RETRO_MEMORY_SYSTEM_RAM:
+            for desc in getattr(self, "_memory_maps", ()):
+                if desc.get("ptr") and desc.get("len", 0) >= 0x2000 and desc.get("start") in (0x7E0000, 0x000000, 0xFF0000, 0x02000000):
+                    arr_type = ctypes.c_uint8 * desc["len"]
+                    return memoryview(arr_type.from_address(desc["ptr"]))
+        return None
 
     def read_wram(self) -> bytes:
         view = self.get_memory_view(RETRO_MEMORY_SYSTEM_RAM)
