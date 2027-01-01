@@ -1297,6 +1297,7 @@ class VyperOverlay:
         self.show_ram_tools: bool = False
         self.show_frametime_graph: bool = False
         self.show_voxel3d: bool = False
+        self.wram_rumble: bool = False
         self._frametime_history: list[float] = []
         self.dbg_step_frames_pending: int = 0
         self.dbg_break_in_input: int = 1
@@ -3051,6 +3052,9 @@ class VyperOverlay:
                 )
                 _, self.show_voxel3d = imgui.menu_item(
                     "3D Voxel Engine", "", self.show_voxel3d, True
+                )
+                _, self.wram_rumble = imgui.menu_item(
+                    "WRAM Damage Rumble (2D Cores)", "", self.wram_rumble, True
                 )
                 imgui.separator()
                 if imgui.begin_menu("Living Attract / Scout"):

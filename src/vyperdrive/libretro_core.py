@@ -940,7 +940,11 @@ class LibretroCore:
                 RETRO_HW_CONTEXT_VULKAN
                 if any(
                     k in self.core_name.lower()
-                    for k in ("pcee", "pcsx2", "lrps2", "parallel", "dolphin", "ppsspp")
+                    for k in (
+                        "pcee", "pcsx2", "lrps2", "parallel", "dolphin", "ppsspp",
+                        "azahar", "citra", "xemu", "mupen", "swanstation", "duckstation",
+                        "flycast", "mednafen_psx", "beetle_psx", "melonds",
+                    )
                 )
                 else RETRO_HW_CONTEXT_OPENGL_CORE
             )

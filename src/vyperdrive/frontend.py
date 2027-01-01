@@ -43,6 +43,7 @@ from .libretro_core import (
     RETRO_DEVICE_INDEX_ANALOG_BUTTON,
     RETRO_DEVICE_INDEX_ANALOG_LEFT,
     RETRO_DEVICE_INDEX_ANALOG_RIGHT,
+    RETRO_HW_CONTEXT_OPENGL_CORE,
     RETRO_HW_CONTEXT_VULKAN,
     RETRO_MEMORY_RTC,
     RETRO_MEMORY_SAVE_RAM,
@@ -2274,6 +2275,28 @@ def run_core(
         overlay.set_core_options_schema(core.core_options, core.option_choices, core.option_labels, core.option_visible, core.option_descriptions, core.option_categories)
 
         if core.hw_render_enabled:
+            if core.hw_context_type == RETRO_HW_CONTEXT_OPENGL_CORE:
+                sdl2.SDL_GL_MakeCurrent(window, core_gl_ctx)
+                gl_fbo.destroy()
+                gl_fbo.destroy_shaders()
+                sdl2.SDL_GL_MakeCurrent(window, gl_ctx)
+                if core_gl_ctx:
+                    sdl2.SDL_GL_DeleteContext(core_gl_ctx)
+                req_maj = max(4, int(getattr(core, "hw_version_major", 4) or 4))
+                req_min = int(getattr(core, "hw_version_minor", 3) or 3) if req_maj == 4 else int(getattr(core, "hw_version_minor", 0) or 0)
+                if req_maj == 4 and req_min < 3:
+                    req_min = 3
+                sdl2.SDL_GL_SetAttribute(sdl2.SDL_GL_CONTEXT_MAJOR_VERSION, req_maj)
+                sdl2.SDL_GL_SetAttribute(sdl2.SDL_GL_CONTEXT_MINOR_VERSION, req_min)
+                sdl2.SDL_GL_SetAttribute(
+                    sdl2.SDL_GL_CONTEXT_PROFILE_MASK, sdl2.SDL_GL_CONTEXT_PROFILE_CORE
+                )
+                core_gl_ctx = sdl2.SDL_GL_CreateContext(window)
+                sdl2.SDL_GL_SetAttribute(sdl2.SDL_GL_CONTEXT_MAJOR_VERSION, 3)
+                sdl2.SDL_GL_SetAttribute(sdl2.SDL_GL_CONTEXT_MINOR_VERSION, 3)
+                sdl2.SDL_GL_SetAttribute(
+                    sdl2.SDL_GL_CONTEXT_PROFILE_MASK, sdl2.SDL_GL_CONTEXT_PROFILE_COMPATIBILITY
+                )
             sdl2.SDL_GL_MakeCurrent(window, core_gl_ctx)
             if core.hw_context_type == RETRO_HW_CONTEXT_VULKAN:
                 if core.vk_context is None:
@@ -3490,7 +3513,19 @@ def run_core(
                 sdl2.SDL_DestroyTexture(scanline_tex)
                 scanline_tex = build_scanline_texture(renderer, tex_h, opacity=cur_scanline_alpha)
 
-            if current_rom is not None and not getattr(core, "is_native_vyper", False):
+            _need_wram_state = (
+                bool(gl_fbo._lr_passes)
+                or bool(getattr(overlay, "show_voxel3d", False))
+                or bool(getattr(overlay, "scout_hud_enabled", False))
+                or getattr(overlay.script_engine, "on_frame_cb", None) is not None
+                or (bool(controllers) and bool(getattr(overlay, "wram_rumble", False)))
+            )
+            if (
+                current_rom is not None
+                and _need_wram_state
+                and not getattr(core, "is_native_vyper", False)
+                and not getattr(core, "hw_render_enabled", False)
+            ):
                 if getattr(gl_fbo, "_vd_rumble_rom", None) != str(current_rom):
                     gl_fbo._vd_rumble_rom = str(current_rom)
                     gl_fbo._vd_prev_hp = None
@@ -3551,7 +3586,7 @@ def run_core(
                                     gl_fbo._vd_hit_t = _now_su
                                     _su["u_vd_hit_pulse"] = 1.0
                                     _p1_ctrl = controllers.get(0)
-                                    if _p1_ctrl is not None and hasattr(sdl2, "SDL_GameControllerRumble"):
+                                    if _p1_ctrl is not None and getattr(overlay, "wram_rumble", False) and hasattr(sdl2, "SDL_GameControllerRumble"):
                                         try:
                                             sdl2.SDL_GameControllerRumble(_p1_ctrl, 0xD000, 0xFFFF, 240)
                                         except Exception:

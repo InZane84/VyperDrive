@@ -217,9 +217,19 @@ class WramProfileResolver:
         repo_dir = Path(__file__).resolve().parents[2] / "profiles"
         return [config_dir() / "profiles", data_dir() / "profiles", repo_dir]
 
+    _SKIP_DISC_EXTS = {".iso", ".chd", ".cue", ".rvz", ".gcm", ".wbfs", ".cso", ".pbp", ".3ds", ".cci", ".cia", ".nsp", ".xci"}
+
     def resolve(self, rom_path: Path | str | None) -> WramProfile | None:
-        if rom_path is None: return None
+        if rom_path is None:
+            return None
         rom_path = Path(rom_path)
+        if rom_path.suffix.lower() in self._SKIP_DISC_EXTS:
+            return None
+        try:
+            if rom_path.stat().st_size > 64 * 1024 * 1024:
+                return None
+        except OSError:
+            return None
         if not rom_path.is_file(): return None
         key = str(rom_path)
         if key == self._cache_rom: return self._cached

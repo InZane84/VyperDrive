@@ -502,7 +502,8 @@ class VulkanHWContext:
                     return None
                 return out_inst.value
 
-            cb_inst_wrapper = CB_VK_CREATE_INSTANCE_WRAPPER(_inst_wrapper)
+            self._cb_inst_wrapper = CB_VK_CREATE_INSTANCE_WRAPPER(_inst_wrapper)
+            cb_inst_wrapper = self._cb_inst_wrapper
             inst_val = self.negotiation.create_instance(self._raw_vkGetInstanceProcAddr, app_info_ptr, cb_inst_wrapper, None)
             if inst_val:
                 self.instance = ctypes.c_void_p(inst_val)
@@ -592,7 +593,8 @@ class VulkanHWContext:
                     return None
                 return out_dev.value
 
-            cb_dev_wrapper = CB_VK_CREATE_DEVICE_WRAPPER(_dev_wrapper)
+            self._cb_dev_wrapper = CB_VK_CREATE_DEVICE_WRAPPER(_dev_wrapper)
+            cb_dev_wrapper = self._cb_dev_wrapper
             ok = self.negotiation.create_device2(
                 ctypes.byref(ctx_out),
                 self.instance,
@@ -1086,43 +1088,60 @@ class VulkanHWContext:
 
     # --- Libretro Vulkan Interface Callbacks ---
     def _cb_set_image(self, handle, image_ptr, num_semaphores, semaphores_ptr, src_queue_family):
-        if image_ptr:
-            img = image_ptr.contents
-            self._current_image_view = int(img.image_view)
-            self._current_image_layout = int(img.image_layout)
-            self._current_vk_image = int(img.image)
-        else:
-            self._current_image_view = 0
-            self._current_vk_image = 0
-        self._wait_sems = (
-            [int(semaphores_ptr[i]) for i in range(num_semaphores)] if semaphores_ptr else []
-        )
+        try:
+            if image_ptr:
+                img = image_ptr.contents
+                self._current_image_view = int(img.image_view or 0)
+                self._current_image_layout = int(img.image_layout or 0)
+                self._current_vk_image = int(img.image or 0)
+            else:
+                self._current_image_view = 0
+                self._current_vk_image = 0
+            self._wait_sems = (
+                [int(semaphores_ptr[i]) for i in range(num_semaphores) if semaphores_ptr[i]]
+                if (semaphores_ptr and num_semaphores > 0)
+                else []
+            )
+        except Exception as exc:
+            print(f"[VK] set_image error: {exc}", flush=True)
 
     def _cb_get_sync_index(self, handle) -> int:
-        return self._sync_index
+        return int(self._sync_index)
 
     def _cb_get_sync_index_mask(self, handle) -> int:
         return (1 << self.NUM_SYNC_INDICES) - 1
 
     def _cb_set_command_buffers(self, handle, num_cmd, cmd_bufs_ptr):
-        if cmd_bufs_ptr and num_cmd > 0:
-            self._pending_cmd_bufs.extend(int(cmd_bufs_ptr[i]) for i in range(num_cmd))
+        try:
+            if cmd_bufs_ptr and num_cmd > 0:
+                for i in range(num_cmd):
+                    cb = cmd_bufs_ptr[i]
+                    if cb:
+                        self._pending_cmd_bufs.append(int(cb))
+        except Exception as exc:
+            print(f"[VK] set_command_buffers error: {exc}", flush=True)
 
     def _cb_wait_sync_index(self, handle):
-        fence = ctypes.c_uint64(self._fences[self._sync_index])
-        res = self._vkWaitForFences(self.device, 1, ctypes.byref(fence), 1, 2000000000)
-        if res != VK_SUCCESS:
-            print(f"[VK] wait_sync_index timeout/err: {res}", flush=True)
-        self._vkResetFences(self.device, 1, ctypes.byref(fence))
+        try:
+            if not self.device or not self._fences:
+                return
+            fence = ctypes.c_uint64(self._fences[self._sync_index])
+            res = self._vkWaitForFences(self.device, 1, ctypes.byref(fence), 1, 2000000000)
+            if res != VK_SUCCESS:
+                print(f"[VK] wait_sync_index timeout/err: {res}", flush=True)
+            self._vkResetFences(self.device, 1, ctypes.byref(fence))
+        except Exception as exc:
+            print(f"[VK] wait_sync_index error: {exc}", flush=True)
 
     def _cb_lock_queue(self, handle):
         self._queue_lock.acquire()
 
     def _cb_unlock_queue(self, handle):
-        self._queue_lock.release()
+        if self._queue_lock.locked():
+            self._queue_lock.release()
 
     def _cb_set_signal_semaphore(self, handle, semaphore: int):
-        self._signal_sem = int(semaphore)
+        self._signal_sem = int(semaphore or 0)
 
     def _build_interface(self) -> None:
         self._fn_set_image = CB_VK_SET_IMAGE(self._cb_set_image)
@@ -1302,6 +1321,10 @@ class VulkanHWContext:
                 fence = ctypes.c_uint64(self._fences[self._sync_index])
                 self._vkQueueSubmit(self.queue, 1, ctypes.byref(blit_sub), fence.value)
                 self._vkWaitForFences(self.device, 1, ctypes.byref(fence), 1, 0xFFFFFFFFFFFFFFFF)
+            else:
+                fence = ctypes.c_uint64(self._fences[self._sync_index])
+                empty_sub = VkSubmitInfo(sType=VK_STRUCTURE_TYPE_SUBMIT_INFO)
+                self._vkQueueSubmit(self.queue, 1, ctypes.byref(empty_sub), fence.value)
                 if IS_WIN and self._mapped_ptr and self.gl_tex:
                     self._glBindTexture(GL_TEXTURE_2D, self.gl_tex)
                     self._glPixelStorei(GL_UNPACK_ROW_LENGTH, self._mapped_row_pixels)
