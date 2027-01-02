@@ -1297,6 +1297,9 @@ class VyperOverlay:
         self.show_ram_tools: bool = False
         self.show_frametime_graph: bool = False
         self.show_voxel3d: bool = False
+        self.voxel_image_path: str | None = None
+        self._pending_voxel_image: str | None = None
+        self._voxel_dialog_open: bool = False
         self.wram_rumble: bool = False
         self._frametime_history: list[float] = []
         self.dbg_step_frames_pending: int = 0
@@ -1921,6 +1924,65 @@ class VyperOverlay:
     def _has_open_windows(self) -> bool:
         return self.show_cpu_vdp or self.show_mem_viewer or self.show_gb_ppu_viewer or self.show_debugger_lite or self.show_ram_tools or self.show_py_console or self.show_coop_script or self.show_vxor_window or self.show_code_editor or self.show_shader_params or self.show_voxel3d or self.show_core_options or self.show_native_controls
 
+    def _open_voxel_image_dialog(self) -> None:
+        if self._voxel_dialog_open:
+            return
+        self._voxel_dialog_open = True
+
+        def _worker() -> None:
+            import shutil
+            import subprocess
+            chosen: str | None = None
+            try:
+                if shutil.which("zenity"):
+                    r = subprocess.run(
+                        [
+                            "zenity",
+                            "--file-selection",
+                            "--title=Select Image to Voxelize",
+                            "--file-filter=Images | *.png *.jpg *.jpeg *.webp *.bmp *.gif *.tga",
+                        ],
+                        capture_output=True,
+                        text=True,
+                    )
+                    if r.returncode == 0:
+                        chosen = r.stdout.strip()
+                elif shutil.which("kdialog"):
+                    r = subprocess.run(
+                        [
+                            "kdialog",
+                            "--getopenfilename",
+                            ".",
+                            "*.png *.jpg *.jpeg *.webp *.bmp *.gif *.tga|Image Files",
+                        ],
+                        capture_output=True,
+                        text=True,
+                    )
+                    if r.returncode == 0:
+                        chosen = r.stdout.strip()
+                else:
+                    import tkinter as tk
+                    from tkinter import filedialog
+                    root = tk.Tk()
+                    root.withdraw()
+                    chosen = filedialog.askopenfilename(
+                        title="Select Image to Voxelize",
+                        filetypes=[
+                            ("Image Files", "*.png *.jpg *.jpeg *.webp *.bmp *.gif *.tga"),
+                            ("All Files", "*.*"),
+                        ],
+                    )
+                    root.destroy()
+            except Exception as e:
+                print(f"[VOXEL3D] File dialog error: {e}", flush=True)
+            finally:
+                if chosen:
+                    self._pending_voxel_image = chosen
+                self._voxel_dialog_open = False
+
+        import threading
+        threading.Thread(target=_worker, daemon=True).start()
+
     def handle_event(self, event: sdl2.SDL_Event) -> bool:
         """Intercepts Esc toggle and active button-remapping capture. Returns True if consumed."""
         if event.type == sdl2.SDL_KEYDOWN and event.key.keysym.sym == sdl2.SDLK_ESCAPE:
@@ -2230,6 +2292,21 @@ class VyperOverlay:
             self._render_code_editor_window()
         if self.show_shader_params:
             self._render_shader_params_window()
+        _pend_vimg = getattr(self, "_pending_voxel_image", None)
+        if _pend_vimg is not None:
+            self._pending_voxel_image = None
+            if _pend_vimg == "":
+                self.voxel_image_path = None
+                if getattr(self, "_voxel3d_renderer", None) is not None:
+                    self._voxel3d_renderer.clear_image()
+            else:
+                if getattr(self, "_voxel3d_renderer", None) is None:
+                    from vyperdrive.voxel3d_renderer import Voxel3DRenderer
+                    self._voxel3d_renderer = Voxel3DRenderer()
+                self._voxel3d_renderer.set_image_path(_pend_vimg)
+                self.voxel_image_path = _pend_vimg
+                self.show_voxel3d = True
+
         if self.show_voxel3d:
             if getattr(self, "_voxel3d_renderer", None) is None:
                 from vyperdrive.voxel3d_renderer import Voxel3DRenderer
@@ -3070,6 +3147,11 @@ class VyperOverlay:
                 _, self.show_voxel3d = imgui.menu_item(
                     "3D Voxel Engine", "", self.show_voxel3d, True
                 )
+                if imgui.menu_item("Voxelize Image...", "", False, not self._voxel_dialog_open)[0]:
+                    self._open_voxel_image_dialog()
+                if self.voxel_image_path:
+                    if imgui.menu_item("Clear Voxel Image", "", False, True)[0]:
+                        self._pending_voxel_image = ""
                 _, self.wram_rumble = imgui.menu_item(
                     "WRAM Damage Rumble (2D Cores)", "", self.wram_rumble, True
                 )

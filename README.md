@@ -1,16 +1,18 @@
 # VyperDrive
 
-<!---
-<p align="center">
-  <img src="images/vypr_pyboy_debug.png", width = "75%">
-</p>
--->
 
+<p align="center">
+  <img src="images/vypr_vox.png", width = "75%">
+</p>
+
+
+<!---
 <p align="center">
   <img src="images/vypr_super_cv.png", width = "25%">
   <img src="images/vypr_cv_guide_wheel.png", width = "25%", height= "190">
   <img src="images/vypr_super_cv_guide_wheel.png", width = "25%">
 </p>
+-->
 
 <!--
 <p align="center">
@@ -34,6 +36,7 @@ on emulators and their associated Libretro cores!!!!
 Some shaders are bugged. Not all cores have been thoroughly tested.
 > ARM64/win86_64 will come.
 
+**lots of new features on MAIN. new release coming soon.**
 
 ## Features
 
@@ -46,7 +49,7 @@ Some shaders are bugged. Not all cores have been thoroughly tested.
 
   <br>
   
-  VyperDrive supports declarative per-game JSON memory profiles (`profiles/<system>/<game>.json`) that define addresses. Currently, only *Super Castlevania IV* is supported (`profiles/snes/super_castlevania_iv.json`). Additional profiles are required to enable these features in other games.**
+  VyperDrive supports declarative per-game JSON memory profiles (`profiles/<system>/<game>.json`) that define addresses. Currently, only *Super Castlevania IV* is supported (`profiles/snes/super_castlevania_iv.json`). Additional profiles are required to enable these features in other games.
 
   - **Controller Rumble on Damage:** Automatically triggers dual-motor controller rumble whenever `hp` / `health` / `life` drops (works with any shader or with shaders disabled).
   - **Reactive Shader Effects** (`state_aware_crt.glsl`): Post-processes the video frame using live shader uniforms (`u_vd_paused`, `u_vd_hit_pulse`, `u_vd_low_hp`, `u_vd_audio`) for pause dimming, red damage vignettes with chromatic aberration, low-HP heartbeat pulses, and audio-reactive bloom.

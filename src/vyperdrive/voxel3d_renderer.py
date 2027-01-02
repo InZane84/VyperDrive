@@ -434,6 +434,117 @@ class Voxel3DRenderer:
             self._failed = True
             return False
 
+    def set_image_path(self, path: str | None) -> None:
+        """Queue an image file to voxelize (or None / '' to revert to live frame)."""
+        self._pending_image_path = "" if not path else str(path)
+
+    def clear_image(self) -> None:
+        self._pending_image_path = ""
+
+    @property
+    def image_path(self) -> str | None:
+        return getattr(self, "_image_path", None)
+
+    def _clear_image_gl(self) -> None:
+        tex = getattr(self, "_image_tex", 0)
+        if tex:
+            gl_del = self._proc(
+                b"glDeleteTextures", None, ctypes.c_int, ctypes.POINTER(ctypes.c_uint)
+            )
+            arr = (ctypes.c_uint * 1)(int(tex))
+            gl_del(1, arr)
+        self._image_tex = 0
+        self._image_w = 0
+        self._image_h = 0
+        self._image_path = None
+
+    def _load_image_gl(self, path: str) -> bool:
+        import cv2
+        import numpy as np
+
+        img = cv2.imread(path, cv2.IMREAD_UNCHANGED)
+        if img is None:
+            print(f"[VOXEL3D] Failed to load image: {path}", flush=True)
+            return False
+
+        if img.ndim == 2:
+            rgba = cv2.cvtColor(img, cv2.COLOR_GRAY2RGBA)
+        elif img.shape[2] == 4:
+            rgba = cv2.cvtColor(img, cv2.COLOR_BGRA2RGBA)
+        else:
+            rgba = cv2.cvtColor(img, cv2.COLOR_BGR2RGBA)
+
+        h, w = rgba.shape[:2]
+        max_dim = 2048
+        if max(w, h) > max_dim:
+            scale = max_dim / float(max(w, h))
+            nw = max(1, int(round(w * scale)))
+            nh = max(1, int(round(h * scale)))
+            rgba = cv2.resize(rgba, (nw, nh), interpolation=cv2.INTER_AREA)
+            h, w = rgba.shape[:2]
+
+        rgba = np.ascontiguousarray(rgba, dtype=np.uint8)
+
+        gl_bind = self._proc(
+            b"glBindTexture", None, ctypes.c_uint, ctypes.c_uint
+        )
+        gl_gen = self._proc(
+            b"glGenTextures", None, ctypes.c_int, ctypes.POINTER(ctypes.c_uint)
+        )
+        gl_param = self._proc(
+            b"glTexParameteri", None, ctypes.c_uint, ctypes.c_uint, ctypes.c_int
+        )
+        gl_store = self._proc(
+            b"glPixelStorei", None, ctypes.c_uint, ctypes.c_int
+        )
+        gl_img2d = self._proc(
+            b"glTexImage2D",
+            None,
+            ctypes.c_uint,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_uint,
+            ctypes.c_uint,
+            ctypes.c_void_p,
+        )
+
+        self._clear_image_gl()
+        tex_arr = (ctypes.c_uint * 1)(0)
+        gl_gen(1, tex_arr)
+        tex = int(tex_arr[0])
+
+        GL_TEX_2D = 0x0DE1
+        GL_RGBA = 0x1908
+        GL_UNSIGNED_BYTE = 0x1401
+        GL_MIN_FILTER = 0x2801
+        GL_MAG_FILTER = 0x2800
+        GL_WRAP_S = 0x2802
+        GL_WRAP_T = 0x2803
+        GL_LINEAR = 0x2601
+        GL_CLAMP_TO_EDGE = 0x812F
+        GL_UNPACK_ALIGNMENT = 0x0CF5
+
+        gl_bind(GL_TEX_2D, tex)
+        gl_param(GL_TEX_2D, GL_MIN_FILTER, GL_LINEAR)
+        gl_param(GL_TEX_2D, GL_MAG_FILTER, GL_LINEAR)
+        gl_param(GL_TEX_2D, GL_WRAP_S, GL_CLAMP_TO_EDGE)
+        gl_param(GL_TEX_2D, GL_WRAP_T, GL_CLAMP_TO_EDGE)
+        gl_store(GL_UNPACK_ALIGNMENT, 1)
+        gl_img2d(
+            GL_TEX_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba.ctypes.data
+        )
+        gl_bind(GL_TEX_2D, 0)
+
+        self._image_tex = tex
+        self._image_w = w
+        self._image_h = h
+        self._image_path = path
+        print(f"[VOXEL3D] Loaded image for voxelizing: {path} ({w}x{h})", flush=True)
+        return True
+
     def render(
         self,
         tex_id: int,
@@ -445,6 +556,21 @@ class Voxel3DRenderer:
         dst_rect: tuple[int, int, int, int] | None = None,
         state_uniforms: dict | None = None,
     ) -> None:
+        _pending = getattr(self, "_pending_image_path", None)
+        if _pending is not None:
+            self._pending_image_path = None
+            if _pending == "":
+                self._clear_image_gl()
+            else:
+                self._load_image_gl(_pending)
+
+        _img_tex = getattr(self, "_image_tex", 0)
+        if _img_tex and getattr(self, "_image_w", 0) > 0 and getattr(self, "_image_h", 0) > 0:
+            tex_id = _img_tex
+            tex_w = self._image_w
+            tex_h = self._image_h
+            bottom_left = False
+
         if not tex_id or tex_w <= 0 or tex_h <= 0:
             return
         if not self._ensure_init():
