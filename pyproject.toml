@@ -1,7 +1,7 @@
 [project]
 name = "vyperdrive"
 version = "0.6.0"
-description = "A SEGA MegaDrive Emulator"
+description = "A Libretro Frontend"
 readme = "README.md"
 
 #lower this python version requirement to 3.11
