@@ -1932,6 +1932,23 @@ class VyperOverlay:
                 self.toggle()
             return True
 
+        if (
+            event.type == sdl2.SDL_KEYDOWN
+            and event.key.keysym.sym == sdl2.SDLK_SPACE
+            and not event.key.repeat
+            and self.native_listening_for is None
+            and self.listening_for is None
+            and not imgui.get_io().want_text_input
+        ):
+            space_bound = (
+                sdl2.SDLK_SPACE in self.core.get_native_profile(0).key_for_bit.values()
+                if getattr(self.core, "is_native_vyper", False)
+                else sdl2.SDLK_SPACE in self.bindings.key_map
+            )
+            if not space_bound:
+                self.paused = not self.paused
+                return True
+
         if self.native_listening_for is not None and getattr(self.core, "is_native_vyper", False):
             kind, target = self.native_listening_for
             prof = self.core.get_native_profile(self.active_port)
@@ -2276,7 +2293,7 @@ class VyperOverlay:
                 # ==========================================================
 
                 pause_label = "Unpause Emulation" if self.paused else "Pause Emulation"
-                if imgui.menu_item(pause_label, "", self.paused, True)[0]:
+                if imgui.menu_item(pause_label, "Space", self.paused, True)[0]:
                     self.paused = not self.paused
                 imgui.separator()
                 if imgui.menu_item("Hard Reset", "", False, True)[0]:
